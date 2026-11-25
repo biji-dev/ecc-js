@@ -44,8 +44,10 @@ function byteOrder(a, b) {
 /** What copyRuntime would do, without writing: the same content gives the same <v>. */
 function planRuntime({ skillDir, agentsDir, harnessHome }) {
   const entries = listRuntimeFiles(skillDir).map(rel => ({ rel, bytes: fs.readFileSync(path.join(skillDir, ...rel.split('/'))) }));
+  const carried = new Set(entries.map(e => e.rel));
   const missingAgents = [];
   for (const name of OWN_AGENTS) {
+    if (carried.has(`agents/${name}.md`)) continue; // carried by an installed runtime used as the source
     const src = agentsDir ? path.join(agentsDir, `${name}.md`) : null;
     if (src && isFile(src)) entries.push({ rel: `agents/${name}.md`, bytes: fs.readFileSync(src) });
     else missingAgents.push(name);

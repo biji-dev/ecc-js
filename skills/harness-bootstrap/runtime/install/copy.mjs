@@ -86,8 +86,11 @@ function sortEntries(entries) {
 
 function collect(skillDir, agentsDir) {
   const entries = listRuntimeFiles(skillDir).map(rel => entryOf(path.join(skillDir, ...rel.split('/')), rel));
+  const carried = new Set(entries.map(e => e.rel));
   const missingAgents = [];
   for (const name of OWN_AGENTS) {
+    // an installed runtime used as the source carries its agents: that copy wins, so <v> stays the same
+    if (carried.has(`agents/${name}.md`)) continue;
     const src = agentsDir ? path.join(agentsDir, `${name}.md`) : null;
     let ok = false;
     try { ok = Boolean(src) && fs.statSync(src).isFile(); } catch { ok = false; }

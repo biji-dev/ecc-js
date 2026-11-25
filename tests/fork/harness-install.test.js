@@ -427,3 +427,33 @@ test('7. a first install with no host flag and no host.json fails and writes not
   assert.deepStrictEqual(r.lines, ['INSTALL FAIL host first install needs --host <name>']);
   assert.deepStrictEqual(walk(F.home), beforeTree);
 });
+
+test('8. an install from an installed runtime counts the agents it carries: no missing line, the same version', async () => {
+  const A = makeSkill();
+  const F = makeHome();
+  const first = await flow.install(args(F, A));
+  assert.strictEqual(first.code, 0, first.lines.join('\n'));
+  const installed = path.join(F.harnessHome, 'runtime', first.v);
+  for (const name of OWN) assert.ok(fs.statSync(path.join(installed, 'agents', `${name}.md`)).isFile(), name);
+
+  // the installed runtime as the source, as `harness install --from <runtime/<v>>` gives it: no agents dir beside it
+  const dry = await flow.install(args(F, A, { skillDir: installed, agentsDir: null, from: installed, dryRun: true }));
+  assert.strictEqual(dry.code, 0, dry.lines.join('\n'));
+  assert.strictEqual(dry.v, first.v);
+  assert.ok(dry.lines.includes(`INSTALL runtime ${first.v} would reuse`), dry.lines.join('\n'));
+  assert.ok(!dry.lines.some(l => l.startsWith('INSTALL agents missing')), dry.lines.join('\n'));
+
+  const again = await flow.install(args(F, A, { skillDir: installed, agentsDir: null, from: installed, now: T2 }));
+  assert.strictEqual(again.code, 0, again.lines.join('\n'));
+  assert.strictEqual(again.v, first.v);
+  assert.ok(again.lines.includes(`INSTALL runtime ${first.v} reused`), again.lines.join('\n'));
+  assert.ok(!again.lines.some(l => l.startsWith('INSTALL agents missing')), again.lines.join('\n'));
+
+  // an agents dir that differs from the carried copies: the carried ones win, no duplicate entry, same version
+  const other = makeSkill();
+  for (const name of OWN) fs.appendFileSync(path.join(other.agentsDir, `${name}.md`), '\nA later line.\n');
+  const mixed = await flow.install(args(F, A, { skillDir: installed, agentsDir: other.agentsDir, from: installed, now: T2 }));
+  assert.strictEqual(mixed.code, 0, mixed.lines.join('\n'));
+  assert.strictEqual(mixed.v, first.v);
+  assert.ok(!mixed.lines.some(l => l.startsWith('INSTALL agents missing')), mixed.lines.join('\n'));
+});

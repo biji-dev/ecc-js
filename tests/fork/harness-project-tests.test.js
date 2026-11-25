@@ -31,6 +31,7 @@ const LAYOUT = [
   ['edit-guard.mjs', '.claude/hooks/edit-guard.mjs'],
   ['context-budget.mjs', '.claude/hooks/context-budget.mjs'],
   ['session-resume.mjs', '.claude/hooks/session-resume.mjs'],
+  ['scripts/lib/bindings.mjs', '.claude/hooks/scripts/lib/bindings.mjs'],
   ['harness-guard.sh', '.githooks/pre-commit'],
   ['harness-guard.sh', '.githooks/pre-merge-commit'],
   ['harness-guard.sh', '.githooks/reference-transaction'],
@@ -334,14 +335,14 @@ mutantFails(
 mutantFails(
   'a context budget whose GATE_TEXT was rebound, which its own suite would read back',
   '.claude/hooks/context-budget.mjs',
-  'export const GATE_TEXT = 150_000;',
-  'export const GATE_TEXT = 1_000_000;',
+  "export const GATE_TEXT = b('context-budget', 'GATE_TEXT', 150_000);",
+  "export const GATE_TEXT = b('context-budget', 'GATE_TEXT', 1_000_000);",
 );
 mutantFails(
   'a context budget whose WARN default was rebound, which its own suite would read back',
   '.claude/hooks/context-budget.mjs',
-  'const WARN = Number(process.env.CONTEXT_BUDGET_WARN ?? 220_000);',
-  'const WARN = Number(process.env.CONTEXT_BUDGET_WARN ?? 900_000);',
+  "const WARN = Number(process.env.CONTEXT_BUDGET_WARN ?? b('context-budget', 'WARN', 220_000));",
+  "const WARN = Number(process.env.CONTEXT_BUDGET_WARN ?? b('context-budget', 'WARN', 900_000));",
 );
 mutantFails(
   'a session resume that counts row 0, the mainline, as held',
@@ -358,8 +359,8 @@ mutantFails(
 mutantFails(
   'a session resume whose STATE_DIR was rebound, which its own suite would read back',
   '.claude/hooks/session-resume.mjs',
-  "export const STATE_DIR = 'docs/plans';",
-  "export const STATE_DIR = 'docs/state';",
+  "export const STATE_DIR = b('session-resume', 'STATE_DIR', 'docs/plans');",
+  "export const STATE_DIR = b('session-resume', 'STATE_DIR', 'docs/state');",
 );
 mutantFails(
   'a runner that matches the count regex on the coloured log',

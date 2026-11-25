@@ -570,7 +570,7 @@ test('a small MAX_BYTES binding is still a cap: the text is never longer, whatev
   put(main, '.claude/registry.md', registry({ held: [heldRow(1, 'CR-021', { step: '5 implement — étape' })] }));
   put(main, 'docs/plans/CR-021.state.md', stateFile({ next: ['the next step'] }));
   for (const cap of [200, 120, 61, 1]) {
-    const script = mutant('export const MAX_BYTES = 4000;', `export const MAX_BYTES = ${cap};`);
+    const script = mutant("export const MAX_BYTES = b('session-resume', 'MAX_BYTES', 4000);", `export const MAX_BYTES = b('session-resume', 'MAX_BYTES', ${cap});`);
     const text = runHook(main, { script });
     assert.ok(Buffer.byteLength(text) <= cap, `${Buffer.byteLength(text)} bytes over a cap of ${cap}`);
     assert.ok(!text.includes('�'), 'a character was split');
@@ -682,8 +682,12 @@ console.log('\nharness session-resume: mutation');
 function mutant(from, to) {
   const text = fs.readFileSync(HOOK, 'utf8');
   assert.ok(text.includes(from), `not in the shipped file: ${from}`);
-  const script = path.join(tmp('session-resume-m-'), 'session-resume.mjs');
+  const dir = tmp('session-resume-m-');
+  const script = path.join(dir, 'session-resume.mjs');
   fs.writeFileSync(script, text.replace(from, () => to));
+  // From harness v14 a hook imports ./scripts/lib/bindings.mjs, so the copy carries it.
+  fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'skills', 'harness-bootstrap', 'templates', 'scripts', 'lib', 'bindings.mjs'), path.join(dir, 'scripts', 'lib', 'bindings.mjs'));
   return script;
 }
 

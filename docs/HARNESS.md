@@ -1619,10 +1619,12 @@ Since v14 the loop is a daily note and a weekly check
 | **`harness check`** (Phase F) | Weekly, in this repository, with no owner approval | Reads each repository's upstream notes and the week's alarms; gives each item `BUILD`, `KNOWN-LIMIT`, `EXPIRE` or `OPEN`; builds what passes, removal first |
 
 **Normal or not.** A value outside the repository's p25–p75 band of its last 14 days by 1.5× is
-flagged. The fixed alarms print in `harness due` as `ALARM` lines: a harness share over 15%; no
-product claim in 24 hours while rows are ready; a harness unit in a project; a full run over its
+flagged. The fixed alarms print in `harness due` as `ALARM` lines: a harness share over 15% (the
+week review alarms at the same line); no product claim in 24 hours while rows are ready; a harness
+unit in a project, two starting within an hour of each other, or one over $60; a full run over its
 budget; test waits over 1 hour per product unit; follow-ups growing two weeks running; a stall over
-20 minutes. The first run backfills 14 days, so a repository has a baseline on day one.
+20 minutes; a repository guard copy over 200 lines on the mainline; a new repository skill that
+names only a library. The first run backfills 14 days, so a repository has a baseline on day one.
 
 **The five questions** `harness check` asks of an item: Real, Plain, Costs product, Where and
 Small (at most $60, 2 rounds and 1 day). It builds an item that is Real and Small, and Plain or

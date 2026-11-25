@@ -34,9 +34,12 @@ is `null`, never 0.
 
 `[M]` **Is it normal?** A value outside the repository's p25–p75 band of its last 14
 days by 1.5× is flagged, beside the same value in the other repositories. Fixed
-alarms: a harness share over 15%; no product claim in 24 h while rows are ready; a
-harness unit in a project; a full run over its budget; test waits over 1 h per
-product unit; follow-ups growing two weeks running; a stall over 20 minutes.
+alarms: a harness share over 15% (the week review too); no product claim in 24 h
+while rows are ready; a harness unit in a project, two starting within an hour of
+each other, or one over $60; a full run over its budget; test waits over 1 h per
+product unit; follow-ups growing two weeks running; a stall over 20 minutes; a
+repository guard copy over 200 lines on the mainline; a new repository skill that
+names only a library.
 `harness due` prints each as an `ALARM` line. Every flag carries its evidence (the
 unit, the session, the timestamps, the command), marked measured or estimated. The
 first run backfills the last 14 days, so a repository has a baseline on day one.

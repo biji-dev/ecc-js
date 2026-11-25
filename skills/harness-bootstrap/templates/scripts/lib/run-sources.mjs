@@ -11,6 +11,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { codexMeta } from './unit-cost-core.mjs';
 
 // ---- [B] project bindings
@@ -24,6 +25,9 @@ export const CLAUDE_LEDGER_DIR = '.claude-runs';
 const HEAD_BYTES = 64 * 1024;
 // A rollout is read this much at a time: one can pass 512 MB, more than a string holds.
 const CHUNK_BYTES = 1024 * 1024;
+// Codex writes most rollouts compressed (`.jsonl.zst`); node reads zstd from 22.15 on.
+export const ZSTD = typeof zlib.zstdDecompressSync === 'function';
+const isZst = (file) => String(file).endsWith('.zst');
 
 function readJson(file) {
   try {
@@ -98,15 +102,37 @@ export function worktreePaths(top) {
   }
 }
 
+/** A `.jsonl.zst` file's first lines, about HEAD_BYTES of text (one long line whole); '' when unreadable. */
+function zstHead(file) {
+  let head = '';
+  for (const line of fileLines(file)) {
+    head += `${line}\n`;
+    if (head.length >= HEAD_BYTES) break;
+  }
+  return head;
+}
+
+/** The first `"cwd":"..."` value in `text`, else null; throws on a bad escape. */
+function cwdIn(text) {
+  const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(text);
+  return m ? JSON.parse(`"${m[1]}"`) : null;
+}
+
 /** The working directory a transcript's session ran in: the first `cwd` in its first 64 KB, else null. */
 export function firstCwd(file) {
+  if (isZst(file)) {
+    try {
+      return cwdIn(zstHead(file));
+    } catch {
+      return null;
+    }
+  }
   let fd;
   try {
     fd = fs.openSync(file, 'r');
     const buf = Buffer.alloc(HEAD_BYTES);
     const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(buf.toString('utf8', 0, n));
-    return m ? JSON.parse(`"${m[1]}"`) : null;
+    return cwdIn(buf.toString('utf8', 0, n));
   } catch {
     return null;
   } finally {
@@ -179,8 +205,34 @@ export function codexSessionsDir(env = process.env) {
   return path.join(env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
 }
 
-/** A file's lines, read `chunkBytes` at a time; a line or a character split across reads is joined. */
+/** A decompressed `.jsonl.zst` file, or null: no zstd in this node, unreadable, or corrupt. */
+function zstBuffer(file) {
+  if (!ZSTD) return null;
+  try {
+    return zlib.zstdDecompressSync(fs.readFileSync(file));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A file's lines, read `chunkBytes` at a time; a line or a character split across reads is joined.
+ * A `.jsonl.zst` file is read whole and decompressed, its lines yielded the same way; without zstd,
+ * or when it cannot be read or decompressed, it yields nothing.
+ */
 export function* fileLines(file, chunkBytes = CHUNK_BYTES) {
+  if (isZst(file)) {
+    const data = zstBuffer(file);
+    if (data === null) return;
+    let start = 0;
+    let nl;
+    while ((nl = data.indexOf(10, start)) !== -1) {
+      yield data.toString('utf8', start, nl);
+      start = nl + 1;
+    }
+    if (start < data.length) yield data.toString('utf8', start);
+    return;
+  }
   const fd = fs.openSync(file, 'r');
   try {
     const buf = Buffer.alloc(chunkBytes);
@@ -218,8 +270,10 @@ function rolloutMeta(file) {
 /**
  * The rollout files under `dir` (`<CODEX_HOME>/sessions`, by day) and in the archive beside it
  * (`archived_sessions`, where Codex moves an archived thread), sorted; a missing directory adds none.
+ * Plain `.jsonl` and compressed `.jsonl.zst` alike; when both forms of one rollout exist the plain one
+ * is kept, and without zstd no `.zst` file is listed (it cannot be read).
  */
-function rolloutFiles(dir) {
+export function rolloutFiles(dir) {
   const out = [];
   const walk = (d) => {
     let entries;
@@ -231,12 +285,13 @@ function rolloutFiles(dir) {
     for (const e of entries) {
       const p = path.join(d, e.name);
       if (e.isDirectory()) walk(p);
-      else if (e.name.endsWith('.jsonl')) out.push(p);
+      else if (e.name.endsWith('.jsonl') || (ZSTD && e.name.endsWith('.jsonl.zst'))) out.push(p);
     }
   };
   walk(dir);
   walk(path.join(path.dirname(dir), 'archived_sessions'));
-  return out.sort();
+  const plain = new Set(out.filter((p) => !isZst(p)).map((p) => path.basename(p)));
+  return out.filter((p) => !isZst(p) || !plain.has(path.basename(p, '.zst'))).sort();
 }
 
 /** The host's rollouts under `dir` changed since `sinceMs`, as [{ file, meta }]; `codex exec` runs are left out. */
@@ -259,10 +314,10 @@ function hostRollouts(dir, sinceMs = 0) {
 /**
  * A Codex thread's rollout and its subagents' (a subagent names the thread as its session or its
  * parent), as [{ file, meta }]; [] when `dir` holds no rollout of the owner's by that id. Codex names
- * a rollout `rollout-<time>-<thread id>.jsonl`.
+ * a rollout `rollout-<time>-<thread id>.jsonl`, or `.jsonl.zst` compressed.
  */
 export function codexSessionFiles(dir, id) {
-  const own = rolloutFiles(dir).find((f) => path.basename(f).endsWith(`-${id}.jsonl`));
+  const own = rolloutFiles(dir).find((f) => path.basename(f).endsWith(`-${id}.jsonl`) || path.basename(f).endsWith(`-${id}.jsonl.zst`));
   const meta = own ? rolloutMeta(own) : null;
   if (!meta?.host || meta.id !== id) return [];
   const subs = hostRollouts(dir, meta.started ?? 0).filter(({ meta: m }) => m.kind === 'sub' && m.id !== id && (m.session === id || m.parent === id));

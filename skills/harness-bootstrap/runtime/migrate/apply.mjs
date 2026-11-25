@@ -1,0 +1,328 @@
+// harness-bootstrap migrate: `harness migrate --apply`. It carries out the dry-run plan of 05a/05b: writes
+// `.agents/harness.json`, moves the project's own git hooks aside, puts the v14 stubs in, removes the
+// project-level hook entries, deletes the copies the runtime now provides and the manifest, adds the
+// .gitignore daily line and rewrites standing grants. Every file it touches is snapshotted outside the
+// repository first (N9), and any failure restores that snapshot. Lines follow C6.
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import { checklist } from './checklist.mjs';
+import { addGitignore, editOwnHook, editSettings, rewriteGrants } from './edits.mjs';
+import { MANIFEST_PATH, STUB_HOOKS } from './files-plan.mjs';
+import { recordCreated, restoreSnapshot, takeSnapshot } from './snapshot.mjs';
+
+export const HARNESS_JSON = '.agents/harness.json';
+const HOOKS_DIR = '.githooks';
+const KEEP_DIRS = new Set([HOOKS_DIR, '.agents']);
+const KIND = { '.claude/settings.json': 'claude', '.codex/hooks.json': 'codex', '.zcode/config.json': 'zcode' };
+
+const one = (s) => String(s).replace(/\r?\n/g, '\\n');
+const list = (v) => (Array.isArray(v) ? v : []);
+const pad = (n) => String(n).padStart(2, '0');
+const abs = (top, rel) => join(top, ...rel.split('/'));
+const byteOrder = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+
+function dateOf(now) {
+  const d = now instanceof Date ? now : new Date(now === undefined || now === null ? Date.now() : now);
+  if (Number.isNaN(d.getTime())) throw new Error(`invalid time: ${now}`);
+  return d;
+}
+
+/** YYYY-MM-DD of `now` in local time. */
+const dayOf = (now) => {
+  const d = dateOf(now);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+function lstatOf(file) {
+  try {
+    return lstatSync(file);
+  } catch {
+    return null;
+  }
+}
+
+function readText(file) {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
+    throw error;
+  }
+}
+
+function writeAtomic(file, text, mode) {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  writeFileSync(tmp, text);
+  chmodSync(tmp, mode);
+  renameSync(tmp, file);
+}
+
+const modeOf = (file, fallback = 0o644) => {
+  const st = lstatOf(file);
+  return st ? st.mode & 0o7777 : fallback;
+};
+
+/** git -C top with the GIT_* environment dropped (as files-plan.mjs runs it). */
+function git(top, args) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!k.startsWith('GIT_') || /^GIT_CONFIG_(GLOBAL|NOSYSTEM|SYSTEM)$/.test(k) || k === 'GIT_CEILING_DIRECTORIES') env[k] = v;
+  }
+  const r = spawnSync('git', ['-C', top, ...args], {
+    env, encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return { status: r.error ? null : r.status, stdout: r.stdout || '', stderr: (r.error && r.error.message) || r.stderr || '' };
+}
+
+function hooksPathOf(top) {
+  const r = git(top, ['config', '--get', 'core.hooksPath']);
+  if (r.status === 1) return { value: null };
+  if (r.status !== 0) return { error: `git config failed: ${one(r.stderr.trim())}` };
+  return { value: r.stdout.trim() || null };
+}
+
+/** Removes `rel`'s parent directories while they are empty, up to top; never top, .githooks or .agents. */
+function pruneEmpty(top, rel) {
+  const parts = rel.split('/').slice(0, -1);
+  while (parts.length) {
+    const d = parts.join('/');
+    if (KEEP_DIRS.has(d)) return;
+    try {
+      if (readdirSync(abs(top, d)).length) return;
+      rmdirSync(abs(top, d));
+    } catch {
+      return;
+    }
+    parts.pop();
+  }
+}
+
+/** Whether the file at rel exists and no longer holds the bytes whose sha256 is `was`. */
+function replaced(top, rel, was) {
+  const st = lstatOf(abs(top, rel));
+  if (!st || !st.isFile()) return false;
+  return createHash('sha256').update(readFileSync(abs(top, rel))).digest('hex') !== was;
+}
+
+function removeFile(top, rel) {
+  const st = lstatOf(abs(top, rel));
+  if (!st) return false;
+  if (st.isDirectory()) throw new Error(`${rel} is a directory`);
+  unlinkSync(abs(top, rel));
+  return true;
+}
+
+/** Runs one check; a throw is a FAIL. Lines not in C6 form are prefixed with `MIGRATE <name> <status>`. */
+async function runCheck(c, ctx) {
+  let r;
+  try {
+    r = await c.run(ctx);
+  } catch (error) {
+    r = { status: 'FAIL', lines: [`threw: ${error && error.message}`] };
+  }
+  const status = r && ['OK', 'DIFF', 'FAIL', 'SKIP'].includes(r.status) ? r.status : 'FAIL';
+  const raw = list(r && r.lines);
+  const lines = raw.length
+    ? raw.map((l) => (/^MIGRATE /.test(l) ? one(l) : `MIGRATE ${c.name} ${status} ${one(l)}`))
+    : [`MIGRATE ${c.name} ${status}${r && r.status === status ? '' : ` unknown status ${one(JSON.stringify(r && r.status))}`}`];
+  return { status, lines };
+}
+
+/**
+ * Applies a ready migrate plan to the repository at `top`.
+ * plan = {manifest, bindings, files, ready}; checks and afterChecks = [{name, run({top, oldDir})}];
+ * writeStubs({top}) -> {lines, created}. -> {code, lines, snapshotDir}
+ */
+export async function applyMigration({
+  top, harnessHome, project, plan, now = new Date(), writeStubs, checks = [], afterChecks = [], runtimeDir = null,
+} = {}) {
+  const lines = [];
+  const blocked = (why, snapshotDir = null) => {
+    lines.push(`MIGRATE BLOCKED ${one(why)}`);
+    return { code: 1, lines, snapshotDir };
+  };
+  const files = (plan && plan.files) || {};
+  const bindings = (plan && plan.bindings) || {};
+
+  // 1. prechecks: nothing is written when one fails
+  if (!plan || plan.ready !== true) return blocked('the plan is not ready: run harness migrate --dry-run');
+  if (typeof writeStubs !== 'function') return blocked('no stubs writer');
+  if (!bindings.harnessJson || typeof bindings.harnessJson !== 'object') return blocked('the plan has no harness.json');
+  const st = git(top, ['status', '--porcelain', '--untracked-files=no']);
+  if (st.status !== 0) return blocked(`git status failed: ${one(st.stderr.trim())}`);
+  if (st.stdout.trim()) return blocked(`uncommitted changes to tracked files: ${one(st.stdout.trim().split('\n')[0].trim())}`);
+  const hp = hooksPathOf(top);
+  if (hp.error) return blocked(hp.error);
+  if (hp.value !== null && hp.value.replace(/\/+$/, '') !== HOOKS_DIR) return blocked(`core.hooksPath is ${hp.value}, not unset or ${HOOKS_DIR}`);
+  const settings = files.settings || {};
+  const settingsFiles = [...new Set([...list(settings.remove), ...list(settings.keep)].map((e) => e.file))].sort(byteOrder);
+  for (const f of settingsFiles) {
+    const text = readText(abs(top, f));
+    if (text === null) return blocked(`settings file missing: ${f}`);
+    try {
+      JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+    } catch {
+      return blocked(`invalid JSON ${f}`);
+    }
+  }
+
+  // 2. snapshot
+  const removeFiles = [...new Set(list(settings.remove).map((e) => e.file))].sort(byteOrder);
+  const ownHooks = list(files.ownHooks);
+  const grantFiles = new Map();
+  for (const g of list(files.grants)) {
+    if (g.action !== 'REWRITE') continue;
+    if (!grantFiles.has(g.file)) grantFiles.set(g.file, []);
+    grantFiles.get(g.file).push({ line: g.line, text: g.text });
+  }
+  const provided = list(files.provided);
+  const snapPaths = [
+    MANIFEST_PATH, ...provided, ...ownHooks.map((h) => h.path), ...ownHooks.filter((h) => h.movesTo).map((h) => h.movesTo),
+    ...removeFiles, '.gitignore', ...grantFiles.keys(), HARNESS_JSON,
+  ];
+  let snap;
+  try {
+    snap = takeSnapshot({ top, harnessHome, project, paths: snapPaths, now });
+  } catch (error) {
+    return blocked(`snapshot failed: ${error && error.message}`);
+  }
+  const dir = snap.dir;
+  const inSnap = new Set(snap.index.files.map((f) => f.path));
+  lines.push(`MIGRATE snapshot OK ${dir} ${snap.index.files.length} files`);
+  const created = (paths) => recordCreated(dir, paths);
+  let setHooksPath = false;
+
+  const undo = (why) => {
+    const r = restoreSnapshot({ dir, top });
+    lines.push(...r.lines);
+    if (setHooksPath) {
+      const u = git(top, ['config', '--unset', 'core.hooksPath']);
+      lines.push(u.status === 0 ? 'MIGRATE hooks OK core.hooksPath unset again' : `MIGRATE hooks FAIL core.hooksPath unset: ${one(u.stderr.trim())}`);
+    }
+    return blocked(r.ok ? `${why}; restored ${dir}` : `${why}; restore failed, the snapshot is at ${dir}`, dir);
+  };
+
+  try {
+    // 3. harness.json
+    const hj = abs(top, HARNESS_JSON);
+    if (!inSnap.has(HARNESS_JSON)) created([HARNESS_JSON]);
+    writeAtomic(hj, `${JSON.stringify(bindings.harnessJson, null, 2)}\n`, modeOf(hj));
+    lines.push(`MIGRATE bindings OK wrote ${HARNESS_JSON}`);
+
+    // 4. checks: DIFF or FAIL restores
+    const oldDir = join(dir, 'old');
+    for (const c of list(checks)) {
+      const r = await runCheck(c, { top, oldDir });
+      lines.push(...r.lines);
+      if (r.status === 'DIFF' || r.status === 'FAIL') {
+        const res = restoreSnapshot({ dir, top });
+        lines.push(...res.lines);
+        return blocked(c.name, dir);
+      }
+    }
+
+    // 5. own hooks at a stub path move to <name>.local
+    const date = dayOf(now);
+    for (const h of ownHooks) {
+      if (!h.stubPath || !h.movesTo) continue;
+      const src = abs(top, h.path);
+      const text = readText(src);
+      if (text === null) throw new Error(`own hook ${h.path} is gone`);
+      const r = editOwnHook(text, { fullSuite: list(h.fullSuite), guardCalls: list(h.guardCalls), date });
+      if (!inSnap.has(h.movesTo)) created([h.movesTo]);
+      writeAtomic(abs(top, h.movesTo), r.ok ? r.text : text, modeOf(src, 0o755));
+      if (!r.ok) lines.push(`MIGRATE hooks DIFF ${h.path} T2 left for the judgment half: ${one(r.why)}`);
+      removeFile(top, h.path);
+      lines.push(`MIGRATE hooks OK ${h.name} moved ${h.path} -> ${h.movesTo}${r.ok && r.changed ? `, ${r.replaced.length} lines neutralized` : ''}`);
+    }
+
+    // 6. stubs, and core.hooksPath
+    const stubPaths = STUB_HOOKS.map((n) => `${HOOKS_DIR}/${n}`).filter((p) => !inSnap.has(p) && !lstatOf(abs(top, p)));
+    if (stubPaths.length) created(stubPaths); // a writer that throws half way leaves nothing behind
+    const stubs = await writeStubs({ top });
+    const stubCreated = list(stubs && stubs.created);
+    for (const l of list(stubs && stubs.lines)) lines.push(one(l));
+    if (stubCreated.length) created(stubCreated);
+    if (hp.value === null) {
+      const r = git(top, ['config', 'core.hooksPath', HOOKS_DIR]);
+      if (r.status !== 0) throw new Error(`git config core.hooksPath ${HOOKS_DIR}: ${one(r.stderr.trim())}`);
+      setHooksPath = true;
+      lines.push(`MIGRATE hooks OK core.hooksPath ${HOOKS_DIR}`);
+    }
+
+    // 7. settings: the project-level hook entries of ours go
+    for (const f of removeFiles) {
+      const file = abs(top, f);
+      const text = readText(file);
+      if (text === null) throw new Error(`settings file ${f} is gone`);
+      const r = editSettings(text, { kind: KIND[f], top });
+      if (r.changed) writeAtomic(file, r.text, modeOf(file));
+      lines.push(`MIGRATE settings OK ${f} removed ${r.removed.length}`);
+    }
+
+    // 8. the provided copies, then the directories they leave empty. A copy at a stub path that the stubs
+    // writer replaced (listed as created, or no longer the snapshot's bytes) is the stub now and stays.
+    const shaOf = new Map(snap.index.files.map((f) => [f.path, f.sha256]));
+    const isStubPath = (p) => STUB_HOOKS.some((n) => p === `${HOOKS_DIR}/${n}`);
+    const keepStub = new Set(provided.filter((p) => isStubPath(p) && (stubCreated.includes(p) || replaced(top, p, shaOf.get(p)))));
+    let deleted = 0;
+    for (const p of provided) {
+      if (keepStub.has(p)) continue;
+      if (removeFile(top, p)) deleted += 1;
+    }
+    for (const p of provided) if (!keepStub.has(p)) pruneEmpty(top, p);
+    lines.push(`MIGRATE files OK deleted ${deleted}`);
+
+    // 9. the manifest
+    removeFile(top, MANIFEST_PATH);
+    lines.push(`MIGRATE manifest OK deleted ${MANIFEST_PATH}`);
+
+    // 10. .gitignore
+    const gi = abs(top, '.gitignore');
+    const giText = readText(gi);
+    const g = addGitignore(giText === null ? '' : giText);
+    if (g.changed) {
+      if (giText === null) created(['.gitignore']);
+      writeAtomic(gi, g.text, modeOf(gi));
+      lines.push('MIGRATE gitignore OK added .agents/harness/daily/');
+    } else {
+      lines.push('MIGRATE gitignore OK present');
+    }
+
+    // 11. grants
+    for (const [f, items] of [...grantFiles].sort((a, b) => byteOrder(a[0], b[0]))) {
+      const file = abs(top, f);
+      const text = readText(file);
+      if (text === null) throw new Error(`grant file ${f} is gone`);
+      const r = rewriteGrants(text, { lines: items });
+      if (r.changed) writeAtomic(file, r.text, modeOf(file));
+      for (const n of r.rewritten) lines.push(`MIGRATE grants REWRITE ${f}:${n}`);
+      for (const s of r.skipped) lines.push(`MIGRATE grants DIFF ${f}:${s.line} ${one(s.why)}`);
+    }
+  } catch (error) {
+    return undo(`apply failed: ${one(error && error.message)}`);
+  }
+
+  // 12. after-checks: anything but OK is a DIFF, and nothing is restored
+  for (const c of list(afterChecks)) {
+    const r = await runCheck(c, { top, oldDir: join(dir, 'old') });
+    if (r.status === 'OK') {
+      lines.push(...r.lines);
+      continue;
+    }
+    const own = `MIGRATE ${c.name} ${r.status}`;
+    const out = r.lines.map((l) => (l === own || l.startsWith(`${own} `) ? `MIGRATE ${c.name} DIFF ${r.status}${l.slice(own.length)}` : l));
+    if (!out.some((l) => l.startsWith(`MIGRATE ${c.name} DIFF`))) out.push(`MIGRATE ${c.name} DIFF ${r.status}`);
+    lines.push(...out);
+  }
+
+  // 13. the judgment-half checklist
+  lines.push(...checklist({ plan, top, snapshotDir: dir, runtimeDir: runtimeDir || join(harnessHome, 'runtime', 'current') }));
+  lines.push('MIGRATE READY');
+  return { code: 0, lines, snapshotDir: dir };
+}

@@ -385,10 +385,13 @@ test('Real (DEC-35) resolves only: a repo path at the mainline with its :line or
   assert.strictEqual(reportOf(elsewhere).items.find((i) => i.what === 'real session').answers.real.answer, 'fail');
 });
 
-test('a transcript reference passes only inside this host\'s stores, after symlinks; a .zst has its line checked; the walks stop at their cap (F-18, F-19, F-20)', () => {
-  const OUTSIDE = 'outside this host\'s transcript stores';
-  const CAPPED = 'the transcript store is larger than the walk\'s cap';
-  const BAD_ZST = 'the compressed transcript does not decompress';
+const OUTSIDE = 'outside this host\'s transcript stores';
+const CAPPED = 'the transcript store is larger than the walk\'s cap';
+const BAD_ZST = 'the compressed transcript does not decompress';
+const CHANGED = 'the transcript changed while it was read';
+const realOf = (a) => (a.answer === 'unknown' ? `unknown: ${a.why}` : a.answer);
+
+test('a transcript reference passes only inside this host\'s stores, after symlinks; a .zst has its line checked, by any of its names; the walks stop at their cap (F-18, F-19, F-20, F-22)', () => {
   const away = tmp('harness-check-away-');
   const outside = path.join(away, 'outside.txt');
   fs.writeFileSync(outside, '{"a":1}\n{"a":2}\n');
@@ -396,17 +399,24 @@ test('a transcript reference passes only inside this host\'s stores, after symli
   const id = {
     session: 'c1c2c3c4-0000-4000-8000-00000000cafe', zst: 'zst00000-1111-4222-8333-444455556666', empty: 'empty000-1111-4222-8333-444455556666',
     bad: 'badzst00-1111-4222-8333-444455556666', link: 'link0000-1111-4222-8333-444455556666', escape: 'escape-codex-0001', inside: 'inside00-1111-4222-8333-444455556666', deep: 'deep0000-1111-4222-8333-444455556666',
+    alias: 'alias000-1111-4222-8333-444455556666', target: 'target00-1111-4222-8333-444455556666',
   };
-  // one HOME with both stores: a session, a symlink in each store to a file outside, three .zst files
+  // one HOME with both stores: a session, a symlink in each store to a file outside, three .zst files, and
+  // two in-store links: a .jsonl.zst name to payload.bin, and a .jsonl name to a .jsonl.zst, both holding no zstd
   const user = tmp('harness-check-user-');
   writeAll(user, {
     [`.claude/projects/-tmp-shop/${id.session}.jsonl`]: '{"a":1}\n{"a":2}\n',
     [`${day}/rollout-2026-11-26T10-00-00-${id.zst}.jsonl.zst`]: zlib.zstdCompressSync('{"a":1}\n{"a":2}\n'),
     [`${day}/rollout-2026-11-26T10-00-01-${id.empty}.jsonl.zst`]: '',
     [`${day}/rollout-2026-11-26T10-00-02-${id.bad}.jsonl.zst`]: 'not zstd',
+    [`${day}/payload.bin`]: '{"a":1}\n',
+    [`${day}/blob.jsonl.zst`]: '{"a":1}\n',
   });
   fs.symlinkSync(outside, path.join(user, '.claude', 'projects', '-tmp-shop', 'escape-session.jsonl'));
   fs.symlinkSync(outside, path.join(user, day, `rollout-2026-11-26T10-00-03-${id.link}.jsonl`));
+  const alias = path.join(user, day, `rollout-2026-11-26T10-00-04-${id.alias}.jsonl.zst`);
+  fs.symlinkSync(path.join(user, day, 'payload.bin'), alias);
+  fs.symlinkSync(path.join(user, day, 'blob.jsonl.zst'), path.join(user, day, `rollout-2026-11-26T10-00-05-${id.target}.jsonl`));
   // a HOME whose Codex store is a symlink to a directory outside it
   const rootEscape = tmp('harness-check-user-');
   const outsideStore = tmp('harness-check-store-');
@@ -431,25 +441,107 @@ test('a transcript reference passes only inside this host\'s stores, after symli
     absLinkEscape: [user, `transcript:${path.join(user, '.claude', 'projects', '-tmp-shop', 'escape-session.jsonl')}:1`], codexLinkEscape: [user, `transcript:${id.link}:1`],
     codexRootEscape: [rootEscape, `transcript:${id.escape}:1`], codexRootInside: [rootInside, `transcript:${id.inside}:1`],
     zst: [user, `transcript:${id.zst}:2`], zstPast: [user, `transcript:${id.zst}:999999`], zstEmpty: [user, `transcript:${id.empty}:1`], zstBad: [user, `transcript:${id.bad}:1`],
-    zstNoLib: [user, `transcript:${id.zst}:2`, { decompress: null }], zstOverCap: [user, `transcript:${id.zst}:2`, { zstMax: 4 }],
+    zstNoLib: [user, `transcript:${id.zst}:2`, { decompress: null }], zstOverCap: [user, `transcript:${id.zst}:2`, { readMax: 4 }],
+    plainOverCap: [user, `transcript:${id.session}:2`, { readMax: 4 }],
+    aliasAbs: [user, `transcript:${alias}:1`], aliasSession: [user, `transcript:${id.alias}:1`], targetZst: [user, `transcript:${id.target}:1`],
     capped: [wide, `transcript:${id.deep}:1`, { walkCap: 5 }], uncapped: [wide, `transcript:${id.deep}:1`, { walkCap: 50 }],
     cappedNone: [wide, 'transcript:not-here-00000000:1', { walkCap: 5 }], uncappedNone: [wide, 'transcript:not-here-00000000:1', { walkCap: 50 }],
   };
-  const got = esm(`import { WALK_CAP, ZST_MAX_BYTES, resolverAt } from ${href(path.join(RUNTIME, 'check', 'inputs.mjs'))};
+  const got = esm(`import { READ_MAX_BYTES, WALK_CAP, resolverAt } from ${href(path.join(RUNTIME, 'check', 'inputs.mjs'))};
 import { parseNotesLine, questions } from ${href(path.join(RUNTIME, 'check', 'core.mjs'))};
 const cases = ${JSON.stringify(cases)};
 const real = ([userHome, ref, opts = {}]) => questions(parseNotesLine('- 2026-11-20 | T-1 | x | evidence: ' + ref + ' | cost: $1 | where: template'), { resolves: resolverAt('/no/such/repo', 'main', { home: null, userHome, ...opts }) }).real;
-console.log(JSON.stringify({ caps: [WALK_CAP, ZST_MAX_BYTES], real: Object.fromEntries(Object.entries(cases).map(([k, c]) => [k, real(c)])) }));`, hermeticEnv(tmp('harness-check-hh-')));
+console.log(JSON.stringify({ caps: [WALK_CAP, READ_MAX_BYTES], real: Object.fromEntries(Object.entries(cases).map(([k, c]) => [k, real(c)])) }));`, hermeticEnv(tmp('harness-check-hh-')));
   assert.deepStrictEqual(got.caps, [50000, 64 * 1024 * 1024]);
-  const answers = Object.fromEntries(Object.entries(got.real).map(([k, a]) => [k, a.answer === 'unknown' ? `unknown: ${a.why}` : a.answer]));
+  const answers = Object.fromEntries(Object.entries(got.real).map(([k, a]) => [k, realOf(a)]));
   assert.deepStrictEqual(answers, {
     session: 'pass', absInside: 'pass',
     absOutside: `unknown: ${OUTSIDE}`, claudeLinkEscape: `unknown: ${OUTSIDE}`, absLinkEscape: `unknown: ${OUTSIDE}`, codexLinkEscape: `unknown: ${OUTSIDE}`,
     codexRootEscape: `unknown: ${OUTSIDE}`, codexRootInside: 'pass',
     zst: 'pass', zstPast: 'fail', zstEmpty: `unknown: ${BAD_ZST}`, zstBad: `unknown: ${BAD_ZST}`,
-    zstNoLib: 'unknown: this node has no zstd', zstOverCap: 'unknown: the compressed transcript is over the 4-byte cap',
+    zstNoLib: 'unknown: this node has no zstd', zstOverCap: 'unknown: the transcript is over the 4-byte cap', plainOverCap: 'unknown: the transcript is over the 4-byte cap',
+    aliasAbs: `unknown: ${BAD_ZST}`, aliasSession: `unknown: ${BAD_ZST}`, targetZst: `unknown: ${BAD_ZST}`,
     capped: `unknown: ${CAPPED}`, uncapped: 'pass', cappedNone: `unknown: ${CAPPED}`, uncappedNone: 'fail',
   });
+});
+
+test('a transcript is read once, through one descriptor: a file that grows past the cap, turns into a link or is replaced after the containment check is unknown (F-21, F-23)', () => {
+  const user = tmp('harness-check-user-');
+  const outside = path.join(tmp('harness-check-away-'), 'outside.txt');
+  fs.writeFileSync(outside, '{"a":1}\n');
+  const names = ['grow', 'control', 'link', 'swap'];
+  writeAll(user, Object.fromEntries(names.map((n) => [`.claude/projects/-tmp-shop/race-${n}.jsonl`, '{"a":1}\n'])));
+  const got = esm(`import fs from 'node:fs';
+import { resolverAt } from ${href(path.join(RUNTIME, 'check', 'inputs.mjs'))};
+import { parseNotesLine, questions } from ${href(path.join(RUNTIME, 'check', 'core.mjs'))};
+const outside = ${JSON.stringify(outside)};
+const hooks = {
+  grow: (real) => fs.appendFileSync(real, 'x'.repeat(40)),
+  control: () => {},
+  link: (real) => { fs.unlinkSync(real); fs.symlinkSync(outside, real); },
+  swap: (real) => { fs.writeFileSync(real + '.new', '{"a":1}\\n'); fs.renameSync(real + '.new', real); },
+};
+const called = [];
+const real = (n) => questions(parseNotesLine('- 2026-11-20 | T-1 | x | evidence: transcript:race-' + n + ':1 | cost: $1 | where: template'), {
+  resolves: resolverAt('/no/such/repo', 'main', { home: null, userHome: ${JSON.stringify(user)}, readMax: 16, onChecked: (p) => { called.push(n); hooks[n](p); } }),
+}).real;
+console.log(JSON.stringify({ real: Object.fromEntries(Object.keys(hooks).map((n) => [n, real(n)])), called }));`, hermeticEnv(tmp('harness-check-hh-')));
+  assert.deepStrictEqual(got.called, names, 'the hook runs once per candidate, after the containment check');
+  assert.deepStrictEqual(Object.fromEntries(Object.entries(got.real).map(([k, a]) => [k, realOf(a)])), {
+    grow: 'unknown: the transcript is over the 16-byte cap', control: 'pass', link: `unknown: ${CHANGED}`, swap: `unknown: ${CHANGED}`,
+  });
+});
+
+/**
+ * The walks' cap, read by `inputsFile`: a Codex store with 12 files and the session at its top level, and a Claude
+ * store with 8 project directories, one holding the other session; walkCap 5 reads at most 5 entries in each scan.
+ */
+function capScenario(inputsFile) {
+  const wide = tmp('harness-check-user-');
+  const ids = { codex: 'wide0000-1111-4222-8333-444455556666', claude: 'c9c9c9c9-0000-4000-8000-00000000wide' };
+  writeAll(wide, Object.fromEntries([
+    ...Array.from({ length: 12 }, (_, i) => [`.codex/sessions/f-${i}.txt`, 'x\n']),
+    [`.codex/sessions/rollout-${ids.codex}.jsonl`, '{"a":1}\n'],
+    ...Array.from({ length: 8 }, (_, i) => [`.claude/projects/p-${i}/${i === 6 ? `${ids.claude}.jsonl` : 'other.jsonl'}`, '{"a":1}\n']),
+  ]));
+  const got = esm(`import { resolverAt } from ${href(inputsFile)};
+import { parseNotesLine, questions } from ${href(path.join(path.dirname(inputsFile), 'core.mjs'))};
+const out = {};
+for (const [k, id] of Object.entries(${JSON.stringify(ids)})) {
+  const stats = {};
+  const real = questions(parseNotesLine('- 2026-11-20 | T-1 | x | evidence: transcript:' + id + ':1 | cost: $1 | where: template'), {
+    resolves: resolverAt('/no/such/repo', 'main', { home: null, userHome: ${JSON.stringify(wide)}, walkCap: 5, stats }),
+  }).real;
+  out[k] = { real, walked: stats.walked };
+}
+console.log(JSON.stringify(out));`, hermeticEnv(tmp('harness-check-hh-')));
+  for (const [k, { real, walked }] of Object.entries(got)) {
+    assert.ok(walked && walked.claude <= 5 && walked.codex <= 5, `${k}: read ${JSON.stringify(walked)}, over the cap of 5`);
+    assert.ok(['pass', `unknown: ${CAPPED}`].includes(realOf(real)), `${k}: ${realOf(real)}`);
+  }
+}
+
+test('the walks read at most walkCap entries each, the session at the top level among more (F-24)', () => {
+  capScenario(path.join(RUNTIME, 'check', 'inputs.mjs'));
+});
+
+test('mutant: a scan that reads a whole directory before it marks the cap fails the walk-cap scenario (F-24)', () => {
+  const overRead = `function* entriesOf(dir, budget) {
+  let all;
+  try {
+    all = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const e of all) {
+    budget.left -= 1;
+    yield e;
+  }
+  if (budget.left < 0) budget.capped = true;
+}
+function* entriesOfUnused(dir, budget) {`;
+  const harness = runtimeMutant([[path.join('check', 'inputs.mjs'), 'function* entriesOf(dir, budget) {', overRead]]);
+  assert.throws(() => capScenario(path.join(path.dirname(harness), 'check', 'inputs.mjs')), (e) => e instanceof assert.AssertionError && /over the cap of 5/.test(e.message));
 });
 
 const MAIN_LINE = '- 2026-11-20 | T-1 | the mainline line | evidence: scripts/main-only.mjs | cost: $1 | where: template';

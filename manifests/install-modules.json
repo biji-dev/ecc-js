@@ -757,12 +757,18 @@
       "kind": "skills",
       "description": "Skills authored in the biji-dev/ecc-js fork.",
       "paths": [
+        "skills/bun-traps",
         "skills/coordinate-sessions",
         "skills/delegate-tasks",
+        "skills/drizzle-traps",
         "skills/guard-audit",
         "skills/harness-bootstrap",
+        "skills/hono-traps",
         "skills/iteration-review",
-        "skills/skill-advisor"
+        "skills/pnpm-traps",
+        "skills/postgres-traps",
+        "skills/skill-advisor",
+        "skills/tanstack-traps"
       ],
       "targets": [
         "claude",

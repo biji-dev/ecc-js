@@ -43,3 +43,22 @@ export function spawnFile(file, args = [], { cwd = process.cwd(), env = process.
 export function templateScript(runtimeDir, name) {
   return `${runtimeDir}/templates/scripts/${name}.mjs`;
 }
+
+/**
+ * The caller's NODE_* for a child that runs product code (DEC-34). The shim moves each NODE_<x> the
+ * caller had to HARNESS_CALLER_NODE_<x>, so the harness's own node never sees it; `harness run` and
+ * `harness gates` pass this env to the child they spawn, so a test run keeps the caller's
+ * NODE_OPTIONS, NODE_EXTRA_CA_CERTS and NODE_ENV as in v13. Returns a copy of env with each
+ * HARNESS_CALLER_NODE_<x> set back as NODE_<x> and every HARNESS_CALLER_NODE_ name removed; a NODE_<x>
+ * already in env (set after the shim) is kept. No other command uses it.
+ */
+export function callerNodeEnv(env = process.env) {
+  const out = {};
+  const saved = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (k.startsWith('HARNESS_CALLER_NODE_')) saved[k.slice('HARNESS_CALLER_'.length)] = v;
+    else out[k] = v;
+  }
+  for (const [k, v] of Object.entries(saved)) if (!(k in out)) out[k] = v;
+  return out;
+}

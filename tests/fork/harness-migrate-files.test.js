@@ -1,0 +1,300 @@
+/**
+ * Tests for harness migrate's files plan (skills/harness-bootstrap/runtime/migrate/files-plan.mjs): which
+ * copies the runtime provides, which files stay, the project's own git hooks (N8, T2), the hook entries in
+ * project settings (N7), the Grant: lines (DEC-16), the registry rows in flight and the .gitignore daily
+ * line. Every fixture is written from scratch text in a temp dir under os.tmpdir(); planFiles must write nothing.
+ */
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { pathToFileURL } = require('url');
+
+const ROOT = path.join(__dirname, '..', '..');
+const MIGRATE = path.join(ROOT, 'skills', 'harness-bootstrap', 'runtime', 'migrate');
+const load = name => import(pathToFileURL(path.join(MIGRATE, name)).href);
+
+// git reads no user or system config, and finds no repository above a temp dir.
+const TMP = fs.realpathSync(os.tmpdir());
+process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+process.env.GIT_CEILING_DIRECTORIES = TMP;
+for (const k of Object.keys(process.env)) {
+  if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|PREFIX|OBJECT_DIRECTORY)$/.test(k)) delete process.env[k];
+}
+
+const made = [];
+process.on('exit', () => {
+  for (const d of made) fs.rmSync(d, { recursive: true, force: true });
+});
+
+function tmpDir(tag) {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(TMP, `harness-migrate-files-${tag}-`)));
+  made.push(d);
+  return d;
+}
+
+function put(top, rel, text, mode) {
+  const file = path.join(top, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, typeof text === 'string' ? text : `${JSON.stringify(text, null, 2)}\n`);
+  if (mode) fs.chmodSync(file, mode);
+}
+
+const lines = (...ls) => `${ls.join('\n')}\n`;
+
+/** Every path under dir with its mode, size, mtime and content hash: the state planFiles must not change. */
+function snapshot(dir) {
+  const out = {};
+  const visit = d => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const abs = path.join(d, e.name);
+      const st = fs.lstatSync(abs);
+      const rel = path.relative(dir, abs);
+      if (e.isDirectory()) {
+        out[`${rel}/`] = `${st.mode}`;
+        visit(abs);
+      } else {
+        const hash = e.isFile() ? crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex') : fs.readlinkSync(abs);
+        out[rel] = `${st.mode} ${st.size} ${st.mtimeMs} ${hash}`;
+      }
+    }
+  };
+  visit(dir);
+  return out;
+}
+
+function git(cwd, args) {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout;
+}
+
+const GATES = [
+  { name: 'lint', mode: 'always', cmd: 'bun run lint' },
+  { name: 'test', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind bun -- bun test', counted: '^COUNTED' },
+];
+
+/** The main fixture. Returns { top, v12Line, v14Line }. */
+async function buildMain() {
+  const { loadHistory, grantsPresentIn } = await load('history.mjs');
+  const { V14_GRANT } = await load('files-plan.mjs');
+  const standing = grantsPresentIn(loadHistory(), 10, 13);
+  assert.strictEqual(standing.length, 1, 'one v10-v13 standing default in history.json');
+  const v12Line = standing[0].replace(/ \. /g, ' \u00b7 ');
+  const top = tmpDir('main');
+
+  put(top, '.agents/harness-manifest.json', {
+    schema: 1,
+    skillVersion: 12,
+    entries: [
+      { path: 'AGENTS.md', block: 'rules', kind: 'generated', template: 'templates/agents-rules.md' },
+      { path: 'AGENTS.md', block: 'merge', kind: 'reviewed' },
+      { path: '.claude/hooks/command-guard.mjs', kind: 'generated', template: 'templates/command-guard.mjs' },
+      { path: '.githooks/harness-guard.sh', kind: 'generated', template: 'templates/harness-guard.sh' },
+      { path: 'scripts/estimate.mjs', kind: 'generated', template: 'templates/scripts/estimate.mjs' },
+      { path: 'scripts/run-gates.sh', kind: 'generated', template: 'templates/run-gates.sh' },
+      { path: '.claude/registry.md', kind: 'scaffold' },
+    ],
+  });
+  put(top, '.claude/hooks/command-guard.mjs', lines('// the copied command guard', 'process.exit(0);'));
+  put(top, '.githooks/harness-guard.sh', lines('#!/bin/sh', '# the copied commit guard', 'exit 0'), 0o755);
+  put(top, 'scripts/run-gates.sh', lines('#!/bin/sh', 'exit 0'), 0o755);
+  // scripts/estimate.mjs is in the manifest but gone: missing
+
+  put(top, '.githooks/pre-commit', lines(
+    '#!/usr/bin/env bash',
+    '# the project pre-commit: bun test runs below',
+    '.githooks/harness-guard.sh "$@" || exit 1',
+    'bun run lint',
+    'if ! bun test --bail 2>&1 | tail -20; then',
+    '  exit 1',
+    'fi',
+    'bun test src/a',
+    'node scripts/run-counted.mjs --kind bun -- bun test',
+    'echo "pre-commit: ok; bun test passed"',
+  ), 0o755);
+  put(top, '.githooks/commit-msg', lines('#!/bin/sh', 'grep -q . "$1" || exit 1'), 0o755);
+  put(top, '.githooks/pre-push.sample', lines('#!/bin/sh', 'npm test'), 0o755);
+
+  put(top, '.claude/settings.json', {
+    permissions: { allow: ['Bash(bun test *)'] },
+    hooks: {
+      PreToolUse: [
+        { matcher: 'Bash', hooks: [{ type: 'command', command: 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/command-guard.mjs"', timeout: 10 }] },
+        { matcher: 'Edit|Write', hooks: [{ type: 'command', command: 'node .claude/hooks/edit-guard.mjs', timeout: 10 }] },
+      ],
+      PostToolUse: [{ matcher: 'Edit|Write', hooks: [{ type: 'command', command: 'npx prettier --write .', timeout: 30 }] }],
+    },
+  });
+  put(top, '.zcode/config.json', {
+    hooks: {
+      enabled: true,
+      events: { SessionStart: [{ hooks: [{ type: 'command', command: 'node "${ZCODE_PROJECT_DIR}/.claude/hooks/session-resume.mjs"', timeout: 10 }] }] },
+    },
+  });
+
+  put(top, '.claude/registry.md', lines(
+    '<!-- harness:active -->',
+    '| # | Unit | Step | Branch | Worktree | Resources | Claimed (UTC) |',
+    '|---|---|---|---|---|---|---|',
+    '| 0 | mainline - never claimed | | | main | | |',
+    '| 1 | UNIT-3 | 5 | task/unit-3 | main | | 2026-11-20 09:00 |',
+    '| 2 | UNIT-2 | done | task/unit-2 | main | | 2026-11-19 09:00 |',
+    '<!-- /harness:active -->',
+  ));
+  put(top, 'docs/plans/UNIT-3.state.md', lines('Unit: UNIT-3', 'Mode: plan', 'Branch: task/unit-3', v12Line, 'Stop: none', '', '## Next', 'Step 6.'));
+  put(top, 'docs/plans/UNIT-2.state.md', lines('Unit: UNIT-2', 'Branch: task/unit-2', 'Grant: none', '', '## Next', 'Landed.'));
+
+  put(top, 'AGENTS.md', lines(
+    '# Agents',
+    '',
+    '<!-- harness:begin merge -->',
+    v12Line,
+    'Grant: merge when green \u00b7 push after merge',
+    V14_GRANT,
+    'The owner reads each `Grant:` line before a merge.',
+    'Push deploys: no',
+    '<!-- harness:end merge -->',
+  ));
+  put(top, 'docs/notes.md', lines('# Notes', v12Line));
+  put(top, '.gitignore', lines('node_modules/', '.claude/registry.md'));
+  put(top, 'package.json', { name: 'fixture', private: true, scripts: { test: 'bun test' } });
+  put(top, 'src/a/sum.test.js', lines("test('sum', () => {});"));
+  put(top, 'node_modules/left-pad/index.js', lines('module.exports = 1;'));
+  return { top, v12Line, v14Line: V14_GRANT };
+}
+
+test('planFiles: the exact plan of a fixture install, and nothing written', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const { loadHistory } = await load('history.mjs');
+  const { top, v12Line, v14Line } = await buildMain();
+  const manifest = JSON.parse(fs.readFileSync(path.join(top, '.agents/harness-manifest.json'), 'utf8'));
+  const before = snapshot(top);
+  const plan = planFiles({ top, manifest, history: loadHistory(), gates: GATES });
+  assert.deepStrictEqual(snapshot(top), before, 'planFiles wrote nothing');
+
+  assert.deepStrictEqual(plan, {
+    hooksPath: null,
+    provided: ['.claude/hooks/command-guard.mjs', '.githooks/harness-guard.sh', 'scripts/run-gates.sh'],
+    missing: ['scripts/estimate.mjs'],
+    kept: [
+      '.claude/registry.md',
+      '.claude/settings.json',
+      '.githooks/commit-msg',
+      '.githooks/pre-commit',
+      '.githooks/pre-push.sample',
+      '.gitignore',
+      'AGENTS.md',
+      'docs/notes.md',
+      'docs/plans/UNIT-2.state.md',
+      'docs/plans/UNIT-3.state.md',
+      'package.json',
+      'src/a/sum.test.js',
+    ],
+    ownHooks: [
+      { name: 'commit-msg', path: '.githooks/commit-msg', stubPath: false, movesTo: null, fullSuite: [], guardCalls: [] },
+      {
+        name: 'pre-commit',
+        path: '.githooks/pre-commit',
+        stubPath: true,
+        movesTo: '.githooks/pre-commit.local',
+        fullSuite: [
+          { line: 5, cmd: 'bun test --bail 2>&1' },
+          { line: 9, cmd: 'node scripts/run-counted.mjs --kind bun -- bun test' },
+        ],
+        guardCalls: [{ line: 3, cmd: '.githooks/harness-guard.sh "$@"' }],
+      },
+    ],
+    settings: {
+      remove: [
+        { file: '.claude/settings.json', event: 'PreToolUse', command: 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/command-guard.mjs"' },
+        { file: '.claude/settings.json', event: 'PreToolUse', command: 'node .claude/hooks/edit-guard.mjs' },
+        { file: '.zcode/config.json', event: 'SessionStart', command: 'node "${ZCODE_PROJECT_DIR}/.claude/hooks/session-resume.mjs"' },
+      ],
+      keep: [{ file: '.claude/settings.json', event: 'PostToolUse', command: 'npx prettier --write .' }],
+    },
+    grants: [
+      { file: 'AGENTS.md', line: 4, text: v12Line, action: 'REWRITE' },
+      { file: 'AGENTS.md', line: 5, text: 'Grant: merge when green \u00b7 push after merge', action: 'KEEP' },
+      { file: 'AGENTS.md', line: 6, text: v14Line, action: 'KEEP' },
+      { file: 'docs/notes.md', line: 2, text: v12Line, action: 'KEEP' },
+      { file: 'docs/plans/UNIT-2.state.md', line: 3, text: 'Grant: none', action: 'KEEP' },
+      { file: 'docs/plans/UNIT-3.state.md', line: 4, text: v12Line, action: 'REWRITE' },
+    ],
+    heldRows: [
+      { unit: 'UNIT-3', branch: 'task/unit-3', stateFile: 'docs/plans/UNIT-3.state.md', grant: v12Line.slice('Grant:'.length).trim() },
+    ],
+    gitignore: { file: '.gitignore', hasDaily: false },
+    blocked: [],
+  });
+});
+
+test('planFiles: core.hooksPath names the hooks dir; a guard run through $(dirname "$0"); the daily line', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const top = tmpDir('hookspath');
+  git(top, ['init', '-q']);
+  git(top, ['config', 'core.hooksPath', 'hooks']);
+  put(top, '.agents/harness-manifest.json', { schema: 1, entries: [{ path: 'hooks/pre-commit', kind: 'generated', template: 'templates/harness-guard.sh' }] });
+  put(top, 'hooks/pre-commit', lines('#!/bin/sh', 'exit 0'), 0o755);
+  put(top, 'hooks/pre-push', lines('#!/bin/sh', '  npm run test', 'exec "$(dirname "$0")/pre-commit"', 'pnpm test ./src'), 0o755);
+  put(top, '.githooks/pre-commit', lines('#!/bin/sh', 'yarn test'), 0o755);
+  put(top, '.gitignore', lines('node_modules/', '/.agents/harness/daily'));
+  const before = snapshot(top);
+  const plan = planFiles({ top, manifest: JSON.parse(fs.readFileSync(path.join(top, '.agents/harness-manifest.json'), 'utf8')), history: null });
+  assert.deepStrictEqual(snapshot(top), before, 'planFiles wrote nothing');
+  assert.strictEqual(plan.hooksPath, 'hooks');
+  assert.deepStrictEqual(plan.provided, ['hooks/pre-commit']);
+  assert.deepStrictEqual(plan.kept, ['.githooks/pre-commit', '.gitignore', 'hooks/pre-push']);
+  assert.deepStrictEqual(plan.ownHooks, [{
+    name: 'pre-push',
+    path: 'hooks/pre-push',
+    stubPath: true,
+    movesTo: '.githooks/pre-push.local',
+    fullSuite: [{ line: 2, cmd: 'npm run test' }],
+    guardCalls: [{ line: 3, cmd: '"$(dirname "$0")/pre-commit"' }],
+  }]);
+  assert.deepStrictEqual(plan.heldRows, [], 'no registry, no rows');
+  assert.deepStrictEqual(plan.gitignore, { file: '.gitignore', hasDaily: true });
+  assert.deepStrictEqual(plan.blocked, []);
+});
+
+test('planFiles: invalid settings JSON is blocked; a manifest path outside the repository is blocked', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const top = tmpDir('blocked');
+  put(top, '.codex/hooks.json', '{ "hooks": ');
+  put(top, 'README.md', lines('# Readme', 'Grant: merge when green'));
+  const plan = planFiles({ top, manifest: { entries: [{ path: '../outside.sh', template: 'templates/x.sh' }] }, history: null });
+  assert.deepStrictEqual(plan.blocked, ['invalid JSON .codex/hooks.json', 'manifest path outside the repository: ../outside.sh']);
+  assert.deepStrictEqual(plan.provided, []);
+  assert.deepStrictEqual(plan.ownHooks, []);
+  assert.deepStrictEqual(plan.grants, [{ file: 'README.md', line: 2, text: 'Grant: merge when green', action: 'KEEP' }]);
+  assert.deepStrictEqual(plan.gitignore, { file: '.gitignore', hasDaily: false });
+});
+
+test('isHarnessHookCommand: the five hooks under the project .claude/hooks/ only', async () => {
+  const { isHarnessHookCommand } = await load('files-plan.mjs');
+  const ours = [
+    'node "$CLAUDE_PROJECT_DIR/.claude/hooks/command-guard.mjs"',
+    'node "$CLAUDE_PROJECT_DIR"/.claude/hooks/edit-guard.mjs',
+    'node "${ZCODE_PROJECT_DIR}/.claude/hooks/session-resume.mjs"',
+    "node './.claude/hooks/context-budget.mjs' --stop",
+    'cd "$CLAUDE_PROJECT_DIR" && node .claude/hooks/leftover-processes.mjs',
+    'node /repo/top/.claude/hooks/command-guard.mjs',
+  ];
+  for (const c of ours) assert.strictEqual(isHarnessHookCommand(c, '/repo/top'), true, c);
+  const theirs = [
+    'node "$CLAUDE_PROJECT_DIR/.claude/hooks/browser-guard.mjs"',
+    '/usr/bin/python3 "$HOME/.claude/hooks/command-guard.mjs"',
+    'node ~/.claude/hooks/edit-guard.mjs',
+    'node vendor/.claude/hooks/command-guard.mjs',
+    'node /elsewhere/.claude/hooks/command-guard.mjs',
+    'node .claude/hooks/command-guard.mjs.bak',
+    'npx prettier --write .',
+  ];
+  for (const c of theirs) assert.strictEqual(isHarnessHookCommand(c, '/repo/top'), false, c);
+});

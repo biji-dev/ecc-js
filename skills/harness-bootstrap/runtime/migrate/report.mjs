@@ -1,0 +1,91 @@
+// harness-bootstrap migrate: the dry-run report (C6). It turns the bindings plan (bindings-plan.mjs) and the
+// files plan (files-plan.mjs, null until built) into `MIGRATE <step> OK|DIFF|FAIL ...` lines, then
+// `MIGRATE READY` or `MIGRATE BLOCKED <reason>`. Plain data in, plain data out: nothing here reads,
+// writes or spawns.
+
+// One line of text: a newline inside a value reads as \n.
+const one = (s) => String(s).replace(/\r?\n/g, '\\n');
+const json = (v) => one(JSON.stringify(v));
+const at = (path, line) => (line ? `${path}:${line}` : path);
+const list = (v) => (Array.isArray(v) ? v : []);
+
+/**
+ * {lines, ready, reason} for one dry run. `manifest` is the manifest object (or readManifest's result),
+ * `bindings` planBindings' result, `files` planFiles' result or null when that half is not built.
+ * `harnessJson` is truthy when the repository already holds `.agents/harness.json`.
+ */
+export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
+  const m = manifest && manifest.manifest && manifest.file ? manifest.manifest : manifest;
+  if (!m) {
+    if (harnessJson) return { lines: ['MIGRATE READY nothing to do'], ready: true, reason: null };
+    const reason = 'no harness install found';
+    return { lines: [`MIGRATE BLOCKED ${reason}`], ready: false, reason };
+  }
+  const b = bindings || {};
+  const f = files || null;
+  const lines = [];
+  const entries = Array.isArray(m.entries) ? m.entries.length : 0;
+  lines.push(`MIGRATE manifest OK ${entries} entries skill ${m.skillVersion === undefined ? '?' : m.skillVersion}`);
+
+  for (const c of list(b.carried)) {
+    if (c.kept) continue;
+    lines.push(`MIGRATE bindings OK carry ${c.module}.${c.name} -> ${c.field}`);
+  }
+
+  // DIFF lines: what the page must see
+  const diff = (step, what) => lines.push(`MIGRATE ${step} DIFF ${one(what)}`);
+  for (const c of list(b.carried)) {
+    if (c.aliasSplit) diff('bindings', `${c.module}.${c.name} alias split: ${c.aliasSplit.field} takes ${json(c.aliasSplit.value)}, this value ${json(c.value)} goes to ${c.field}`);
+  }
+  for (const k of list(b.keptExisting)) diff('bindings', `${k.module}.${k.name} kept existing ${k.field} ${json(k.existing)}, the old install had ${json(k.value)}`);
+  for (const x of list(b.functions)) diff('bindings', `${x.module}.${x.name} function`);
+  for (const x of list(b.conflicts)) {
+    if (x.resolved) diff('bindings', `${x.module}.${x.name} conflict resolved by ${x.resolved}: ${x.values.map((v) => at(v.path, v.line)).join(', ')}`);
+  }
+  for (const u of list(b.unparsed)) {
+    if (u.resolved) diff('bindings', `${u.key || `${u.module}.${u.name}`} unparsed at ${at(u.path, u.line)}, resolved by ${u.resolved}`);
+  }
+  for (const x of list(b.unknownTemplates)) diff('bindings', `${x.path} unknown template ${x.template}: compared with the runtime default only`);
+  for (const x of list(b.retired)) {
+    const names = [...Object.keys(x.values || {}), ...list(x.functions)];
+    diff('bindings', `${x.path} template ${x.template} retired, nothing carried${names.length ? `: ${names.join(', ')}` : ''}`);
+  }
+  for (const x of list(b.retiredNames)) diff('bindings', `${x.module}.${x.name} retired from ${x.template}, not carried: ${json(x.value)}`);
+  for (const x of list(b.stray)) diff('bindings', `${at(x.path, x.line)} stray [B] marker`);
+  for (const x of list(b.missing)) diff('bindings', `${x.path} missing`);
+  // DEC-28: never a DIFF, never a blocker
+  for (const d of list(b.dropped)) lines.push(`MIGRATE bindings OK ${d.module}.${d.name}.${d.key} dropped (DEC-28: retro digests are not committed)`);
+  for (const x of list(b.localFixes)) diff('localfix', `${x.path} differs from ${x.template} outside its [B] regions`);
+  for (const x of list(b.edited)) diff('files', `${x.path} edited after install`);
+  if (f) {
+    for (const p of list(f.missing)) diff('files', `${p} missing`);
+    for (const h of list(f.ownHooks)) {
+      for (const g of list(h.guardCalls)) diff('hooks', `${h.name} guard call at line ${g.line}: ${g.cmd}`);
+    }
+  }
+
+  if (!f) {
+    lines.push('MIGRATE files SKIP not built');
+  } else {
+    lines.push(`MIGRATE files OK delete ${list(f.provided).length} keep ${list(f.kept).length}`);
+    for (const h of list(f.ownHooks)) {
+      lines.push(h.movesTo ? `MIGRATE hooks OK ${h.name} moves ${h.path} -> ${h.movesTo}` : `MIGRATE hooks OK ${h.name} stays at ${h.path}`);
+      for (const t of list(h.fullSuite)) lines.push(`MIGRATE hooks OK ${h.name} full suite at line ${t.line}: ${one(t.cmd)}`);
+    }
+    const s = f.settings || {};
+    lines.push(`MIGRATE settings OK remove ${list(s.remove).length} keep ${list(s.keep).length}`);
+    for (const g of list(f.grants)) lines.push(`MIGRATE grants ${g.action === 'REWRITE' ? 'REWRITE' : 'KEEP'} ${g.file}:${g.line}`);
+    const gi = f.gitignore || {};
+    lines.push(gi.hasDaily ? 'MIGRATE gitignore OK present' : 'MIGRATE gitignore OK add .agents/harness/daily/');
+  }
+
+  const blockers = [
+    ...list(b.blocked).map((why) => ['bindings', why]),
+    ...(f ? list(f.blocked).map((why) => ['files', why]) : []),
+  ];
+  for (const [step, why] of blockers) lines.push(`MIGRATE ${step} FAIL ${one(why)}`);
+  const ready = blockers.length === 0;
+  const reason = ready ? null : one(blockers[0][1]);
+  lines.push(ready ? 'MIGRATE READY' : `MIGRATE BLOCKED ${reason}`);
+  return { lines, ready, reason };
+}

@@ -397,6 +397,7 @@ test('legacy-retro linux: a job that has the old command only as data, or not as
     '0 0 * * * /usr/bin/grep -F "retro-weekly/scripts/retro-weekly.mjs --run " /owner/jobs.log > /owner/report',
     "5 0 * * * printf '%s\\n' 'node /opt/retro-weekly/scripts/retro-weekly.mjs --run' >> /owner/notes",
     '10 0 * * * /usr/bin/owner-audit /usr/local/bin/node /opt/retro-weekly/scripts/retro-weekly.mjs --run',
+    "15 0 * * * echo 'owner; node /opt/retro-weekly/scripts/retro-weekly.mjs --run ' >> /owner/notes",
     '',
   ].join('\n');
   const rec = recorder({ 'crontab -l': { status: 0, stdout: text, stderr: '' } });
@@ -404,6 +405,21 @@ test('legacy-retro linux: a job that has the old command only as data, or not as
   assert.deepStrictEqual(res.lines, ['INSTALL legacy-retro OK none']);
   assert.deepStrictEqual(rec.calls, [{ cmd: 'crontab', args: ['-l'], input: undefined }]);
   assert.ok(!fs.existsSync(hh));
+});
+
+test('legacy-retro linux: the real scheduleLines line for a home with an apostrophe goes (F-18)', () => {
+  const home = tmp('legacy-retro-linux-quote-');
+  const hh = path.join(home, '.agents', 'harness');
+  const oldHome = "/var/lib/owner's harness";
+  const { cron } = core.scheduleLines({
+    programArguments: ['/usr/local/bin/node', path.join(oldHome, 'retro-weekly', 'scripts', 'retro-weekly.mjs'), '--run', '--home', oldHome],
+    logFile: path.join(oldHome, 'retro-weekly', 'logs', 'retro-weekly.log'),
+  });
+  assert.ok(cron.includes("'/var/lib/owner'\\''s harness/retro-weekly/scripts/retro-weekly.mjs' --run "), cron);
+  const rec = recorder({ 'crontab -l': { status: 0, stdout: `${cron}\n${FIND_LINE}\n`, stderr: '' }, 'crontab -': { status: 0, stdout: '', stderr: '' } });
+  const res = legacy.removeLegacyRetro({ home, harnessHome: hh, platform: 'linux', now: T, run: rec.fn });
+  assert.deepStrictEqual(res.lines, [`INSTALL legacy-retro OK removed 1 crontab line(s), backup ${path.join(hh, 'backup', `crontab.${STAMP}`)}`]);
+  assert.deepStrictEqual(rec.calls[1], { cmd: 'crontab', args: ['-'], input: `${FIND_LINE}\n` });
 });
 
 test('legacy-retro linux: a crontab with only a line that names retro-weekly.mjs is none, no crontab - call', () => {

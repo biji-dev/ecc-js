@@ -475,6 +475,19 @@ test('planGates: only a simple command that starts with node scripts/<x>.mjs is 
     { gate: 'sub', from: 'node ./scripts/run-counted.mjs', to: 'harness run run-counted' },
   ]);
   assert.deepStrictEqual(g.blocked, ['echo', 'data', 'loader', 'abs', 'link'].map((n) => `gate ${n} runs scripts/run-counted.mjs, a harness file migrate deletes`));
+
+  // F-2 round 3: a redirection attached to the path neither hides the file from the rewrite nor from the block
+  const r = planGates([
+    { name: 'out', mode: 'always', cmd: 'node scripts/run-counted.mjs>owner-gate.log' },
+    { name: 'in', mode: 'always', cmd: 'wc -l <scripts/run-counted.mjs' },
+    { name: 'old', mode: 'always', cmd: 'node scripts/qzx-old.mjs>>owner-gate.log' },
+  ], ['scripts/qzx-old.mjs', 'scripts/run-counted.mjs'], SKILL, link);
+  assert.deepStrictEqual(r.gates.map((x) => x.cmd), ['harness run run-counted>owner-gate.log', 'wc -l <scripts/run-counted.mjs', 'node scripts/qzx-old.mjs>>owner-gate.log']);
+  assert.deepStrictEqual(r.rewrites, [{ gate: 'out', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' }]);
+  assert.deepStrictEqual(r.blocked, [
+    'gate in runs scripts/run-counted.mjs, a harness file migrate deletes',
+    'gate old runs scripts/qzx-old.mjs, a harness file migrate deletes',
+  ]);
 });
 
 // DEC-28: an install's REPORTS copy of harness-due-core, its retro and sweep lines bound as given.

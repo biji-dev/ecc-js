@@ -281,6 +281,9 @@ test('check: a harness.json gate that runs a gone harness file through the repos
   const gate = { name: 'test', mode: 'full', cmd: `node "${top}/scripts/run-counted.mjs" --kind bun -- bun test`, counted: '^COUNTED bun [1-9][0-9]* passed' };
   put(top, '.agents/harness.json', { ...HJ, gates: [gate] });
   blockedOn(await check(top), 'gate test runs scripts/run-counted.mjs, a harness file that is gone');
+  // a redirection attached to the path (F-2 round 3)
+  put(top, '.agents/harness.json', { ...HJ, gates: [{ ...gate, cmd: 'node scripts/run-counted.mjs>gate.log' }] });
+  blockedOn(await check(top), 'gate test runs scripts/run-counted.mjs, a harness file that is gone');
 });
 
 test('check: the page over 80 lines blocks', async () => {

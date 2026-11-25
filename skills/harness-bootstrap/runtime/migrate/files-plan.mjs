@@ -218,7 +218,7 @@ function bare(line, seg) {
   return { cmd, words: words(cmd) };
 }
 
-const isRedirect = (w) => /^(?:\d*|&)(?:>>?|<<?|>&|<&|&>)/.test(w);
+const isRedirect = (w) => /^(?:\d*|&)(?:>>?|>[&|]|<<<|<<?|<[&>])/.test(w);
 
 /** The words that are arguments: assignments before the command and redirections (with their target) left out. */
 function argv(ws) {
@@ -280,7 +280,9 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * The words of a simple command for invokedFiles: quotes removed, a `$(...)`, `${...}` or backtick span
- * kept whole and verbatim, and an unquoted `(` or `)` outside those a word of its own.
+ * kept whole and verbatim, and an unquoted `(` or `)` outside those a word of its own. An unquoted
+ * redirection operator is a word of its own too, with a file-descriptor number or `&` that is the whole
+ * word before it (`2>`, `&>`), so `x.mjs>>log` is `x.mjs`, `>>`, `log` (F-2 round 3).
  */
 function shellWords(text) {
   const out = [];
@@ -367,6 +369,13 @@ function shellWords(text) {
       end();
       out.push(c);
       i += 1;
+    } else if (c === '<' || c === '>') {
+      const op = /^(?:>>|>[&|]|<<<|<<|<[&>]|[<>])/.exec(text.slice(i))[0];
+      const fd = w !== null && /^(?:\d+|&)$/.test(w) ? w : '';
+      if (!fd) end();
+      w = null;
+      out.push(fd + op);
+      i += op.length;
     } else {
       add(c);
       i += 1;
@@ -376,7 +385,7 @@ function shellWords(text) {
   return out;
 }
 
-const REDIRECT_ALONE = /^(?:\d*|&)(?:>>?|<<?|>&|<&|&>)$/;
+const REDIRECT_ALONE = /^(?:\d*|&)(?:>>?|>[&|]|<<<|<<?|<[&>])$/;
 
 // F-4, F-5, F-17: per interpreter, the options that take the next word as their value, the options whose
 // value is code or a module so that no file runs, and a subcommand that comes before the file. Node's and
@@ -484,7 +493,9 @@ export function invokedFiles(segmentText, depth = 0) {
     if (a === '--') return i + 1 < ws.length ? found(ws[i + 1]) : [];
     const isOption = (a.startsWith('-') && a !== '-') || (fam === 'sh' && /^\+./.test(a));
     if (isOption) {
-      if (opts.code.includes(a)) return [];
+      // `--opt=value` is one word: its value is never the next one; `--eval=<code>` is code all the same
+      const eq = a.startsWith('--') ? a.indexOf('=') : -1;
+      if (opts.code.includes(eq > 0 ? a.slice(0, eq) : a)) return [];
       if (fam === 'python' && /^-[A-Za-z]*[cm]/.test(a) && !/^-[WX]/.test(a)) return [];
       if (fam === 'sh' && /^-[A-Za-z]*c[A-Za-z]*$/.test(a)) commandString = true;
       else if (opts.value.includes(a)) i += 1;
@@ -573,14 +584,16 @@ function topsOf(top) {
  */
 export function pathRefs(cmd, provided, top = null) {
   const atTop = topsOf(top).map((t) => `|${escapeRe(t)}/`).join('');
-  const lead = `(?:^|[\\s"'=(])(?:\\./|\\$\\{?[A-Za-z_]\\w*\\}?"?/|\\$\\([^)]*\\)"?/${atTop})?`;
-  const tail = '(?=$|[\\s"\';&|)])';
+  // a redirection attached to the path (`<x.mjs`, `x.mjs>log`) is an edge too (F-2 round 3)
+  const lead = `(?:^|[\\s"'=(<>])(?:\\./|\\$\\{?[A-Za-z_]\\w*\\}?"?/|\\$\\([^)]*\\)"?/${atTop})?`;
+  const tail = '(?=$|[\\s"\';&|)<>])';
   return [...new Set(provided)].filter((p) => new RegExp(`${lead}${escapeRe(p)}${tail}`).test(String(cmd)));
 }
 
 // F-16: a simple command that starts (after reserved words, a subshell mark and plain assignments) with
-// `node scripts/<x>.mjs` or `node ./scripts/<x>.mjs`; the only form DEC-33 rewrites
-const NODE_SCRIPT_START = /^(\s*(?:(?:if|then|else|elif|do|while|until|!|\{)\s+|\(\s*)*(?:[A-Za-z_]\w*=[^\s'"`$();&|]*\s+)*)node\s+((?:\.\/)?scripts\/([^/\s'"`$;&|()]+)\.mjs)(?=$|[\s)])/;
+// `node scripts/<x>.mjs` or `node ./scripts/<x>.mjs`; the only form DEC-33 rewrites. A redirection may
+// follow the path with no space (F-2 round 3).
+const NODE_SCRIPT_START = /^(\s*(?:(?:if|then|else|elif|do|while|until|!|\{)\s+|\(\s*)*(?:[A-Za-z_]\w*=[^\s'"`$();&|<>]*\s+)*)node\s+((?:\.\/)?scripts\/([^/\s'"`$;&|()<>]+)\.mjs)(?=$|[\s)<>])/;
 
 /**
  * F-2 (DEC-33): the carried gates with each simple command that starts with `node scripts/<x>.mjs` or

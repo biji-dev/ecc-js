@@ -22,17 +22,77 @@ import path from 'node:path';
 
 // The same string as scripts/lib/retro-weekly-core.mjs LABEL (that module pulls in the estimate tables).
 export const LABEL = 'local.harness.retro-weekly';
-// The old job's line (retro-weekly-core.mjs scheduleLines): a command that starts (after the five time fields
-// or an `@` slot, or after `&&`, `||`, `;` or `|`, then plain or quoted assignments) with node and the copy's
-// script path, either maybe shell-quoted, then --run. F-7: the same text as data or as another command's
-// argument is not the job.
-const QUOTED = (tail) => `(?:'[^']*${tail}'|"[^"]*${tail}"|[^\\s'";&|()]*${tail})`;
-const CRON_JOB = new RegExp(
-  `(?:^\\s*(?:@\\w+|\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+)\\s+|(?:&&|\\|\\||[;|])\\s*)`
-  + `(?:[A-Za-z_]\\w*=(?:'[^']*'|"[^"]*"|[^\\s'"]*)\\s+)*`
-  + `(?:node|${QUOTED('/node')})\\s+${QUOTED('/retro-weekly/scripts/retro-weekly\\.mjs')}\\s+--run(?:\\s|$)`,
-);
 const P = 'INSTALL legacy-retro';
+const CRON_TIME = /^\s*(?:@\w+|\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+/;
+const SCRIPT_TAIL = '/retro-weekly/scripts/retro-weekly.mjs';
+
+/**
+ * The simple commands of a cron command as word lists, quotes removed (`'\''` included): split on unquoted
+ * `&&`, `||`, `;`, `|` and `&` (not the `&` of `>&`, `&>` or `<&`), cut at an unquoted `#` that starts a word.
+ */
+function commandWords(text) {
+  const cmds = [[]];
+  let w = null;
+  const add = (s) => {
+    w = (w ?? '') + s;
+  };
+  const end = () => {
+    if (w !== null) cmds[cmds.length - 1].push(w);
+    w = null;
+  };
+  for (let i = 0; i < text.length;) {
+    const c = text[i];
+    if (c === "'") {
+      const j = text.indexOf("'", i + 1);
+      const e = j < 0 ? text.length : j;
+      add(text.slice(i + 1, e));
+      i = e + 1;
+    } else if (c === '"') {
+      let s = '';
+      for (i += 1; i < text.length && text[i] !== '"'; i += 1) {
+        if (text[i] === '\\' && i + 1 < text.length) i += 1;
+        s += text[i];
+      }
+      add(s);
+      i += 1;
+    } else if (c === '\\' && i + 1 < text.length) {
+      add(text[i + 1]);
+      i += 2;
+    } else if (c === '#' && w === null) {
+      break;
+    } else if (c === ';' || c === '|' || (c === '&' && text[i - 1] !== '>' && text[i - 1] !== '<' && text[i + 1] !== '>')) {
+      end();
+      cmds.push([]);
+      i += text[i + 1] === c && c !== ';' ? 2 : 1;
+    } else if (/\s/.test(c)) {
+      end();
+      i += 1;
+    } else {
+      add(c);
+      i += 1;
+    }
+  }
+  end();
+  return cmds.filter((ws) => ws.length);
+}
+
+/**
+ * Whether a crontab line is the old job (retro-weekly-core.mjs scheduleLines): after the five time fields or
+ * an `@` slot, one of its simple commands is, plain assignments skipped, node (bare or a path), the copy's
+ * .../retro-weekly/scripts/retro-weekly.mjs and --run, each read with its quotes removed. F-7: the same text
+ * inside quotes or as another command's argument is not the job; F-18: a home with `'` in it (`'\''`) is.
+ */
+function isLegacyJob(line) {
+  if (line.trimStart().startsWith('#')) return false;
+  const m = CRON_TIME.exec(line);
+  if (!m) return false;
+  return commandWords(line.slice(m[0].length)).some((ws) => {
+    let i = 0;
+    while (i < ws.length && /^[A-Za-z_]\w*=/.test(ws[i])) i += 1;
+    const [cmd = '', script = '', flag] = ws.slice(i, i + 3);
+    return (cmd === 'node' || cmd.endsWith('/node')) && script.endsWith(SCRIPT_TAIL) && flag === '--run';
+  });
+}
 
 function defaultRun(cmd, args, { input } = {}) {
   const r = spawnSync(cmd, args, { input: input ?? '', encoding: 'utf8', timeout: 10000 });
@@ -92,7 +152,7 @@ function linux({ backupDir, dryRun, now, run }) {
   if (!listed || listed.status !== 0) return [`${P} OK none`];
   const text = String(listed.stdout ?? '');
   const lines = text.split('\n');
-  const drop = (l) => !l.trimStart().startsWith('#') && CRON_JOB.test(l);
+  const drop = isLegacyJob;
   const n = lines.filter(drop).length;
   if (n === 0) return [`${P} OK none`];
   const dst = freePath(path.join(backupDir, `crontab.${stamp(now)}`));

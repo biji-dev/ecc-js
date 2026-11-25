@@ -427,6 +427,53 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.strictEqual(fs.readFileSync(youngLock, 'utf8'), '', 'the other run keeps its lock');
   });
 
+  await test('takeLock: two runs replacing one stale lock never both hold it; the one that finds the other mid-replace refuses', async () => {
+    const { spawn } = require('child_process');
+    const base = tmp('review-week-race-');
+    const work = path.join(base, 'slot');
+    fs.writeFileSync(`${work}.lock`, `${deadPid()} 2026-11-23T08:00:00.000Z\n`);
+    // run A stops inside its removal of the stale lock until `go` exists; run B goes straight through
+    const worker = path.join(base, 'worker.mjs');
+    fs.writeFileSync(worker, [
+      "import fs from 'node:fs';",
+      'const [weekUrl, work, mode, base] = process.argv.slice(2);',
+      'const { takeLock } = await import(weekUrl);',
+      "if (mode === 'pause') {",
+      '  const rm = fs.rmSync;',
+      '  let first = true;',
+      '  fs.rmSync = (p, o) => {',
+      '    if (p === `${work}.lock` && first) {',
+      '      first = false;',
+      "      fs.writeFileSync(`${base}/paused`, '');",
+      '      const end = Date.now() + 20000;',
+      '      while (!fs.existsSync(`${base}/go`) && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);',
+      '    }',
+      '    return rm(p, o);',
+      '  };',
+      '}',
+      'process.stdout.write(JSON.stringify(takeLock(work)));',
+    ].join('\n'));
+    const weekUrl = pathToFileURL(path.join(REVIEW, 'week.mjs')).href;
+    const a = spawn(process.execPath, [worker, weekUrl, work, 'pause', base], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let aOut = '';
+    a.stdout.on('data', (c) => { aOut += c; });
+    const aDone = new Promise((resolve) => a.on('close', resolve));
+    try {
+      const end = Date.now() + 20000;
+      while (!fs.existsSync(path.join(base, 'paused')) && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
+      assert.ok(fs.existsSync(path.join(base, 'paused')), 'run A reached the stale removal');
+      const b = spawnSync(process.execPath, [worker, weekUrl, work, 'plain', base], { encoding: 'utf8', timeout: 20000 });
+      fs.writeFileSync(path.join(base, 'go'), '');
+      await aDone;
+      const ra = JSON.parse(aOut);
+      const rb = JSON.parse(b.stdout);
+      assert.deepStrictEqual([ra.ok, rb.ok], [true, false], `A ${aOut} B ${b.stdout}`);
+      assert.ok(fs.readFileSync(`${work}.lock`, 'utf8').startsWith(`${a.pid} `), 'the lock names run A');
+    } finally {
+      a.kill();
+    }
+  });
+
   await test('runWeek: every analyst failing, or a failed synthesis, adds the FAIL line and still writes the week file; one failed analyst with a synthesis does not; a dry run never does', async () => {
     const all = recorder({ remote: { 'server-a': remoteLedger, 'server-b': [] }, analyst: () => ({ status: 1 }) });
     const a = await W.runWeek({ harnessHome: fleetHome(), now: MONDAY, exec: all.exec, claude: '/fake/bin/claude' });

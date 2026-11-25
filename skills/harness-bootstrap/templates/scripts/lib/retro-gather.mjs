@@ -208,7 +208,7 @@ function changedFiles(top, sha) {
  * (FIX_SUBJECT). The extra days are there so a fix early in the window finds the merge it repairs;
  * nothing older is read. Empty lists when git cannot read the history.
  */
-export function mainlineHistory(top, { sinceMs, untilMs, ref = null }) {
+export function mainlineHistory(top, { sinceMs, untilMs, ref = null, sinceArg = null }) {
   const out = { merges: [], fixes: [] };
   let note = null;
   let from = ref;
@@ -223,9 +223,12 @@ export function mainlineHistory(top, { sinceMs, untilMs, ref = null }) {
   }
   let log;
   try {
-    const since = new Date(sinceMs - DEFECT_DAYS * DAY).toISOString();
+    // sinceArg(sec), when the caller has one, gives the lower limit as a filter, so a backdated commit
+    // on top cannot end the walk early (the iteration review passes --since-as-filter on git 2.38+)
+    const sinceSec = Math.floor((sinceMs - DEFECT_DAYS * DAY) / 1000);
+    const since = typeof sinceArg === 'function' ? sinceArg(sinceSec) : `--since=${new Date(sinceSec * 1000).toISOString()}`;
     const until = new Date(untilMs).toISOString();
-    log = gitRead(['log', '--first-parent', '--no-show-signature', '--no-color', `--since=${since}`, `--until=${until}`, '--format=%x1e%H%x1f%ct%x1f%P%x1f%s', from, '--'], top);
+    log = gitRead(['log', '--first-parent', '--no-show-signature', '--no-color', since, `--until=${until}`, '--format=%x1e%H%x1f%ct%x1f%P%x1f%s', from, '--'], top);
   } catch {
     return out;
   }

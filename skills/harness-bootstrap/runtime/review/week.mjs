@@ -471,17 +471,52 @@ function youngLock(lock) {
   }
 }
 
-/** The pid a lock file names: a pid, null when the file cannot be parsed, undefined when it is gone. */
-function lockPid(lock) {
-  let text;
+/** A lock file's text: undefined when it is gone, null when it cannot be read. */
+function lockText(lock) {
   try {
-    text = fs.readFileSync(lock, 'utf8');
+    return fs.readFileSync(lock, 'utf8');
   } catch (err) {
     return err.code === 'ENOENT' ? undefined : null;
   }
-  const m = /^(\d{1,10}) \S+/.exec(text);
+}
+
+/** The pid a lock text names, else null. */
+function pidIn(text) {
+  const m = /^(\d{1,10}) \S+/.exec(text ?? '');
   const pid = m ? Number(m[1]) : NaN;
   return pid >= 1 && pid <= 2147483647 ? pid : null;
+}
+
+/** The pid a lock file names: a pid, null when the file cannot be parsed, undefined when it is gone. */
+function lockPid(lock) {
+  const text = lockText(lock);
+  return text === undefined ? undefined : pidIn(text);
+}
+
+/**
+ * Removes the stale `lock` whose text was `seen`, under `<lock>.reclaim` taken with 'wx': two runs that
+ * both judged one lock stale never both remove it, since the second meets the guard, or a lock that is
+ * no longer the one it judged. 'removed', 'changed' (look at the lock again) or 'busy' (another run is
+ * replacing it). A guard older than a minute was left by a run that died inside this function and is
+ * removed; two runs that both remove such a guard can still race, after that crash only.
+ */
+function reclaim(lock, seen) {
+  const guard = `${lock}.reclaim`;
+  try {
+    fs.closeSync(fs.openSync(guard, 'wx'));
+  } catch (err) {
+    if (err.code !== 'EEXIST') throw err;
+    if (youngLock(guard)) return 'busy';
+    fs.rmSync(guard, { force: true });
+    return 'changed';
+  }
+  try {
+    if (lockText(lock) !== seen) return 'changed';
+    fs.rmSync(lock, { force: true });
+    return 'removed';
+  } finally {
+    fs.rmSync(guard, { force: true });
+  }
 }
 
 /** Whether a process `pid` exists: process.kill(pid, 0) does not throw ESRCH. */
@@ -497,14 +532,15 @@ function pidAlive(pid) {
 /**
  * The run lock of a work dir: `<workDir>.lock`, created with 'wx' and holding `<pid> <ISO time>`, so two
  * runs of one work dir never share it. { ok: true, lock, stale } once taken (stale: a lock whose pid is
- * gone, or that cannot be parsed, was replaced), or { ok: false, lock, pid } while a live process holds it.
- * The caller removes the lock when its run ends.
+ * gone, or that cannot be parsed and is over a minute old, was replaced), or { ok: false, lock, pid }
+ * while a live process holds it or another run is replacing it (pid null when unknown). The caller
+ * removes the lock when its run ends.
  */
 export function takeLock(workDir) {
   const lock = `${workDir}.lock`;
   fs.mkdirSync(path.dirname(lock), { recursive: true });
   let stale = false;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
       const fd = fs.openSync(lock, 'wx');
       try {
@@ -516,13 +552,15 @@ export function takeLock(workDir) {
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
     }
-    const pid = lockPid(lock);
-    if (pid === undefined) continue; // released between the open and the read
+    const text = lockText(lock);
+    if (text === undefined) continue; // released between the open and the read
+    const pid = pidIn(text);
     if (pid !== null && pidAlive(pid)) return { ok: false, lock, pid };
     // an unparseable lock this young may be one another run just opened and has not written yet
     if (pid === null && youngLock(lock)) return { ok: false, lock, pid: null };
-    fs.rmSync(lock, { force: true });
-    stale = true;
+    const r = reclaim(lock, text);
+    if (r === 'busy') return { ok: false, lock, pid: null };
+    if (r === 'removed') stale = true;
   }
   // another run took the lock between each removal and the retry
   return { ok: false, lock, pid: lockPid(lock) ?? null };

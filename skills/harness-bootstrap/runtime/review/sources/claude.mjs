@@ -379,7 +379,8 @@ const agentIdOf = (file) => path.basename(file, '.jsonl').replace(/^agent-/, '')
  * The sessions to read, as projectSessions gives them ([{ id, files }]), plus those whose cwd reaches a
  * root only through a symlink: their project directory is named after the link, so projectSessions'
  * name and lexical cwd tests pass them by. Only main files changed since `sinceMs` are looked at for
- * that. An absent projects directory gives []; one that exists but cannot be listed throws.
+ * that. An absent projects directory gives []; one that exists but cannot be listed throws, and so does
+ * a project directory or main file that exists but cannot be read (it may hold such a session).
  */
 function findSessions(projectsDir, roots, sinceMs) {
   let dirs;
@@ -397,15 +398,16 @@ function findSessions(projectsDir, roots, sinceMs) {
     let names = [];
     try {
       names = fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl')).sort();
-    } catch {
-      // gone since it was listed
+    } catch (e) {
+      if (e?.code !== 'ENOENT') throw e; // ENOENT: gone since it was listed
     }
     for (const name of names) {
       const file = path.join(dir, name);
       if (taken.has(file)) continue;
       try {
         if (fs.statSync(file).mtimeMs < sinceMs) continue;
-      } catch {
+      } catch (e) {
+        if (e?.code !== 'ENOENT') throw e;
         continue; // gone since it was listed
       }
       if (!inside(firstCwd(file))) continue;

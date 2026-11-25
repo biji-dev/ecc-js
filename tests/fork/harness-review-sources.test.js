@@ -510,6 +510,15 @@ const usage = (input, output, cacheRead = 0) => ({ input_tokens: input, output_t
     assert.deepStrictEqual(ids(r), [LINK_ID]);
     assert.strictEqual(r.sessions[0].usage.tokens.input, 50);
     assert.deepStrictEqual(r.unread, []);
+
+    // a project directory that cannot be listed may hold the linked session: the source is unreadable, never empty
+    const linkDir = path.join(projectsDir, fs.readdirSync(projectsDir).find((n) => n.endsWith('-alias')));
+    fs.chmodSync(linkDir, 0o000);
+    try {
+      assert.deepStrictEqual(claude.claudeSessions({ ...window, projectsDir, roots: [real] }), { sessions: [], unread: ['claude io'] });
+    } finally {
+      fs.chmodSync(linkDir, 0o700);
+    }
   });
 
   await test('a timestamp that is not a string is a bad line, never a throw; a line without one is no bad line', () => {

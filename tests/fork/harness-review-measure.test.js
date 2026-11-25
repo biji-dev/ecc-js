@@ -399,7 +399,44 @@ const noFile = () => null;
     assert.strictEqual(r.evidence['repo.librarySkill'].length, 1);
   });
 
-  await test('sessions null (a source could not be read): every session-derived value null and in unknown; git, registry and guard-log values measured', () => {
+  /** A repository with an initial commit two days before the window; `registry` is committed when given. */
+  function ledgerRepo(prefix, registry = []) {
+    const dir = path.join(tmp(prefix), 'ledger');
+    fs.mkdirSync(dir);
+    git(dir, ['-c', 'init.defaultBranch=main', 'init', '-q']);
+    for (const [k, v] of [['user.name', 'dev'], ['user.email', 'dev@example.com'], ['commit.gpgsign', 'false']]) git(dir, ['config', k, v]);
+    write(dir, 'src/base.js', lines(3, 'base'));
+    commit(dir, 'initial', S - 2 * DAY);
+    for (const [text, at] of registry) {
+      write(dir, '.claude/registry.md', text);
+      commit(dir, 'registry', at);
+    }
+    write(dir, 'docs/plans/LEDGER-9.steps.jsonl', stepLine('LEDGER-9', S - 3 * DAY));
+    return dir;
+  }
+
+  await test('inFlight: a registry empty at the day\'s last mainline commit, or on the mainline only after the day, holds no unit that day; one never committed is read from the working tree', () => {
+    const later = [registryOf('LEDGER-9'), U + 2 * DAY];
+    const empty = ledgerRepo('review-measure-reg-empty-', [['', S - DAY], later]);
+    assert.deepStrictEqual(m.measure({ top: empty, sessions: [], sinceMs: S, untilMs: U, env: {} }).groups.product.inFlight, [], 'empty that day');
+    const late = ledgerRepo('review-measure-reg-late-', [later]);
+    assert.deepStrictEqual(m.measure({ top: late, sessions: [], sinceMs: S, untilMs: U, env: {} }).groups.product.inFlight, [], 'not on the mainline yet');
+    const loose = ledgerRepo('review-measure-reg-loose-');
+    write(loose, '.claude/registry.md', registryOf('LEDGER-9'));
+    assert.deepStrictEqual(m.measure({ top: loose, sessions: [], sinceMs: S, untilMs: U, env: {} }).groups.product.inFlight, [{ id: 'LEDGER-9', ageH: 96 }], 'never committed');
+  });
+
+  await test('quality: a backdated mainline commit on top of an in-window revert does not hide it', () => {
+    const dir = ledgerRepo('review-measure-quality-');
+    write(dir, 'src/base.js', lines(4, 'base'));
+    commit(dir, 'Revert incorrect behavior', S + HOUR);
+    assert.strictEqual(m.measure({ top: dir, sessions: [], sinceMs: S, untilMs: U, env: {} }).groups.quality.reverts, 1);
+    write(dir, 'src/b.js', lines(2, 'b'));
+    commit(dir, 'chore: backdated', S - 50 * DAY);
+    assert.strictEqual(m.measure({ top: dir, sessions: [], sinceMs: S, untilMs: U, env: {} }).groups.quality.reverts, 1);
+  });
+
+  await test('sessions null (a source could not be read): every session-derived value null and in unknown, guard too; git and registry values measured', () => {
     const t = S + 2 * HOUR;
     const guardLog = [{ at: iso(t), t, session: 'x', decision: 'deny', rule: 'credential-read', reason: 'x', cmd: 'cat .env' }];
     const r = m.measure({ ...base, sessions: null, guardLog });
@@ -420,8 +457,13 @@ const noFile = () => null;
     assert.strictEqual(g.product.landed, 1);
     assert.deepStrictEqual(g.product.inFlight, [{ id: 'SHOP-7', ageH: 30 }]);
     assert.deepStrictEqual([g.harness.opened, g.harness.closed], [3, 1]);
-    assert.strictEqual(g.guard.real, 1, 'the guard log is still read');
-    for (const p of ['product.landed', 'product.inFlight', 'harness.opened', 'guard.real']) assert.ok(!r.unknown.includes(p), p);
+    // a refusal's class needs its session (a guard unit's own tests are no real catch), and transcript
+    // refusals live in sessions alone: with the sessions lost, guard is unmeasured too
+    for (const k of Object.keys(g.guard)) {
+      assert.strictEqual(g.guard[k], null, `guard.${k}`);
+      assert.ok(r.unknown.includes(`guard.${k}`), `guard.${k} in unknown`);
+    }
+    for (const p of ['product.landed', 'product.inFlight', 'harness.opened']) assert.ok(!r.unknown.includes(p), p);
     const measured = m.measure(base);
     assert.deepStrictEqual([measured.groups.spend.usd, measured.groups.time.work, measured.groups.owner.prompts], [0, 0, 0], 'an empty list is a measured zero');
   });

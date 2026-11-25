@@ -486,15 +486,18 @@ function deployedCount({ c, env, run, sinceMs }, mine) {
 
 /**
  * The registry's text as of the scored day: the file at the last first-parent mainline commit at or
- * before `untilMs`; the working-tree file when there is no such commit or the file is not in it.
+ * before `untilMs`, empty or not; '' when the mainline holds the file now but did not that day; the
+ * working-tree file when there is no such commit or the mainline never held the file.
  */
 function registryText({ read, run, top, c, mainOk, untilMs }) {
   const rel = path.posix.normalize(String(c.registry ?? '').replace(/\\/g, '/'));
   if (mainOk && rel !== '.' && !rel.startsWith('../') && !path.posix.isAbsolute(rel)) {
     const sha = run(['rev-list', '-1', '--first-parent', `--until=@${Math.floor(untilMs / 1000)}`, c.mainline, '--']).trim();
     if (/^[0-9a-f]{40,64}$/.test(sha)) {
-      const text = run(['show', `${sha}:./${rel}`]);
-      if (text) return text;
+      // run gives '' both for an empty file and for a failure: the size tells them apart
+      const holds = (rev) => /^\d+$/.test(run(['cat-file', '-s', `${rev}:./${rel}`]).trim());
+      if (holds(sha)) return run(['show', `${sha}:./${rel}`]);
+      if (holds(c.mainline)) return '';
     }
   }
   return read(path.join(top, c.registry));
@@ -651,7 +654,7 @@ function harnessUnitsOf({ list, unitsOf, listedIds, markersOf, sinceMs, untilMs 
 /** quality{reverts, fix7d, p0p1ByStep} and the review rounds that found a P0 or P1. */
 function measureQuality({ mainOk, guarded, top, sinceMs, untilMs, c, sinceIso, untilIso, unknown, read }) {
   const none = { merges: null, fixes: null };
-  const history = mainOk ? guarded(() => mainlineHistory(top, { sinceMs, untilMs, ref: c.mainline }), none) : none;
+  const history = mainOk ? guarded(() => mainlineHistory(top, { sinceMs, untilMs, ref: c.mainline, sinceArg }), none) : none;
   const escaped = guarded(() => escapedKpis({ merges: history.merges ?? null, fixes: history.fixes ?? null, open: [] }, sinceIso, untilIso), { reverts: null, fixes: null });
   const quality = { reverts: escaped.reverts, fix7d: escaped.fixes, p0p1ByStep: {} };
   if (quality.reverts === null) unknown.add('quality.reverts');
@@ -777,13 +780,14 @@ export function measure({
   // tests.fullMin, tests.scopedMin, tests.hookMin, tests.redNoDefect, tests.rerunSameTree and
   // tests.budgetBreach ([], an array the schema keeps non-null); owner.prompts, owner.goAheads,
   // owner.cards, owner.frozenMin; spend.usd, spend.perUnit and spend.meters ({}, non-null in the
-  // schema); harness.share, harness.usd, harness.hours; and the facts stalls and harnessUnits (null),
-  // estimated ([]). Still measured: product (git, the registry, the steps markers), harness.opened and
-  // harness.closed (git), guard (the guard log alone), quality, and the facts from git and markers.
+  // schema); harness.share, harness.usd, harness.hours; every guard count (a refusal's class needs its
+  // session, and transcript refusals live in sessions alone); and the facts stalls and harnessUnits
+  // (null), estimated ([]). Still measured: product (git, the registry, the steps markers),
+  // harness.opened and harness.closed (git), quality, and the facts from git and markers.
   const known = Array.isArray(sessions);
   const time = known ? measureTime(ctx) : unmeasured(unknown, 'time', nulls(TIME_KEYS));
   const tests = known ? measureTests(ctx) : unmeasured(unknown, 'tests', { ...nulls(TEST_KEYS), budgetBreach: [] });
-  const guard = measureGuard(ctx, guardLog);
+  const guard = known ? measureGuard(ctx, guardLog) : unmeasured(unknown, 'guard', nulls(GUARD_KEYS));
   const owner = known ? measureOwner(ctx) : unmeasured(unknown, 'owner', nulls(OWNER_KEYS));
   const { product, inFlightIds } = measureProduct(ctx);
 

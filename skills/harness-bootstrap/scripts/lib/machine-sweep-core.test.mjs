@@ -117,7 +117,7 @@ test('registeredRepos: schema 1 lists every entry; schema 2 skips another host\'
   const any = { path: '/r/any', project: 'any' };
   assert.deepEqual(registeredRepos({ schema: 1, repos: [a, b] }, 'host-a'), { repos: [a, b], skipped: 0, unknown: null }, 'schema 1 names no host');
   assert.deepEqual(registeredRepos({ schema: 2, repos: [a, b, any] }, 'host-a'), { repos: [a, any], skipped: 1, unknown: null });
-  assert.deepEqual(registeredRepos({ schema: 2, repos: [a, b] }, null).repos, [a, b], 'no host.json: none skipped');
+  assert.deepEqual(registeredRepos({ schema: 2, repos: [a, b, any] }, null), { repos: [any], skipped: 2, unknown: null, hostUnknown: true }, 'no host.json: an entry with a home is skipped');
   assert.deepEqual(registeredRepos({ schema: 2, repos: [a, null, 'x'] }, 'host-b'), { repos: [], skipped: 1, unknown: null });
   assert.deepEqual(registeredRepos(null), { repos: [], skipped: 0, unknown: null }, 'no repos.json');
   assert.deepEqual(registeredRepos({ schema: 3, repos: [a] }, 'host-a'), { repos: [], skipped: 0, unknown: '3' });

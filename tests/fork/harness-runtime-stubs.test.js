@@ -17,6 +17,7 @@ const { pathToFileURL } = require('url');
 const ROOT = path.join(__dirname, '..', '..');
 const STUBS_MJS = path.join(ROOT, 'skills', 'harness-bootstrap', 'runtime', 'stubs', 'index.mjs');
 const load = () => import(pathToFileURL(STUBS_MJS).href);
+const SHIM_MJS = path.join(ROOT, 'skills', 'harness-bootstrap', 'runtime', 'install', 'shim.mjs');
 
 const TMP = fs.realpathSync(os.tmpdir());
 const NAMES = ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push'];
@@ -102,9 +103,13 @@ function shellcheckPath() {
   return null;
 }
 
-/** A fake shim at <harnessHome>/bin/harness: records argv, stdin and the NODE_ env, then exits $FAKE_RC. */
+/**
+ * A fake shim at <harnessHome>/bin/harness: records argv, stdin and the NODE_ env, then exits $FAKE_RC.
+ * The runtime file the real shim execs is there too: a stub counts the harness present only with both.
+ */
 function fakeShim(harnessHome) {
   const record = path.join(harnessHome, 'record');
+  put(path.join(harnessHome, 'runtime', 'current', 'runtime', 'harness.mjs'), '// the fake shim never runs it\n');
   put(path.join(harnessHome, 'bin', 'harness'), [
     '#!/bin/sh',
     `rec='${record}'`,
@@ -253,6 +258,19 @@ test('writeStubs: written, then unchanged, then updated after the mainline chang
   for (const n of NAMES) assert.strictEqual(fs.statSync(path.join(top, '.githooks', n)).mode & 0o777, 0o755);
 });
 
+test('writeStubs: a current stub without the exec bit reads stale and is rewritten at 0755', async () => {
+  const { writeStubs, stubsState } = await load();
+  const top = tmpDir('noexec');
+  await writeStubs({ top });
+  fs.chmodSync(path.join(top, '.githooks', 'pre-commit'), 0o644);
+  assert.deepStrictEqual(stubsState({ top }), { 'pre-commit': 'stale', 'pre-merge-commit': 'ok', 'reference-transaction': 'ok', 'pre-push': 'ok' });
+  const again = await writeStubs({ top });
+  assert.deepStrictEqual(again.lines, NAMES.map((n) => `MIGRATE stubs OK ${n} ${n === 'pre-commit' ? 'updated' : 'unchanged'}`));
+  assert.deepStrictEqual(again.written, ['.githooks/pre-commit']);
+  assert.strictEqual(fs.statSync(path.join(top, '.githooks', 'pre-commit')).mode & 0o777, 0o755);
+  assert.deepStrictEqual(stubsState({ top }), Object.fromEntries(NAMES.map((n) => [n, 'ok'])));
+});
+
 test('writeStubs: a foreign file at one path throws and no file is written or changed', async () => {
   const { writeStubs, stubsState } = await load();
   const top = tmpDir('foreign');
@@ -325,6 +343,33 @@ test('pre-commit without the shim: 0 on a feature branch, 1 on the mainline, 0 t
   assert.strictEqual(r.status, 1);
   r = await stub(main, 'pre-commit', [], { extra: { HARNESS_LANDING: 'owner' } });
   assert.strictEqual(r.status, 0, r.stderr);
+});
+
+test('pre-commit with the shim but no runtime: 0 on a feature branch, 1 on the mainline, 0 there for the owner', async () => {
+  const { writeShim } = await import(pathToFileURL(SHIM_MJS).href);
+  const feat = await stubRepo('noruntime-feat', { branch: 'feature' });
+  writeShim({ harnessHome: feat.harnessHome, node: process.execPath });
+  assert.ok(!fs.existsSync(path.join(feat.harnessHome, 'runtime')), 'no runtime installed');
+  let r = await stub(feat, 'pre-commit', []);
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stderr, '');
+
+  const main = await stubRepo('noruntime-main', { branch: 'trunk' });
+  writeShim({ harnessHome: main.harnessHome, node: process.execPath });
+  r = await stub(main, 'pre-commit', []);
+  assert.strictEqual(r.status, 1);
+  assert.strictEqual(r.stderr, `${MESSAGE}\n`);
+  r = await stub(main, 'pre-commit', [], { extra: { HARNESS_LANDING: 'owner' } });
+  assert.strictEqual(r.status, 0, r.stderr);
+});
+
+test('reference-transaction with the shim but no runtime: moving the mainline gives 1 and the install line', async () => {
+  const { writeShim } = await import(pathToFileURL(SHIM_MJS).href);
+  const ctx = await stubRepo('rt-noruntime');
+  writeShim({ harnessHome: ctx.harnessHome, node: process.execPath });
+  const r = await stub(ctx, 'reference-transaction', ['prepared'], { input: `${ZERO} ${SHA} refs/heads/trunk\n` });
+  assert.strictEqual(r.status, 1);
+  assert.strictEqual(r.stderr, `${MESSAGE}\n`);
 });
 
 test('pre-push without the shim: only a push to refs/heads/<mainline> gives 1', async () => {

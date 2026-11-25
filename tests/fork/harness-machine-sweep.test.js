@@ -216,9 +216,11 @@ test('v14: repos.json schema 2 in $HARNESS_HOME plans only the worktrees of this
   assert.deepStrictEqual(fs.readdirSync(harness).sort(), before, 'a report writes nothing');
   assert.deepStrictEqual(fs.readdirSync(env.HOME), [], 'nothing under HOME either');
   assert.ok(fs.existsSync(here.worktree) && fs.existsSync(there.worktree));
-  // no host.json: no entry is skipped
+  // no host.json: this host is unknown, so every entry with a home is skipped
   fs.rmSync(path.join(harness, 'host.json'));
-  assert.strictEqual(worktreesReport(env).plan.length, 2);
+  const unknownHost = worktreesReport(env);
+  assert.strictEqual((unknownHost.plan ?? []).length, 0, JSON.stringify(unknownHost));
+  assert.match(unknownHost.absent ?? unknownHost.detail, /2 skipped: no host\.json names this host/);
   // HARNESS_HOME is this machine's: another --home reads its own .agents/harness, here none
   const other = tmp('machine-sweep-other-home-');
   cleanup.push(other);

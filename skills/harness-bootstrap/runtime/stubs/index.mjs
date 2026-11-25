@@ -3,11 +3,14 @@
 // through the shim, `${HARNESS_HOME:-$HOME/.agents/harness}/bin/harness git-hook <name>`, with every NODE_*
 // variable unset. reference-transaction keeps the shell fast path of templates/harness-guard.sh: a state
 // other than `prepared`, or a transaction with no mainline line, ends in the stub with no shim run.
-// With the shim missing a stub passes, except when the change would commit to or move the mainline: then
-// it prints `harness: install the harness runtime: harness install` and exits 1; HARNESS_LANDING=owner
-// still passes. The mainline is baked in as MAINLINE='<name>' when the stub is written (from
-// .agents/harness.json); with the shim missing, or on reference-transaction's fast path, the name that
-// harness.json holds now counts as the mainline too (Ruling 2), so a stale stub never fails open.
+// With the shim or its runtime missing a stub passes, except when the change would commit to or move the
+// mainline: then it prints `harness: install the harness runtime: harness install` and exits 1;
+// HARNESS_LANDING=owner still passes. The harness counts as present only when the shim is executable and
+// the runtime it execs, <HARNESS_HOME>/runtime/current/runtime/harness.mjs, is a file. The mainline is baked
+// in as MAINLINE='<name>' when the stub is written (from .agents/harness.json); with the harness missing,
+// or on reference-transaction's fast path, the name that harness.json holds now counts as the mainline
+// too (Ruling 2), so a stale stub never fails open. A stub without the owner's exec bit reads stale: git
+// skips a hook that is not executable.
 // `harness migrate --apply` calls writeStubs({top}); stubsState serves doctor and `migrate --check`.
 import { chmodSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,6 +23,9 @@ const MAINLINE_NAME = /^[A-Za-z0-9._/-]+$/;
 const REFUSE = "echo 'harness: install the harness runtime: harness install' >&2";
 const UNSET_NODE = String.raw`for v in $(env | sed -n 's/^\(NODE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done`;
 const SHIM = 'h="${HARNESS_HOME:-$HOME/.agents/harness}/bin/harness"';
+// the shim execs <its home>/runtime/current/runtime/harness.mjs, and h is <that home>/bin/harness
+const RUNTIME_FILE = '"${h%/bin/harness}/runtime/current/runtime/harness.mjs"';
+const PRESENT = `[ -x "$h" ] && [ -f ${RUNTIME_FILE} ]`;
 // j: the mainline .agents/harness.json holds now (a string, or an array's first element), read with no node
 const NOW_MAINLINE = String.raw`j=''; t=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f "$t/.agents/harness.json" ] && j=$(tr -d '\n' <"$t/.agents/harness.json" | sed -n 's/.*"mainline": *\[* *"\([^"]*\)".*/\1/p')`;
 const IS_MAINLINE_REF = '"refs/heads/$MAINLINE"|"refs/heads/$j"';
@@ -50,7 +56,7 @@ export function stubText(name, { mainline } = {}) {
       `while read -r o x r; do l="$l$o $x $r\\n"; case "$r" in ${IS_MAINLINE_REF}) m=1 ;; esac; done`,
       'if [ "$m" != 1 ] || [ "${HARNESS_LANDING-}" = owner ]; then exit 0; fi',
       SHIM,
-      `if [ ! -x "$h" ]; then ${REFUSE}; exit 1; fi`,
+      `if [ ! -x "$h" ] || [ ! -f ${RUNTIME_FILE} ]; then ${REFUSE}; exit 1; fi`,
       UNSET_NODE,
       `printf '%b' "$l" | "$h" git-hook reference-transaction "$@"`,
     ];
@@ -58,7 +64,7 @@ export function stubText(name, { mainline } = {}) {
     body = [
       UNSET_NODE,
       SHIM,
-      'if [ -x "$h" ]; then exec "$h" git-hook pre-push "$@"; fi',
+      `if ${PRESENT}; then exec "$h" git-hook pre-push "$@"; fi`,
       NOW_MAINLINE,
       'r=0',
       `while read -r _ _ ref _; do case "$ref" in ${IS_MAINLINE_REF}) r=1 ;; esac; done`,
@@ -69,7 +75,7 @@ export function stubText(name, { mainline } = {}) {
     body = [
       UNSET_NODE,
       SHIM,
-      `if [ -x "$h" ]; then exec "$h" git-hook ${name} "$@"; fi`,
+      `if ${PRESENT}; then exec "$h" git-hook ${name} "$@"; fi`,
       '[ "${HARNESS_LANDING-}" != owner ] || exit 0',
       NOW_MAINLINE,
       'b=$(git symbolic-ref --short -q HEAD) || exit 0',
@@ -112,7 +118,8 @@ function stateOf(file, text) {
   }
   if (!st.isFile()) return 'foreign';
   const cur = readFileSync(file, 'utf8');
-  if (cur === text) return 'ok';
+  // git skips a hook without the exec bit, so a current text at 0644 guards nothing
+  if (cur === text) return (st.mode & 0o100) === 0 ? 'stale' : 'ok';
   const head = (s) => s.split('\n').slice(0, 2).join('\n');
   return head(cur) === head(text) ? 'stale' : 'foreign';
 }

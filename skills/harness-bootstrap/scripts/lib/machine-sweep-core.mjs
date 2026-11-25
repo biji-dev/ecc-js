@@ -382,9 +382,11 @@ export const REPOS_SCHEMAS = [1, 2];
 
 /**
  * The registered repositories this host sweeps, from the parsed repos.json (`doc`, null when there is
- * none) and host.json's `host` (null: unknown, so no entry is skipped). A schema 2 entry whose `home`
- * names another host is skipped. Any other schema -- a missing one too -- is `unknown` (its JSON, or
- * 'none'), and no repository is listed: nothing is planned from a registry this script cannot read.
+ * none) and host.json's `host` (null: unknown). A schema 2 entry whose `home` names another host is
+ * skipped; with the host unknown every entry with a `home` is skipped (it may be another host's at a
+ * path that exists here too), and `hostUnknown: true` says so when one was. Any other schema -- a
+ * missing one too -- is `unknown` (its JSON, or 'none'), and no repository is listed: nothing is
+ * planned from a registry this script cannot read.
  */
 export function registeredRepos(doc, host = null) {
   if (doc === null || doc === undefined) return { repos: [], skipped: 0, unknown: null };
@@ -392,8 +394,9 @@ export function registeredRepos(doc, host = null) {
   if (!REPOS_SCHEMAS.includes(schema)) return { repos: [], skipped: 0, unknown: schema === undefined ? 'none' : JSON.stringify(schema) };
   const all = Array.isArray(doc.repos) ? doc.repos.filter((r) => r && typeof r === 'object') : [];
   const here = typeof host === 'string' && host !== '' ? host : null;
-  const repos = schema === 2 && here !== null ? all.filter((r) => typeof r.home !== 'string' || r.home === here) : all;
-  return { repos, skipped: all.length - repos.length, unknown: null };
+  const repos = schema === 2 ? all.filter((r) => typeof r.home !== 'string' || r.home === here) : all;
+  const skipped = all.length - repos.length;
+  return schema === 2 && here === null && skipped ? { repos, skipped, unknown: null, hostUnknown: true } : { repos, skipped, unknown: null };
 }
 
 /** A registry's held rows: inside the active markers (the whole file without them), first cell a number of 1 or more -- as harness-status reads them. */

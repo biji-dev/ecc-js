@@ -443,7 +443,7 @@ const MEASURE = {
     const host = readJson(path.join(m.harness, 'host.json'))?.host;
     const reg = registeredRepos(readJson(file), typeof host === 'string' ? host : null);
     if (reg.unknown !== null) return absent(`repos.json has unknown schema ${reg.unknown} (${shown}): no worktree planned`);
-    const others = reg.skipped ? `; ${reg.skipped} on another host` : '';
+    const others = !reg.skipped ? '' : reg.hostUnknown ? `; ${reg.skipped} skipped: no host.json names this host` : `; ${reg.skipped} on another host`;
     if (!reg.repos.length) return absent(`no registered repository (${shown})${others}`);
     const trees = reg.repos.filter((r) => typeof r.path === 'string' && r.path && exists(r.path)).flatMap((r) => worktreesOf(r.path, m));
     const wt = worktreePlan(trees);

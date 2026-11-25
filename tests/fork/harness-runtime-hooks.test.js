@@ -193,6 +193,25 @@ test('no .agents/harness.json up the tree: exit 0 with nothing on stdout or stde
   }
 });
 
+test('started in a harness repository, input.cwd a repository with no .agents/harness.json: exit 0 with nothing on stdout, for each name', () => {
+  const bound = repo({ schema: 1, registry: 'docs/locks.md' });
+  put(bound, 'docs/locks.md', REGISTRY);
+  // a git repository with no .agents/harness.json; its default registry holds a row session-resume would read
+  const plain = repo(null);
+  put(plain, '.claude/registry.md', REGISTRY);
+  const inputs = {
+    'session-resume': start(plain),
+    // a transcript past the default mark: from a harness repository it would warn
+    'context-budget': JSON.stringify({ hook_event_name: 'UserPromptSubmit', transcript_path: transcript(250_000), session_id: `rh-${(session += 1)}`, cwd: plain }),
+    'leftover-processes': JSON.stringify({ hook_event_name: 'SessionStart', session_id: `rh-${(session += 1)}`, cwd: plain }),
+  };
+  const got = NAMES.map((name) => {
+    const r = hook([name], { cwd: bound, input: inputs[name] });
+    return [name, r.status, r.out];
+  });
+  assert.deepStrictEqual(got, NAMES.map((name) => [name, 0, '']), JSON.stringify(got));
+});
+
 test('an unknown name and no name are exit 1 with one stderr line, never 2; --help lists the names', () => {
   const top = repo({ schema: 1 });
   for (const args of [['no-such-hook'], []]) {

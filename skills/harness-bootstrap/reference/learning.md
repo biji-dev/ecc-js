@@ -42,7 +42,7 @@ unit, the session, the timestamps, the command), marked measured or estimated. T
 first run backfills the last 14 days, so a repository has a baseline on day one.
 
 `[M]` **The week review** (`harness review week`) runs on the macOS host, gathers
-the other hosts' notes and transcripts over ssh, read-only, and runs one analyst per
+the other hosts' notes over ssh (each host's `harness review export`), read-only, and runs one analyst per
 host, then a synthesis: brakes ranked by product hours lost, normal or not, the
 harness share, test time, the guard counts, quality, and the items `harness check`
 scored (› Phase F). **`harness review deep <project or all>`** runs by hand: without

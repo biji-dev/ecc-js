@@ -6,7 +6,9 @@ between. The upgrade must tell the three apart: a generated file nobody touched
 and content the project earned or reviewed (keep it). **Evidence:** four installs
 on one machine, none stamped consistently — one plan install with its guard as a
 snippet in `CLAUDE.md`, one whose 118 KB `CLAUDE.md` had no `AGENTS.md`, two change
-installs that predated this skill.
+installs that predated this skill. From v14 a repository holds no harness copy:
+`harness migrate` moves an install to the runtime (› Upgrading to v14), and Steps 1 to
+3 serve an install with no manifest first.
 
 **`[M]` mechanism · `[B]` binding**
 
@@ -211,8 +213,8 @@ test that pins what the template changed (a message, the rule that refuses a
 command) fails as well: the owner keeps the project's value or takes the template's.
 
 `[M]` After applying, write `.agents/harness-manifest.json` and commit it with the
-change (then register the repository for the weekly job, `learning.md` › The weekly
-job):
+change. From v14 it is a handover: `harness migrate` reads it, carries its values into
+`.agents/harness.json` and deletes it with the copies (› Upgrading to v14):
 
 ```json
 { "schema": 1, "skill": "harness-bootstrap", "skillVersion": 14, "generated": "<date>",
@@ -367,9 +369,9 @@ Cost) and decision-row columns (`Class`, `Reversal cost`) are structure the
 scaffolds gain, in place (Step 3). An install
 with no manifest starts from the fingerprints (Step 1): its entries are `legacy`,
 and the current core table names what is `missing`. The upgrade ends as an install
-does: the repository registered for the weekly job (`learning.md` › The weekly job),
-`harness-due.mjs` and `harness-host.mjs` run once, and the manifest written at
-`skillVersion` 14.
+did up to v13: `harness-due.mjs` and `harness-host.mjs` run once, and the manifest
+written at `skillVersion` 14. `harness migrate` then moves it to the runtime, so every
+upgrade ends at `harness migrate --check` (› Upgrading to v14).
 
 `[M]` **The upgrade cadence.** An install upgrades only between units, and only
 when a defect in its version costs product work or the owner asks; a new version
@@ -456,7 +458,9 @@ ledgers count the unit's worktree only. `codex-run.mjs` runs `max` as `xhigh` un
 know, so a gate that passes one fails until it goes. The FULL verify ends step 8a,
 so its time moves from step 8 to 8a in the by-step figures: compare the two steps
 together across the upgrade. Once per machine, run `retro-weekly.mjs --install`
-again (`learning.md` › The weekly job), so the job carries `CODEX_HOME`.
+again (`learning.md` › The weekly job), so the job carries `CODEX_HOME`. From v14
+`harness install` removes that job and schedules the iteration review instead
+(`learning.md` › Schedule).
 
 ### Upgrading to v7
 
@@ -680,13 +684,6 @@ the second family wrote to a Sonnet reviewer goes: `review-gate.mjs` names the O
 migrations folder, the schema file). A runbook that retries a `failed` Codex pass
 reads the outcome first: `refused` reruns on Opus, never on Codex.
 
-### Upgrading to v14
-
-`[M]` **`harness migrate`.** A v14 upgrade installs the host runtime once (`harness install`) and
-then runs `harness migrate --dry-run`, `--apply` and `--check` in the repository: the bindings are
-read from the installed copies into `.agents/harness.json`, the replay and the guard matrix run
-against the old copy before anything is deleted, and the copies the runtime provides go.
-
 ### Upgrading to v13
 
 `[M]` **One merge, asked in chat first.** Every v13 row is a replace, a keep or a clean
@@ -816,3 +813,73 @@ files), measured, with no change proposed: narrowing it is a later
 version's call, with data. The one-file scoped run's time, before and after. The FULL
 verify moves from step 8a to 8d, so compare steps 8a to 8d together across the
 upgrade in the by-step figures.
+
+### Upgrading to v14
+
+`[M]` **The runtime first, once per host.** `node <skill dir>/runtime/harness.mjs
+install`, then `harness doctor` until it ends `DOCTOR OK` (SKILL.md › Phase C). The
+same install removes the old Monday retro job, the launchd label
+`local.harness.retro-weekly` or its crontab line, and keeps a copy under
+`$HARNESS_HOME/backup/`; neither `harness rollback` nor `harness uninstall` puts it
+back. No repository runs `retro-weekly.mjs --install` again.
+
+`[M]` **Which installs it takes.** An install with a manifest, from v6 on, goes
+straight to `harness migrate`: no sheet, no owner card and no upgrade unit. An install
+with no manifest takes Steps 1 to 3 first, and migrate reads the manifest they write.
+`MIGRATE BLOCKED no harness install found` means there is neither a manifest nor a
+bindings file; `MIGRATE READY nothing to do` means the bindings file is already there.
+
+`[M]` **The script half.** In the repository, between units:
+
+- `harness migrate --dry-run` writes nothing. It prints one line per step,
+  `MIGRATE <step> OK|DIFF|FAIL|SKIP …`, and ends `MIGRATE READY` or `MIGRATE BLOCKED
+  <reason>`: each `[B]` value it carries (`MIGRATE bindings OK carry <module>.<NAME> ->
+  <field>`), the copies it deletes and keeps (`MIGRATE files OK delete <n> keep <n>`),
+  each project hook that moves, and each permission grant it rewrites or keeps
+  (`MIGRATE grants REWRITE|KEEP <file>:<line>`).
+- `harness migrate --apply` refuses on uncommitted tracked changes, and when
+  `core.hooksPath` is set to anything but `.githooks`. It snapshots every file it
+  touches outside the repository. Then it writes `.agents/harness.json` with the values
+  that differ from the defaults; runs the golden replay and the guard matrix against
+  the old copy, before anything is deleted; deletes the copies the runtime provides and
+  the manifest; writes the four stubs, moves the project's own hook to `<name>.local`
+  and takes any full test run out of the git hooks; times the tests; adds
+  `.agents/harness/daily/` to `.gitignore`; creates `docs/harness/upstream-notes.md`
+  where it is missing; and rewrites a grant that named a deleted script to the
+  `harness` command. A `FAIL` or `DIFF` before the delete restores the snapshot. The
+  retro's `REPORTS.retro` is dropped, since the digest is no longer committed.
+- It ends with the checklist, then `MIGRATE READY`.
+
+`[M]` **The judgment half: the checklist.** Each `MIGRATE checklist <item>` line is
+the session's, in the same change:
+
+- **The page.** Write `.agents/skills/task-runner/SKILL.md`, or shrink the old runner
+  in place, to at most 80 lines: the plan or change documents, the id shape, the
+  product rules, and one pointer to `$HARNESS_HOME/runtime/current/reference/runner.md`.
+  The sequence, the tiers and the gates are the runtime's and leave the page.
+- **`process.md`** folds into the page; only what is this project's stays.
+- **`AGENTS.md`.** Each `harness:begin` block the checklist names gives way to one
+  pointer block, to the page and the runtime's runner. The rules block, the stakes
+  line, the policy, the risk map and the merge block stay.
+- **A local fix** (`localfix diff <old> <new>`): read both. A fix the runtime lacks is
+  one line in `docs/harness/upstream-notes.md`, never a local edit.
+- **A function, an accepted unparsed value, an edited copy or a retired name** is not
+  carried. Each line names its old copy in the snapshot; a value the project still
+  needs becomes a binding or an upstream-notes line.
+- **`.zcode/config.json`:** keep only the project's own entries, since the hooks are
+  the host's.
+- **A per-repository copy of an own agent** (`.claude/agents/<name>.md`): delete it
+  once its project facts are in the page. On ZCode, which has no user agents, it stays.
+- **Interim rules.** A hand-written `## Harness interim rules` block outside the
+  markers in `AGENTS.md` goes once each of its rules is in the runtime or the page.
+
+`[M]` **`harness migrate --check` is the test.** It passes when the page is at most 80
+lines and names the plan file, the ids and the product rules, `AGENTS.md` holds the
+pointer block and no harness copy is left, and ends `MIGRATE READY`; `harness bindings
+--check` prints `BINDINGS OK <source>`. The change lands on its own `harness/<slug>`
+branch, and the owner reads it in the weekly digest.
+
+`[M]` **Later releases.** A release is a host update: `harness install` from the new
+skill, then `harness doctor`. A repository that pins `runtime` to a version keeps it
+until it moves the pin. In a repository nothing regenerates; `harness bindings
+--check` is all it runs.

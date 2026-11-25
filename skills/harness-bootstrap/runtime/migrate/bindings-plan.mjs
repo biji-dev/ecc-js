@@ -30,6 +30,33 @@ const keyOf = (module, name) => `${module}.${name}`;
 const prettyLines = (v) => JSON.stringify(v, null, 2).split('\n').length;
 // DEC-12: `mainline` feeds an array default as [value], so for that field alone a one-string array is that string.
 const asField = (field, v) => (field === 'mainline' && Array.isArray(v) && v.length === 1 && typeof v[0] === 'string' ? v[0] : v);
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+// A shell template's lowercase value name (unit-stack's stack_* functions) is bound as UPPER_SNAKE, the
+// only form the loader takes; comparisons with the defaults still use the name as extracted.
+const boundName = (kind, name) => (kind === 'sh' && /^[a-z_][a-z0-9_]*$/.test(name) ? name.toUpperCase() : name);
+// v14 reads models from host.json; harness.json `models` holds only a repository's own choices.
+const MODELS_TEMPLATE = 'templates/harness-models.json';
+
+// The `hosts` object of a models file's text; throws when the text does not parse or holds none.
+function hostsOf(text) {
+  const data = JSON.parse(text);
+  if (!isObject(data) || !isObject(data.hosts)) throw new Error('no hosts object');
+  return data.hosts;
+}
+
+// The three largest top-level fields or bindings[module][NAME] entries, by their own pretty-printed lines.
+function largestItems(obj) {
+  const items = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (k !== 'bindings' || !isObject(v)) { items.push([k, prettyLines(v)]); continue; }
+    for (const [mod, names] of Object.entries(v)) {
+      if (!isObject(names)) { items.push([`bindings.${mod}`, prettyLines(names)]); continue; }
+      for (const [n, val] of Object.entries(names)) items.push([`bindings.${mod}.${n}`, prettyLines(val)]);
+    }
+  }
+  items.sort((a, b) => b[1] - a[1] || byteOrder(a[0], b[0]));
+  return items.slice(0, 3);
+}
 
 /** The parts of a dotted field. `bindings.<module>.<NAME>` keeps a module name that holds a dot whole. */
 export function fieldParts(field) {
@@ -97,7 +124,7 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
   const out = {
     harnessJson: null, carried: [], defaults: [], functions: [], localFixes: [], unparsed: [], stray: [], conflicts: [],
     unknownTemplates: [], retired: [], retiredNames: [], edited: [], missing: [], keptExisting: [], blocked: [],
-    dropped: [],
+    dropped: [], models: [], modelsRetired: [],
   };
   const templateOf = new Map(); // module -> the template its runtime default is read from
   const observations = []; // one per value read: {module, name, value, path, line?, field?, cls, reason?, note?}
@@ -116,6 +143,32 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     const text = readText(join(top, path));
     if (text === null) {
       out.missing.push({ path, template });
+      continue;
+    }
+    if (template === MODELS_TEMPLATE) {
+      // the file is deleted by the files plan; a key it holds that differs from the runtime's is carried
+      let hosts;
+      try {
+        hosts = hostsOf(text);
+      } catch (error) {
+        out.unparsed.push({ module: 'harness-models', path, line: null, name: 'hosts', error: String(error && error.message), field: 'models' });
+      }
+      if (hosts) {
+        const rtText = readText(join(runtimeDir, MODELS_TEMPLATE));
+        const rt = rtText === null ? {} : hostsOf(rtText);
+        for (const [h, keys] of Object.entries(hosts)) {
+          if (!isObject(keys)) {
+            out.unparsed.push({ module: 'harness-models', path, line: null, name: 'hosts', error: `hosts.${h} is not an object`, field: 'models' });
+            continue;
+          }
+          for (const [k, raw] of Object.entries(keys)) {
+            const value = jsonOf(raw);
+            if (!has(rt, h) || !isObject(rt[h]) || !has(rt[h], k)) out.modelsRetired.push({ host: h, key: k, value });
+            else if (!eq(value, jsonOf(rt[h][k]))) out.models.push({ host: h, key: k, value, runtime: jsonOf(rt[h][k]) });
+          }
+        }
+      }
+      if (typeof entry.sha256 === 'string' && sha256(text) !== entry.sha256) out.edited.push({ path, template });
       continue;
     }
     const knownPath = has(history && history.templates, template);
@@ -161,7 +214,7 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     // values
     for (const [name, raw] of Object.entries(ext.values)) {
       const value = jsonOf(raw);
-      const obs = { module, name, value, path, line: lineOf(lines, ext.regions, kind, name), note };
+      const obs = { module, name: boundName(kind, name), value, path, line: lineOf(lines, ext.regions, kind, name), note };
       if (at && has(at.defaults, name) && eq(value, at.defaults[name])) Object.assign(obs, { cls: 'default', reason: 'install-time default' });
       else if (has(now14.values, name) && eq(value, jsonOf(now14.values[name]))) Object.assign(obs, { cls: 'default', reason: 'equals the runtime default' });
       else if (!has(now14.values, name) && !has(now14.functions, name)) Object.assign(obs, { cls: 'retired', template });
@@ -279,7 +332,7 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
   for (const u of out.unparsed) {
     const key = keyOf(u.module, u.name === null || u.name === undefined ? `line${u.line}` : u.name);
     u.key = key;
-    if (u.name && existingFor(u.module, u.name) !== undefined) u.resolved = 'existing';
+    if (u.field ? existing && getPath(existing, fieldParts(u.field)) !== undefined : u.name && existingFor(u.module, u.name) !== undefined) u.resolved = 'existing';
     else if (accepted.has(key)) u.resolved = 'accept';
     else {
       u.resolved = null;
@@ -300,12 +353,30 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     }
     setPath(json, fieldParts(c.field), asField(c.field, c.value));
   }
+  for (const m of out.models) {
+    const eh = existing && typeof existing === 'object' ? getPath(existing, ['models', m.host]) : undefined;
+    const ev = isObject(eh) ? getPath(eh, [m.key]) : eh;
+    if (ev !== undefined) {
+      if (!eq(jsonOf(ev), m.value)) {
+        m.kept = true;
+        out.keptExisting.push({ module: 'models', name: `${m.host}.${m.key}`, field: `models.${m.host}.${m.key}`, value: m.value, existing: ev });
+      }
+      continue;
+    }
+    setPath(json, ['models', m.host, m.key], m.value);
+  }
   if (existing && typeof existing === 'object') {
     for (const [k, v] of Object.entries(existing)) {
       if (k === 'bindings' && v && typeof v === 'object' && !Array.isArray(v)) {
         for (const [mod, names] of Object.entries(v)) {
           if (!names || typeof names !== 'object' || Array.isArray(names)) { setPath(json, ['bindings', mod], names); continue; }
           for (const [n, val] of Object.entries(names)) setPath(json, ['bindings', mod, n], val);
+        }
+      } else if (k === 'models' && isObject(v)) {
+        // per host and key, so a carried choice the existing file does not name stays
+        for (const [h, val] of Object.entries(v)) {
+          if (isObject(val) && isObject(getPath(json, ['models', h]))) for (const [kk, x] of Object.entries(val)) setPath(json, ['models', h, kk], x);
+          else setPath(json, ['models', h], val);
         }
       } else if (KEYED.has(k) && v && typeof v === 'object' && !Array.isArray(v)) {
         for (const [kk, val] of Object.entries(v)) setPath(json, [k, kk], val);
@@ -330,7 +401,10 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
   out.harnessJson = ordered;
 
   const total = prettyLines(ordered);
-  if (total > MAX_LINES) out.blocked.push(`harness.json is ${total} lines pretty-printed, over ${MAX_LINES}`);
+  if (total > MAX_LINES) {
+    // never trimmed to fit: the page names what is large
+    out.blocked.push(`bindings-size ${total} lines; largest: ${largestItems(ordered).map(([n, k]) => `${n} ${k} lines`).join(', ')}`);
+  }
   if (has(ordered, 'guard')) {
     const g = prettyLines(ordered.guard);
     if (g > MAX_GUARD_LINES) out.blocked.push(`harness.json guard is ${g} lines, over ${MAX_GUARD_LINES}`);

@@ -32,6 +32,8 @@ const DEST = {
 // Not in the base install; a case adds it as an extra copy.
 const CMD_GUARD = 'templates/command-guard.mjs';
 const DUE = 'templates/scripts/lib/harness-due-core.mjs';
+const STACK = 'templates/unit-stack.sh';
+const MODELS = 'templates/harness-models.json';
 const ID_DEFAULT ="ID_PATTERN='[A-Z][A-Z0-9]*(-[A-Z][A-Z0-9]*)*-[0-9]+[A-Za-z]?'";
 
 // DEC-12, the loader's aliases.
@@ -70,7 +72,7 @@ function templates() {
     return cached;
   }
   cached = {};
-  for (const t of [...Object.keys(DEST), CMD_GUARD, DUE]) cached[t] = git('show', `${COMMIT}:skills/harness-bootstrap/${t}`);
+  for (const t of [...Object.keys(DEST), CMD_GUARD, DUE, STACK]) cached[t] = git('show', `${COMMIT}:skills/harness-bootstrap/${t}`);
   return cached;
 }
 
@@ -484,7 +486,7 @@ test('harness.json over 150 lines pretty-printed blocks; validate errors block',
   const p = await plan(makeInstall(tpl, { edit: { 'templates/run-gates.sh': (t) => once(t, '\n# <<< harness:gates\n', `\n${many}\n# <<< harness:gates\n`) } }));
   assert.strictEqual(p.harnessJson.gates.length, 40);
   assert.ok(JSON.stringify(p.harnessJson, null, 2).split('\n').length > 150);
-  assert.ok(p.blocked.some((b) => /^harness\.json is \d+ lines pretty-printed, over 150$/.test(b)), p.blocked.join('\n'));
+  assert.ok(p.blocked.some((b) => /^bindings-size \d+ lines; largest: gates \d+ lines, /.test(b)), p.blocked.join('\n'));
   const small = await plan(makeInstall(tpl), { validate: (obj) => (obj.schema === 1 ? ['qzx: rejected'] : []) });
   assert.deepStrictEqual(small.blocked, ['harness.json: qzx: rejected']);
 });
@@ -493,7 +495,7 @@ test('a json template file edited after install, and a missing file, are listed'
   const tpl = templates();
   if (!tpl) return;
   const top = makeInstall(tpl, {
-    files: [{ path: '.agents/harness-models.json', template: 'templates/harness-models.json', text: '{"qzx": 1}\n', sha256: sha256('{"qzx": 0}\n') }],
+    files: [{ path: '.agents/harness-models.json', template: 'templates/harness-models.json', text: '{"hosts": {}, "qzx": 1}\n', sha256: sha256('{"hosts": {}, "qzx": 0}\n') }],
     extra: [{ path: '.githooks/pre-merge-commit', template: 'templates/harness-guard.sh' }],
   });
   fs.rmSync(path.join(top, '.githooks', 'pre-merge-commit'));
@@ -585,4 +587,121 @@ test('planBindings and formatPlan write nothing', async () => {
   assert.deepStrictEqual(snapshot(top), before);
   assert.deepStrictEqual(snapshot(path.join(SKILL, 'runtime', 'migrate')).filter(([f]) => !/files-plan|harness-migrate-files/.test(f)),
     skillBefore.filter(([f]) => !/files-plan|harness-migrate-files/.test(f)));
+});
+
+// Fix round 3: the models file, unit-stack's function names, the size block.
+const modelsInstall = (tpl, text) => makeInstall(tpl, { files: [{ path: '.agents/harness-models.json', template: MODELS, text }] });
+const runtimeModels = () => JSON.parse(fs.readFileSync(path.join(SKILL, MODELS), 'utf8')).hosts;
+const loader = () => import(pathToFileURL(path.join(SKILL, 'templates', 'scripts', 'lib', 'bindings.mjs')).href);
+
+test('models: a file equal to the runtime hosts carries nothing', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const top = modelsInstall(tpl, fs.readFileSync(path.join(SKILL, MODELS), 'utf8'));
+  const p = await plan(top);
+  assert.deepStrictEqual([p.models, p.modelsRetired, p.unparsed, p.blocked, p.edited], [[], [], [], [], []]);
+  assert.strictEqual(p.harnessJson.models, undefined);
+  const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.ok(!r.lines.some((l) => l.includes('models')), r.lines.join('\n'));
+  assert.strictEqual(r.ready, true);
+});
+
+test('models: a changed choice is carried, an old key is retired, a missing host gives no line', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const { validateBindings } = await loader();
+  const main = { model: 'claude-opus-5-5', effort: 'high' };
+  const runtime = runtimeModels();
+  assert.notDeepStrictEqual(runtime.claude.main, main, 'the runtime claude.main differs');
+  const top = modelsInstall(tpl, `${JSON.stringify({ schema: 1, hosts: { claude: { main, second_model: 'qzx-second' } } }, null, 2)}\n`);
+  const p = await plan(top, { validate: validateBindings });
+  assert.deepStrictEqual(p.harnessJson.models, { claude: { main } });
+  assert.deepStrictEqual(p.models, [{ host: 'claude', key: 'main', value: main, runtime: runtime.claude.main }]);
+  assert.deepStrictEqual(p.modelsRetired, [{ host: 'claude', key: 'second_model', value: 'qzx-second' }]);
+  assert.deepStrictEqual(p.blocked, []);
+  const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.deepStrictEqual(r.lines.filter((l) => l.includes('models')), [
+    `MIGRATE bindings DIFF models.claude.main ${JSON.stringify(main)} -> carried to harness.json (host.json default ${JSON.stringify(runtime.claude.main)})`,
+    'MIGRATE bindings DIFF models.claude.second_model retired, not carried: "qzx-second"',
+  ]);
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+  assert.deepStrictEqual(Object.keys(p.harnessJson), ['schema', 'project', 'home', 'runtime', 'models']);
+});
+
+test('models: an unparsable file blocks with an unparsed line; accept resolves it', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const top = modelsInstall(tpl, '{ not json\n');
+  const p = await plan(top);
+  assert.deepStrictEqual(p.unparsed.map((u) => [u.path, u.resolved]), [['.agents/harness-models.json', null]]);
+  assert.strictEqual(p.blocked.length, 1);
+  assert.match(p.blocked[0], /^unparsed harness-models\.hosts at \.agents\/harness-models\.json: /);
+  const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.ok(r.lines.includes(`MIGRATE bindings FAIL ${p.blocked[0]}`), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${p.blocked[0]}`);
+  assert.deepStrictEqual((await plan(top, { accept: ['harness-models.hosts'] })).blocked, []);
+  const noHosts = await plan(modelsInstall(tpl, '{"schema": 1}\n'));
+  assert.match(noHosts.blocked[0], /^unparsed harness-models\.hosts at \.agents\/harness-models\.json: no hosts object$/);
+});
+
+test('unit-stack: a stack_* body is bound as UPPER_SNAKE and the loader takes it', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const { validateBindings } = await loader();
+  const body = '  qzx-stack up --slot "$UNIT_SLOT"';
+  const top = makeInstall(tpl, { extra: [{ path: 'scripts/unit-stack.sh', template: STACK, edit: (t) => once(t,
+    '  echo "unit-stack: stack_up is not bound - edit the [B] block of scripts/unit-stack.sh" >&2\n  return 1\n}\n# Remove',
+    `${body}\n}\n# Remove`) }] });
+  const p = await plan(top, { validate: validateBindings });
+  assert.deepStrictEqual(p.harnessJson.bindings, { 'unit-stack': { STACK_UP: body } });
+  assert.deepStrictEqual(validateBindings(p.harnessJson), []);
+  assert.deepStrictEqual(p.blocked, []);
+  const keys = [];
+  const walk = (v) => { if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { keys.push(k); walk(x); } };
+  walk(p.harnessJson);
+  assert.ok(!keys.some((k) => /^(slot_vars|stack_up|stack_down|stack_healthy|slot_env|stack_serves)$/.test(k)), keys.join(' '));
+  const up = find(p.carried, 'unit-stack', 'STACK_UP');
+  assert.deepStrictEqual([up.field, up.value], ['bindings.unit-stack.STACK_UP', body]);
+  assert.ok(fs.readFileSync(path.join(top, up.path), 'utf8').split('\n')[up.line - 1].startsWith('stack_up()'));
+  assert.ok(find(p.defaults, 'unit-stack', 'STACK_DOWN'));
+  assert.ok(!p.defaults.some((d) => d.module === 'unit-stack' && /^[a-z]/.test(d.name)), JSON.stringify(p.defaults));
+  const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.ok(r.lines.includes('MIGRATE bindings OK carry unit-stack.STACK_UP -> bindings.unit-stack.STACK_UP'), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+});
+
+test('over budget: bindings-size names the largest items and nothing is trimmed', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const many = Array.from({ length: 40 }, (_, i) => `gate qzx${i} always 'qzx-check ${i}'`).join('\n');
+  const top = makeInstall(tpl, {
+    edit: {
+      'templates/run-gates.sh': (t) => once(t, '\n# <<< harness:gates\n', `\n${many}\n# <<< harness:gates\n`),
+      'templates/harness-guard.sh': (t) => once(t, ID_DEFAULT, "ID_PATTERN='QZX-[0-9]+'"),
+    },
+    extra: [{ path: 'scripts/lib/harness-due-core.mjs', template: DUE,
+      edit: (t) => once(t, "  sweep: 'docs/harness/reports/sweep-<date>.md',", "  sweep: 'qzx/sweep-<date>.md',") }],
+  });
+  const p = await plan(top);
+  const lines = (v) => JSON.stringify(v, null, 2).split('\n').length;
+  const n = lines(p.harnessJson);
+  assert.ok(n > 150);
+  assert.strictEqual(p.harnessJson.gates.length, 40, 'not trimmed');
+  assert.strictEqual(p.harnessJson.idPattern, 'QZX-[0-9]+');
+  const reports = p.harnessJson.bindings['harness-due-core'].REPORTS;
+  const want = `bindings-size ${n} lines; largest: gates ${lines(p.harnessJson.gates)} lines, bindings.harness-due-core.REPORTS ${lines(reports)} lines, home 1 lines`;
+  assert.deepStrictEqual(p.blocked, [want]);
+  const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${want}`);
+  assert.strictEqual(r.reason, want);
 });

@@ -51,6 +51,10 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
     diff('bindings', `${x.path} template ${x.template} retired, nothing carried${names.length ? `: ${names.join(', ')}` : ''}`);
   }
   for (const x of list(b.retiredNames)) diff('bindings', `${x.module}.${x.name} retired from ${x.template}, not carried: ${json(x.value)}`);
+  for (const x of list(b.models)) {
+    if (!x.kept) diff('bindings', `models.${x.host}.${x.key} ${json(x.value)} -> carried to harness.json (host.json default ${json(x.runtime)})`);
+  }
+  for (const x of list(b.modelsRetired)) diff('bindings', `models.${x.host}.${x.key} retired, not carried: ${json(x.value)}`);
   for (const x of list(b.stray)) diff('bindings', `${at(x.path, x.line)} stray [B] marker`);
   for (const x of list(b.missing)) diff('bindings', `${x.path} missing`);
   // DEC-28: never a DIFF, never a blocker

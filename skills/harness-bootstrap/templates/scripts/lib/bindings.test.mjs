@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, test } from 'node:test';
 import {
-  ALIASES, FILE, b, bindingErrors, findTop, loadBindings, resetBindings, revive, toShell, validateBindings,
+  ALIASES, FILE, b, bindingErrors, bindingFrom, findTop, loadBindings, resetBindings, revive, toShell, validateBindings,
 } from './bindings.mjs';
 
 const LOADER = new URL('./bindings.mjs', import.meta.url).href;
@@ -316,4 +316,16 @@ test('validateBindings: 151 lines and a 51-line guard are over budget; 150 and 5
   assert.deepEqual(validateBindings(guarded(50)), []);
   // the text counts when given: the same object printed on one line is within budget
   assert.deepEqual(validateBindings(sized(151), JSON.stringify(sized(151))), []);
+});
+
+test("bindingFrom: b() over a given object, never the loaded file: aliases, module keys and revive apply; null is the fallback", () => {
+  use({ schema: 1, paths: { critical: ['^work/'] }, budgets: { fullMin: 99 } });
+  assert.deepEqual(b('review-gate-core', 'CRITICAL', []), [/^work\//], 'b() reads the loaded file');
+  const base = { schema: 1, paths: { critical: ['^a/'] }, budgets: { fullMin: 20 } };
+  assert.deepEqual(bindingFrom(base, 'review-gate-core', 'CRITICAL', []), [/^a\//]);
+  assert.deepEqual(bindingFrom({ schema: 1 }, 'review-gate-core', 'CRITICAL', [/^d\//]), [/^d\//], 'the base binds none: the default, not the working file');
+  assert.equal(bindingFrom(null, 'm', 'X', 7), 7);
+  assert.equal(bindingFrom(base, 'run-gates', 'BUDGET_FULL_MIN', 15), 20);
+  assert.equal(bindingFrom(base, 'run-gates', 'BUDGET_SCOPED_MIN', 3), 3);
+  assert.equal(bindingFrom(base, 'other', 'BUDGET_FULL_MIN', 15), 15, 'a module-qualified alias reaches only its module');
 });

@@ -40,6 +40,10 @@
     "budgets": {
       "type": "object",
       "description": "Minutes and other limits, for example fullMin and scopedMin.",
+      "properties": {
+        "fullMin": { "type": "number", "exclusiveMinimum": 0, "description": "run-gates:BUDGET_FULL_MIN, a FULL run's budget in minutes" },
+        "scopedMin": { "type": "number", "exclusiveMinimum": 0, "description": "run-gates:BUDGET_SCOPED_MIN, a scoped run's budget in minutes" }
+      },
       "additionalProperties": { "type": "number", "exclusiveMinimum": 0 }
     },
     "paths": {

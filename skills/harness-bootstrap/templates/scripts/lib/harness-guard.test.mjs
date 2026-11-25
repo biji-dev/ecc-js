@@ -362,7 +362,7 @@ function landingRepo({ seed = {}, commit: install = true, gitDir } = {}) {
   copyClosure(d, GATE);
   const core = path.join(d, 'scripts/lib/review-gate-core.mjs');
   const text = fs.readFileSync(core, 'utf8');
-  const bound = text.replace(/^export const CRITICAL = \[[\s\S]*?\];/m, `export const CRITICAL = ${LANDING_CRITICAL};`);
+  const bound = text.replace(/^export const CRITICAL = (?:b\('review-gate-core', 'CRITICAL', )?\[[\s\S]*?\]\)?;/m, `export const CRITICAL = ${LANDING_CRITICAL};`);
   assert.notEqual(bound, text, 'no `export const CRITICAL = [...];` line in review-gate-core.mjs to rebind');
   fs.writeFileSync(core, bound);
   for (const [rel, body] of Object.entries(seed)) {
@@ -569,8 +569,8 @@ test('landing: a branch that rebinds CRITICAL = [] (and GUARDS = []) in its own 
   const core = 'scripts/lib/review-gate-core.mjs';
   const text = fs.readFileSync(path.join(d, core), 'utf8');
   const open = text
-    .replace(/^export const CRITICAL = \[[\s\S]*?\];/m, 'export const CRITICAL = [];')
-    .replace(/^export const GUARDS = \[[\s\S]*?\];/m, 'export const GUARDS = [];');
+    .replace(/^export const CRITICAL = (?:b\('review-gate-core', 'CRITICAL', )?\[[\s\S]*?\]\)?;/m, 'export const CRITICAL = [];')
+    .replace(/^export const GUARDS = (?:b\('review-gate-core', 'GUARDS', )?\[[\s\S]*?\]\)?;/m, 'export const GUARDS = [];');
   assert.notEqual(open, text, `no CRITICAL or GUARDS binding in ${core} to rebind`);
   commitFile(d, core, open);
   setup(d, ['switch', '-q', MAINLINE]);

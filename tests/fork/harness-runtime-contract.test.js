@@ -53,6 +53,7 @@ const EXPECTED_ALIASES = {
   'codex-run-core:LEDGER_DIR': { field: 'dirs.codexLedger' },
   'claude-run:LEDGER_DIR': { field: 'dirs.claudeLedger' },
   'claude-run-core:LEDGER_DIR': { field: 'dirs.claudeLedger' },
+  'run-sources:CLAUDE_LEDGER_DIR': { field: 'dirs.claudeLedger' },
   LOG: { field: 'log.file' },
   FOLLOW_UPS: { field: 'log.followUps', kind: 'any' },
   NOTES: { field: 'log.notes' },
@@ -60,6 +61,8 @@ const EXPECTED_ALIASES = {
   RECORDS: { field: 'paths.records', kind: 'regex' },
   PRODUCT_PATHS: { field: 'paths.product', kind: 'regex' },
   SCOPED_PATHS: { field: 'paths.scoped', kind: 'regex' },
+  'run-gates:BUDGET_FULL_MIN': { field: 'budgets.fullMin' },
+  'run-gates:BUDGET_SCOPED_MIN': { field: 'budgets.scopedMin' },
 };
 
 let passed = 0;

@@ -332,6 +332,28 @@ test('isHarnessHookCommand: the five hooks under the project .claude/hooks/ only
   for (const c of theirs) assert.strictEqual(isHarnessHookCommand(c, '/repo/top'), false, c);
 });
 
+test('isHarnessHookCommand: the Codex wiring behind the repository top substitution is ours', async () => {
+  // .codex/hooks.json of v12/v13 installs runs `node "$(git rev-parse --show-toplevel)/.claude/hooks/<h>.mjs"`:
+  // left in place, it would run a deleted file on every Codex tool call after the migration.
+  const { isHarnessHookCommand } = await load('files-plan.mjs');
+  const ours = [
+    'node "$(git rev-parse --show-toplevel)/.claude/hooks/command-guard.mjs"',
+    'node "$(git rev-parse --show-toplevel)/.claude/hooks/edit-guard.mjs"',
+    'node $(git rev-parse --show-toplevel)/.claude/hooks/session-resume.mjs',
+    'node "$( git rev-parse --show-toplevel )/.claude/hooks/context-budget.mjs"',
+    'node "`git rev-parse --show-toplevel`/.claude/hooks/leftover-processes.mjs"',
+  ];
+  for (const c of ours) assert.strictEqual(isHarnessHookCommand(c, '/repo/top'), true, c);
+  const theirs = [
+    'node "$(git rev-parse --show-toplevel)/.claude/hooks/edit-hooks.mjs" guard',
+    'node "$(git -C "$HOME" rev-parse --show-toplevel)/.claude/hooks/command-guard.mjs"',
+    'node "$(dirname "$HOME")/.claude/hooks/command-guard.mjs"',
+    'node "$(echo /elsewhere)/.claude/hooks/command-guard.mjs"',
+    'node "$(git rev-parse --show-toplevel)/vendor/.claude/hooks/command-guard.mjs"',
+  ];
+  for (const c of theirs) assert.strictEqual(isHarnessHookCommand(c, '/repo/top'), false, c);
+});
+
 test('isHarnessHookCommand: ours only when a simple command runs the hook, never when it names one as an argument (F-5)', async () => {
   const { isHarnessHookCommand } = await load('files-plan.mjs');
   assert.strictEqual(isHarnessHookCommand('node scripts/owner-audit.mjs --exclude .claude/hooks/command-guard.mjs', '/repo/top'), false);

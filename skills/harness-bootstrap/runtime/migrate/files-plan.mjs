@@ -33,6 +33,8 @@ const INTERPRETERS = new Set(['node', 'bun', 'deno', 'sh', 'bash', 'dash', 'zsh'
 // words before the command word that are not the command: reserved words and subshell or group marks
 const LEADERS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', '(']);
 const ASSIGNMENT = /^[A-Za-z_]\w*=/;
+// the repository top as Codex wiring writes it: `$(git rev-parse --show-toplevel)/` or its backtick form
+const TOP_SUBST = /^(?:\$\(\s*git rev-parse --show-toplevel\s*\)|`\s*git rev-parse --show-toplevel\s*`)\/$/;
 const VAR_LEAD = /^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)\//;
 
 const norm = (text) => String(text).replace(/\r\n?/g, '\n');
@@ -548,7 +550,8 @@ export function planGates(gates, provided, runtimeDir) {
 /**
  * Whether a hook command runs one of the five harness hooks under the project's `.claude/hooks/` (N7):
  * the path bare or relative (`./`), behind any project-dir variable (`$CLAUDE_PROJECT_DIR`,
- * `${ZCODE_PROJECT_DIR}`) or the repository's absolute path, quoted or not. A path under the home
+ * `${ZCODE_PROJECT_DIR}`), the Codex `$(git rev-parse --show-toplevel)/` or the repository's absolute
+ * path, quoted or not. A path under the home
  * directory (`~/`, `$HOME/`) is the owner's own hook and stays.
  */
 export function isHarnessHookCommand(command, top = null) {
@@ -561,6 +564,7 @@ export function isHarnessHookCommand(command, top = null) {
     const prefix = m[1];
     if (prefix === '' || prefix === './') return true;
     if (/^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)\/$/.test(prefix) && !/^\$\{?HOME\}?\/$/.test(prefix)) return true;
+    if (TOP_SUBST.test(prefix)) return true;
     if (top && (prefix === `${top}/` || prefix === `${toPosix(top)}/`)) return true;
   }
   return false;

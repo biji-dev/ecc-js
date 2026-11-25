@@ -13,12 +13,13 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { codexMeta } from './unit-cost-core.mjs';
+import { b } from './bindings.mjs';
 
 // ---- [B] project bindings
 // [B] Where the Codex ledger lives, relative to the main checkout (the same name as in codex-run.mjs).
-export const LEDGER_DIR = '.codex-runs';
+export const LEDGER_DIR = b('run-sources', 'LEDGER_DIR', '.codex-runs');
 // [B] Where claude-run's ledger lives, relative to the main checkout (the same name as in claude-run.mjs).
-export const CLAUDE_LEDGER_DIR = '.claude-runs';
+export const CLAUDE_LEDGER_DIR = b('run-sources', 'CLAUDE_LEDGER_DIR', '.claude-runs');
 // ---- end [B]
 
 // How much of a transcript is read to find the directory its session ran in.

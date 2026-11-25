@@ -83,6 +83,7 @@ const localDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.ge
   const guard = await import(pathToFileURL(path.join(SCAN, 'guard.mjs')).href);
   const owner = await import(pathToFileURL(path.join(SCAN, 'owner.mjs')).href);
   const time = await import(pathToFileURL(path.join(SCAN, 'time.mjs')).href);
+  const scanTests = await import(pathToFileURL(path.join(SCAN, 'tests.mjs')).href);
 
   console.log('\n=== Testing review scan: guard, owner, time ===\n');
 
@@ -279,6 +280,21 @@ const localDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.ge
     const h = time.timeBuckets([s], { sinceMs: at(0), untilMs: at(60) });
     assert.strictEqual(h.work, 0.7);
     assert.strictEqual(h.owner, 0.3);
+  });
+
+  await test('a git hook wait that starts before the window is hooks time from the window start, not work', () => {
+    const s = session({
+      startMs: at(-10), endMs: at(10),
+      turns: [{ start: at(-10), end: at(10) }],
+      tools: [tool({ t: at(-10), endMs: at(10), cmd: 'git commit -m x' })],
+    });
+    const win = { sinceMs: at(0), untilMs: at(60) };
+    const waits = scanTests.hookWaits([s], win);
+    assert.deepStrictEqual(waits.map((w) => [w.t, w.ms]), [[at(0), 10 * M]]);
+    const spans = time.labelSession(s, { waits, ...win });
+    assert.deepStrictEqual(minutes(spans), { hooks: 10 });
+    assert.strictEqual(time.timeBuckets([s], { waits, ...win }).hooks, 0.2);
+    assert.strictEqual(time.timeBuckets([s], { waits, ...win }).work, 0);
   });
 
   await test('subagent and exec sessions are not labelled; a subagent\'s run counts as tests in its parent', () => {

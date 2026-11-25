@@ -371,7 +371,8 @@ test('daily-note.schema.json: schema 1, every key and sub-key of the daily note'
   assert.strictEqual(s.$schema, 'https://json-schema.org/draft/2020-12/schema');
   assert.strictEqual(s.additionalProperties, false);
   assert.deepStrictEqual(p.schema, { const: 1 });
-  assert.deepStrictEqual(keys(s), ['schema', 'project', 'host', 'date', 'runtime', 'product', 'time', 'tests', 'harness', 'guard', 'spend', 'quality', 'owner', 'flags']);
+  assert.deepStrictEqual(keys(s), ['schema', 'project', 'host', 'date', 'runtime', 'product', 'time', 'tests', 'harness', 'guard', 'spend', 'quality', 'owner', 'flags', 'dropped']);
+  assert.ok(!s.required.includes('dropped'), 'dropped is optional');
   assert.deepStrictEqual(keys(p.product), ['landed', 'lines', 'deployed', 'inFlight', 'claimToMergeH']);
   assert.deepStrictEqual(keys(p.product.properties.inFlight.items), ['id', 'ageH']);
   assert.deepStrictEqual(keys(p.product.properties.claimToMergeH), ['p50', 'max']);

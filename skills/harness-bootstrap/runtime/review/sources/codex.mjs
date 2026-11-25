@@ -2,8 +2,9 @@
 /**
  * Reads a repository's Codex threads (interactive sessions, `codex exec` runs and subagents) for one
  * time window from `<CODEX_HOME>/sessions/YYYY/MM/DD` and `archived_sessions`, plain `.jsonl` and
- * `.jsonl.zst` alike, and turns each rollout into a Session: shell calls in both record styles
- * (function_call + function_call_output with exec_command_begin/end, and CommandExecution items),
+ * `.jsonl.zst` alike (the plain one when a rollout has both), and turns each rollout into a Session:
+ * shell calls in both record styles (function_call + function_call_output with
+ * exec_command_begin/end, and CommandExecution items),
  * the prompts, the turns, the token totals and the rate-limit meters. Codex is a subscription: usd 0.
  * Read-only: it never writes; a missing zstd, an unreadable file or a bad line is recorded in
  * `unread`, never thrown.
@@ -13,7 +14,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileLines } from '../../../templates/scripts/lib/run-sources.mjs';
 import { codexMeta, isCodexOwn } from '../../../templates/scripts/lib/unit-cost-core.mjs';
-import { clip, emptySession, initiatorOf, marksOf, overlaps, refusalOf } from './claude.mjs';
+import { badTime, clip, emptySession, initiatorOf, marksOf, overlaps, refusalOf, rootTest, timeOf } from './claude.mjs';
 
 const DAY_MS = 86_400_000;
 // The function calls that run a shell command, and the ones that stop the thread for the owner.
@@ -292,9 +293,13 @@ function finish(s, st) {
   return s;
 }
 
+/** A line that is no JSON object, or whose time (or its session_meta's) is there but no string. */
+const badRecord = (d) => !isObject(d) || badTime(d.timestamp) || (d.type === 'session_meta' && isObject(d.payload) && badTime(d.payload.timestamp));
+
 /**
  * One rollout's lines -> a Session (K1). Only the first session_meta counts (a subagent's rollout
- * repeats its parent's). A line that is not JSON is skipped and the Session's `unread` gets 'line'.
+ * repeats its parent's). A line that is not JSON, or whose timestamp is not a string, is skipped and
+ * the Session's `unread` gets 'line'.
  */
 export function parseCodexRollout(lines, { file = null, host = null } = {}) {
   const s = emptySession('codex', 'main', { file, host });
@@ -309,11 +314,11 @@ export function parseCodexRollout(lines, { file = null, host = null } = {}) {
       st.bad = true;
       continue;
     }
-    if (!isObject(d)) {
+    if (badRecord(d)) {
       st.bad = true;
       continue;
     }
-    const t = Date.parse(d.timestamp);
+    const t = timeOf(d.timestamp);
     if (Number.isFinite(t)) {
       if (t < st.start) st.start = t;
       if (t > st.end) st.end = t;
@@ -330,23 +335,30 @@ export function parseCodexRollout(lines, { file = null, host = null } = {}) {
   return finish(s, st);
 }
 
-/** The day directories `<dir>/YYYY/MM/DD` whose local day overlaps [lo, hi]. */
-function dayDirs(dir, lo, hi) {
+/**
+ * A directory's entries, sorted. Absent (or gone since it was listed) gives []; one that exists but
+ * cannot be listed sets `io.failed`. Below the sessions directory a path that is no directory is
+ * skipped; the sessions directory itself being a file is a failure.
+ */
+function listDir(d, io, top = false) {
+  try {
+    return fs.readdirSync(d).sort();
+  } catch (e) {
+    if (e?.code !== 'ENOENT' && (top || e?.code !== 'ENOTDIR')) io.failed = true;
+    return [];
+  }
+}
+
+/** Every day directory `<dir>/YYYY/MM/DD` whose local day starts at or before `hi`. */
+function dayDirs(dir, hi, io) {
   const out = [];
-  const list = (d) => {
-    try {
-      return fs.readdirSync(d).filter((n) => /^\d+$/.test(n)).sort();
-    } catch {
-      return [];
-    }
-  };
-  for (const y of list(dir)) {
-    if (new Date(Number(y) + 1, 0, 1).getTime() <= lo || new Date(Number(y), 0, 1).getTime() > hi) continue;
+  const list = (d, top = false) => listDir(d, io, top).filter((n) => /^\d+$/.test(n));
+  for (const y of list(dir, true)) {
+    if (new Date(Number(y), 0, 1).getTime() > hi) continue;
     for (const m of list(path.join(dir, y))) {
-      if (new Date(Number(y), Number(m), 1).getTime() <= lo || new Date(Number(y), Number(m) - 1, 1).getTime() > hi) continue;
+      if (new Date(Number(y), Number(m) - 1, 1).getTime() > hi) continue;
       for (const day of list(path.join(dir, y, m))) {
-        const start = new Date(Number(y), Number(m) - 1, Number(day)).getTime();
-        if (start + DAY_MS > lo && start <= hi) out.push(path.join(dir, y, m, day));
+        if (new Date(Number(y), Number(m) - 1, Number(day)).getTime() <= hi) out.push(path.join(dir, y, m, day));
       }
     }
   }
@@ -359,36 +371,33 @@ function nameTime(name) {
   return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])).getTime() : null;
 }
 
-/** The rollout files to open: those in the window's days, and archived ones whose name time or mtime is in it. */
-function candidates(codexDir, lo, hi) {
-  const files = [];
-  for (const d of dayDirs(codexDir, lo, hi)) {
-    try {
-      for (const n of fs.readdirSync(d).sort()) if (ROLLOUT_RX.test(n)) files.push(path.join(d, n));
-    } catch {
-      // gone since it was listed
-    }
-  }
+/**
+ * The rollout files to open: every rollout in a day directory up to `hi`'s day, and every archived one
+ * whose name time is not after `hi`, kept when last changed at or after `sinceMs` (a rollout is
+ * appended to, so its mtime is its last activity; an interactive thread started days before the
+ * window may still work inside it). When both forms of one rollout exist (the same name once `.zst`
+ * is dropped) only the `.jsonl` is kept, as run-sources' rolloutFiles does. A file that cannot be
+ * stat'ed is kept: its read reports it.
+ */
+function candidates(codexDir, sinceMs, hi, io) {
+  const listed = [];
+  for (const d of dayDirs(codexDir, hi, io)) for (const n of listDir(d, io)) if (ROLLOUT_RX.test(n)) listed.push(path.join(d, n));
   const archive = path.join(path.dirname(codexDir), 'archived_sessions');
-  let names = [];
-  try {
-    names = fs.readdirSync(archive).sort();
-  } catch {
-    // no archive
-  }
-  const inRange = (ms) => ms !== null && ms >= lo && ms <= hi;
-  for (const n of names) {
+  for (const n of listDir(archive, io)) {
     if (!ROLLOUT_RX.test(n)) continue;
-    const file = path.join(archive, n);
-    let mtime = null;
-    try {
-      mtime = fs.statSync(file).mtimeMs;
-    } catch {
-      // unreadable: its name may still place it
-    }
-    if (inRange(nameTime(n)) || inRange(mtime)) files.push(file);
+    const t = nameTime(n);
+    if (t === null || t <= hi) listed.push(path.join(archive, n));
   }
-  return files;
+  const plain = new Set(listed.filter((f) => !f.endsWith('.zst')).map((f) => path.basename(f)));
+  return listed
+    .filter((f) => !f.endsWith('.zst') || !plain.has(path.basename(f, '.zst')))
+    .filter((f) => {
+      try {
+        return fs.statSync(f).mtimeMs >= sinceMs;
+      } catch {
+        return true;
+      }
+    });
 }
 
 /** A plain rollout's first-line cwd, read without the rest of the file; undefined when unknown. */
@@ -405,20 +414,21 @@ function headCwd(file) {
 }
 
 /**
- * The repository's Codex threads whose cwd is a root or inside one and whose [startMs, endMs]
- * overlaps [sinceMs, untilMs), each whole. `codexDir` is `<CODEX_HOME>/sessions`; only its day
- * directories from (sinceMs - 2 days) to untilMs are opened, plus `archived_sessions` beside it.
- * `zstd` null simulates a node without zstd. Returns { sessions, unread }: `unread` counts the files
- * that could not be read by kind (`zst <n> files`, `io <n> files`).
+ * The repository's Codex threads whose cwd is a root or inside one (directly or through a symlink)
+ * and whose [startMs, endMs] overlaps [sinceMs, untilMs), each whole. `codexDir` is
+ * `<CODEX_HOME>/sessions`; its rollouts last changed at or after sinceMs and started no later than
+ * untilMs's day are opened, plus those in `archived_sessions` beside it. `zstd` null simulates a node
+ * without zstd. Returns { sessions, unread }: `unread` counts the files that could not be read by kind
+ * (`zst <n> files`, `io <n> files`), and has `codex io` when a directory that exists cannot be listed.
+ * An absent sessions directory is no entry.
  */
 export function codexSessions({ codexDir, roots, sinceMs = 0, untilMs = Infinity, host = null, zstd = defaultZstd } = {}) {
-  const lo = sinceMs - 2 * DAY_MS;
   const hi = Number.isFinite(untilMs) ? untilMs : Date.now() + DAY_MS;
-  const rootList = roots ?? [];
-  const inside = (cwd) => typeof cwd === 'string' && rootList.some((r) => cwd === r || cwd.startsWith(`${r}/`));
+  const inside = rootTest(roots);
   const sessions = [];
   const missed = { zst: 0, io: 0 };
-  for (const file of candidates(codexDir, lo, hi)) {
+  const io = { failed: false };
+  for (const file of candidates(codexDir, sinceMs, hi, io)) {
     if (!file.endsWith('.zst')) {
       const cwd = headCwd(file);
       if (cwd !== undefined && !inside(cwd)) continue;
@@ -435,5 +445,6 @@ export function codexSessions({ codexDir, roots, sinceMs = 0, untilMs = Infinity
   const unread = Object.entries(missed)
     .filter(([, n]) => n > 0)
     .map(([k, n]) => `${k} ${n} files`);
+  if (io.failed) unread.unshift('codex io');
   return { sessions, unread };
 }

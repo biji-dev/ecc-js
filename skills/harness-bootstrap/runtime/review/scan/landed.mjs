@@ -3,6 +3,7 @@
 // Read-only: the default git runs `log`, `diff` and `diff-tree` only.
 
 import { execFileSync } from 'node:child_process';
+import { sinceArg } from '../git-since.mjs';
 
 const LOCK_RX = /(^|\/)(pnpm-lock\.yaml|package-lock\.json|bun\.lockb?|yarn\.lock)$/;
 const HARNESS_RX = /\/(harness|\.agents|\.claude|\.review-work|\.coord|coord|\.harness|\.githooks|\.codex)\/|\/(AGENTS|CLAUDE)\.md$|\.steps\.jsonl$|\.state\.md$|\.record\.md$|harness-manifest|registry|\/board\.md$|\/follow-?ups|harness-log|\/plans\/|run-gates|\/scripts\/lib\/|\/scripts\/[^/]*\.(mjs|sh)$/;
@@ -100,11 +101,12 @@ function defaultGit(top) {
  */
 export function landings(top, { sinceMs = -Infinity, untilMs = Infinity, ref = 'HEAD', paths = {}, git = defaultGit(top) } = {}) {
   if (typeof ref !== 'string' || !ref || ref.startsWith('-')) return [];
-  // git's own date limit is only a first cut (with a day of slack); the window is applied here.
+  // git's own date limit is only a first cut (with a day of slack, and a walk that goes on past a
+  // backdated commit where git can filter); the window is applied here.
   const range = [];
   const lo = Math.floor((sinceMs - SLACK_MS) / 1000);
   const hi = Math.ceil((untilMs + SLACK_MS) / 1000);
-  if (Number.isFinite(lo) && lo > 0) range.push(`--since=@${lo}`);
+  if (Number.isFinite(lo) && lo > 0) range.push(sinceArg(lo));
   if (Number.isFinite(hi) && hi > 0) range.push(`--until=@${hi}`);
   const rows = parseFirstParentLog(git(['log', '--first-parent', '--no-show-signature', `--format=${LOG_FORMAT}`, ...range, ref, '--']))
     .filter((r) => r.t >= sinceMs && r.t < untilMs)

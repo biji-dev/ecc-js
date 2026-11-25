@@ -10,6 +10,7 @@
  */
 import fs from 'node:fs';
 import { family, rowCost } from '../../../templates/scripts/lib/unit-cost-core.mjs';
+import { rootTest } from './claude.mjs';
 
 const MARK_RX = /^\s*(REUSED|SUMMARY|FAIL|PASS|KNOWN|SKIP|MACHINE WAIT|NOT ADMITTED|ADMISSION|WAITING for run|LEASE|COUNTED|NOT CACHED|FLAKY|flaky)\b.*$/;
 const REFUSAL_RX = /BLOCKED \(([a-z0-9-]+)\):\s*([\s\S]*)/;
@@ -35,16 +36,6 @@ async function loadSqlite() {
   } catch {
     return null;
   }
-}
-
-/** True when `dir` is one of the roots or inside one (a sibling that only shares the prefix is not). */
-function underRoot(dir, roots) {
-  if (typeof dir !== 'string' || dir === '') return false;
-  return roots.some((r) => {
-    if (typeof r !== 'string' || r === '') return false;
-    const root = r === '/' ? '/' : r.replace(/\/+$/, '');
-    return dir === root || dir.startsWith(root === '/' ? '/' : `${root}/`);
-  });
 }
 
 /** Rows of `sql` (with `IN (?)` standing for the id list) over every chunk of `ids`, bound only. */
@@ -266,10 +257,12 @@ function buildSession(db, row, ctx) {
 function readSessions(db, { roots, sinceMs, untilMs, host }) {
   const lo = Number.isFinite(sinceMs) ? sinceMs : -FAR;
   const hi = Number.isFinite(untilMs) ? untilMs : FAR;
+  // a root or inside one, directly or through a symlink; a sibling that only shares the prefix is not
+  const inside = rootTest(roots);
   const picked = db
     .prepare('SELECT id, parent_id, directory, time_created, time_updated FROM session WHERE COALESCE(time_updated, time_created) >= ? AND time_created < ? ORDER BY time_created, id')
     .all(lo, hi)
-    .filter((r) => typeof r.id === 'string' && underRoot(r.directory, roots));
+    .filter((r) => typeof r.id === 'string' && inside(r.directory));
   const ids = picked.map((r) => r.id);
   if (ids.length === 0) return [];
   const links = new Map(allIn(db, 'SELECT child_session_id, parent_session_id FROM session_task_link WHERE child_session_id IN (?)', ids).map((l) => [l.child_session_id, str(l.parent_session_id)]));
@@ -291,16 +284,39 @@ function readSessions(db, { roots, sinceMs, untilMs, host }) {
 }
 
 /**
+ * True when the database file is there, false when it is absent (no path, or nothing at it); throws
+ * when something is there but is no file, or cannot be looked at.
+ */
+function dbPresent(dbFile) {
+  if (typeof dbFile !== 'string' || dbFile === '') return false;
+  let st;
+  try {
+    st = fs.statSync(dbFile);
+  } catch (e) {
+    if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return false;
+    throw e;
+  }
+  if (!st.isFile()) throw new Error('the database path is no file');
+  return true;
+}
+
+/**
  * The ZCode sessions of `roots` whose [time_created, time_updated] overlaps [sinceMs, untilMs).
- * `sqlite` is node:sqlite's DatabaseSync (injectable; null simulates a node without it). Never throws:
- * no sqlite -> unread 'zcode no sqlite'; a missing or unreadable database -> unread 'zcode io'.
+ * `sqlite` is node:sqlite's DatabaseSync (injectable; null simulates a node without it). Never throws.
+ * The database file is looked for first: absent (ZCode not on this host) -> no sessions and no unread
+ * entry; there but no sqlite -> unread 'zcode no sqlite'; there but no file, or it will not open or
+ * read -> unread 'zcode io'.
  */
 export async function zcodeSessions({ dbFile, roots = [], sinceMs = null, untilMs = null, host = null, sqlite } = {}) {
+  try {
+    if (!dbPresent(dbFile)) return { sessions: [], unread: [] };
+  } catch {
+    return { sessions: [], unread: ['zcode io'] };
+  }
   const DatabaseSync = sqlite === undefined ? await loadSqlite() : sqlite;
   if (typeof DatabaseSync !== 'function') return { sessions: [], unread: ['zcode no sqlite'] };
   let db = null;
   try {
-    if (typeof dbFile !== 'string' || !fs.statSync(dbFile).isFile()) return { sessions: [], unread: ['zcode io'] };
     db = new DatabaseSync(dbFile, { readOnly: true });
     const list = Array.isArray(roots) ? roots : [];
     return { sessions: readSessions(db, { roots: list, sinceMs, untilMs, host }), unread: [] };

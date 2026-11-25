@@ -183,7 +183,7 @@ const isAscii = (s) => /^[\x20-\x7e\n]*$/.test(s);
   await test('daily in a repo that does not ignore .agents/harness/daily/ writes no copy there', () => {
     const r = harness(['daily', '--repo', ledger, '--no-due', '--no-backfill']);
     assert.strictEqual(r.code, 0, r.out + r.err);
-    assert.ok(r.out.includes('repo copy skipped (ledger): .agents/harness/daily/ is not gitignored'), r.out);
+    assert.ok(r.out.includes(`repo copy skipped (ledger): .agents/harness/daily/${Y}.json is not gitignored`), r.out);
     assert.ok(fs.existsSync(path.join(HH, 'daily', 'ledger', `${Y}.json`)));
     assert.ok(!fs.existsSync(path.join(ledger, '.agents', 'harness')));
     assert.strictEqual(git(ledger, ['status', '--porcelain', '--untracked-files=all']), '');
@@ -282,10 +282,48 @@ const isAscii = (s) => /^[\x20-\x7e\n]*$/.test(s);
     const r = harness(['week', '--dry-run'], { env: { PATH: '/usr/bin:/bin' } });
     assert.strictEqual(r.code, 0, r.out + r.err);
     assert.ok(/would write .*weekly\/\d{4}-W\d{2}-(mon|mid)\.md/.test(r.out), r.out);
+    assert.ok(r.out.includes('analysis skipped: claude not found') && !r.out.includes('FAIL '), 'a dry run without claude adds no FAIL line');
     assert.ok(!fs.existsSync(path.join(HH, 'weekly')));
     const gone = harness(['week', '--dry-run'], { env: { HARNESS_HOME: path.join(BASE, 'missing') } });
     assert.strictEqual(gone.code, 1);
     assert.ok(gone.err.startsWith('harness review week: no harness home'), gone.err);
+  });
+
+  await test('week and deep <project> --yes: every analyst failing is exit 1 with the FAIL line; a claude that succeeds is exit 0', async () => {
+    const hh = tmp('review-cmd-runs-');
+    fs.writeFileSync(path.join(hh, 'host.json'), JSON.stringify({ schema: 1, host: 'dev-mac' }));
+    fs.mkdirSync(path.join(hh, 'daily', 'shop'), { recursive: true });
+    fs.writeFileSync(path.join(hh, 'daily', 'shop', '2026-11-24.json'), JSON.stringify(noteLib.emptyNote({ project: 'shop', host: 'dev-mac', date: '2026-11-24', runtime: 'dev' })));
+    // a local Wednesday: week 2026-W48 mid; deep until 2026-11-25
+    const now = new Date(2026, 10, 25, 12).getTime();
+    const ctx = { home: hh, host: 'dev-mac', runtimeDir: SKILL, top: shop };
+    const crash = async () => ({ status: 1, stdout: '', stderr: 'analyst crashed\n', timedOut: false });
+    const good = async () => ({ status: 0, stdout: JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'TEXT' }), stderr: '', timedOut: false });
+    const runCli = async (args, exec) => {
+      const write = process.stdout.write;
+      let out = '';
+      process.stdout.write = (s) => {
+        out += s;
+        return true;
+      };
+      try {
+        return { code: await cmd.run(args, ctx, { now, claude: '/fake/bin/claude', exec }), out };
+      } finally {
+        process.stdout.write = write;
+      }
+    };
+    const week = await runCli(['week'], crash);
+    assert.strictEqual(week.code, 1, week.out);
+    assert.ok(week.out.split('\n').includes('FAIL week 2026-W48-mid: synthesis skipped: no host analysis'), week.out);
+    assert.ok(fs.existsSync(path.join(hh, 'weekly', '2026-W48-mid.md')), 'the week file is still written');
+    const deepRun = await runCli(['deep', 'shop', '--yes'], crash);
+    assert.strictEqual(deepRun.code, 1, deepRun.out);
+    assert.ok(deepRun.out.split('\n').includes('FAIL deep 2026-11-25-shop: synthesis skipped: no project analysis'), deepRun.out);
+    const weekOk = await runCli(['week'], good);
+    assert.strictEqual(weekOk.code, 0, weekOk.out);
+    const deepOk = await runCli(['deep', 'shop', '--yes'], good);
+    assert.strictEqual(deepOk.code, 0, deepOk.out);
+    assert.ok(!`${weekOk.out}${deepOk.out}`.includes('FAIL '));
   });
 
   await test('unit explains one unit as ASCII markdown; outside a repository without --repo it is exit 2', () => {

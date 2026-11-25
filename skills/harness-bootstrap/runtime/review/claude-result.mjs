@@ -11,7 +11,11 @@
 /** A name that can be a directory under the harness home: a letter or digit, then letters, digits, `.`, `_`, `-`. */
 export const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-/** `claude -p --output-format json` output and exit status -> { ok, text, costUsd, turns } or { ok: false, reason, costUsd }. */
+/**
+ * `claude -p --output-format json` output and exit status -> { ok, text, costUsd, turns } or { ok: false, reason, costUsd }.
+ * Any status but 0 (null included) is a failure: a success-shaped result from a run that exited non-zero
+ * is `exit <status>`; an error result keeps its own reason.
+ */
 export function parseReview(stdout, status) {
   let r = null;
   try {
@@ -24,5 +28,6 @@ export function parseReview(stdout, status) {
   if (r.is_error || r.subtype !== 'success' || typeof r.result !== 'string' || !r.result.trim()) {
     return { ok: false, reason: r.subtype && r.subtype !== 'success' ? r.subtype : 'an error result', costUsd };
   }
+  if (status !== 0) return { ok: false, reason: `exit ${status}`, costUsd };
   return { ok: true, text: r.result.trim(), costUsd, turns: r.num_turns ?? null };
 }

@@ -148,7 +148,11 @@ function waitKind(cmd) {
   return null;
 }
 
-/** Foreground `git commit` / `git merge` tools that took more than 0 and at most 4 h: the agents' hook waits. */
+/**
+ * Foreground `git commit` / `git merge` tools that took more than 0 and at most 4 h: the agents' hook
+ * waits. Each carries its span inside the window: `t` is the later of its start and sinceMs, `t + ms`
+ * its clipped end.
+ */
 export function hookWaits(sessions, { sinceMs = -Infinity, untilMs = Infinity } = {}) {
   const waits = [];
   for (const s of sessions ?? []) {
@@ -158,7 +162,7 @@ export function hookWaits(sessions, { sinceMs = -Infinity, untilMs = Infinity } 
       if (endMs === null || !(endMs - tool.t > 0 && endMs - tool.t <= HOOK_WAIT_MAX)) continue;
       const kind = waitKind(tool.cmd);
       if (kind === null || !inWindow(tool.t, endMs, sinceMs, untilMs)) continue;
-      waits.push({ sessionId: s.id, t: tool.t, ms: overlap(tool.t, endMs, sinceMs, untilMs), kind });
+      waits.push({ sessionId: s.id, t: Math.max(tool.t, sinceMs), ms: overlap(tool.t, endMs, sinceMs, untilMs), kind });
     }
   }
   return waits.sort(byTime);

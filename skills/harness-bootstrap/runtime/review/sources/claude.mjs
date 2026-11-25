@@ -9,7 +9,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { projectSessions } from '../../../templates/scripts/lib/run-sources.mjs';
+import { firstCwd, projectSessions, transcriptFiles } from '../../../templates/scripts/lib/run-sources.mjs';
 import { dedupeRows, isOwnerPrompt, parseTranscript } from '../../../templates/scripts/lib/unit-cost-core.mjs';
 
 // Contract K1: output lines worth keeping from a tool's result, a hook's refusal, and the hook's name.
@@ -96,6 +96,47 @@ export function initiatorOf(text, owner, originKind = null) {
 
 /** True when a Session's [startMs, endMs] overlaps [sinceMs, untilMs). */
 export const overlaps = (s, sinceMs, untilMs) => s.startMs > 0 && s.startMs < untilMs && s.endMs >= sinceMs;
+
+/** A record's time: a string parsed, anything else NaN (Date.parse on an object can throw). */
+export const timeOf = (v) => (typeof v === 'string' ? Date.parse(v) : NaN);
+
+/** True when a record carries a timestamp that is not a string: the line is bad. */
+export const badTime = (v) => v !== undefined && typeof v !== 'string';
+
+/** `d` is `r` or inside it, path segment by path segment: `/x/shop2` is not inside `/x/shop`. */
+const within = (d, r, sep) => d === r || d.startsWith(r.endsWith(sep) ? r : `${r}${sep}`);
+
+/**
+ * A test for a working directory inside one of `roots` (the repository's top and worktree paths).
+ * Lexical first; when that fails, the directory's real path against each root's real path, so a
+ * session that ran in a symlinked path to a root still belongs to it. Real paths are cached for the
+ * test's life; a real path that cannot be had (the path is gone) matches nothing.
+ */
+export function rootTest(roots) {
+  const list = (Array.isArray(roots) ? roots : []).filter((r) => typeof r === 'string' && r !== '').map((r) => (r === '/' ? '/' : r.replace(/\/+$/, '')));
+  const cache = new Map();
+  const real = (p) => {
+    if (!cache.has(p)) {
+      let v = null;
+      try {
+        v = fs.realpathSync(p);
+      } catch {
+        // gone, or never there: no match
+      }
+      cache.set(p, v);
+    }
+    return cache.get(p);
+  };
+  let realRoots = null;
+  return (dir) => {
+    if (typeof dir !== 'string' || dir === '') return false;
+    if (list.some((r) => within(dir, r, '/'))) return true;
+    realRoots ??= list.map(real).filter((r) => r !== null);
+    if (realRoots.length === 0) return false;
+    const d = real(dir);
+    return d !== null && realRoots.some((r) => within(d, r, path.sep));
+  };
+}
 
 const byTime = (a, b) => a.t - b.t;
 
@@ -314,14 +355,14 @@ function readLine(s, st, line) {
     st.bad = true;
     return;
   }
-  if (!isObject(d)) {
+  if (!isObject(d) || badTime(d.timestamp)) {
     st.bad = true;
     return;
   }
   if (!st.sub && d.isSidechain) return;
   if (takenElsewhere(st, d)) return;
   if (s.cwd === null && typeof d.cwd === 'string' && d.cwd) s.cwd = d.cwd;
-  const t = Date.parse(d.timestamp);
+  const t = timeOf(d.timestamp);
   if (!Number.isFinite(t)) return;
   if (t < st.start) st.start = t;
   if (t > st.end) st.end = t;
@@ -335,18 +376,60 @@ function readLine(s, st, line) {
 const agentIdOf = (file) => path.basename(file, '.jsonl').replace(/^agent-/, '');
 
 /**
+ * The sessions to read, as projectSessions gives them ([{ id, files }]), plus those whose cwd reaches a
+ * root only through a symlink: their project directory is named after the link, so projectSessions'
+ * name and lexical cwd tests pass them by. Only main files changed since `sinceMs` are looked at for
+ * that. An absent projects directory gives []; one that exists but cannot be listed throws.
+ */
+function findSessions(projectsDir, roots, sinceMs) {
+  let dirs;
+  try {
+    dirs = fs.readdirSync(projectsDir, { withFileTypes: true }).filter((d) => d.isDirectory());
+  } catch (e) {
+    if (e?.code === 'ENOENT') return [];
+    throw e;
+  }
+  const found = projectSessions(projectsDir, roots, sinceMs - 2 * DAY_MS);
+  const taken = new Set(found.flatMap(({ files }) => files.map((f) => f.file)));
+  const inside = rootTest(roots);
+  for (const d of dirs) {
+    const dir = path.join(projectsDir, d.name);
+    let names = [];
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl')).sort();
+    } catch {
+      // gone since it was listed
+    }
+    for (const name of names) {
+      const file = path.join(dir, name);
+      if (taken.has(file)) continue;
+      try {
+        if (fs.statSync(file).mtimeMs < sinceMs) continue;
+      } catch {
+        continue; // gone since it was listed
+      }
+      if (!inside(firstCwd(file))) continue;
+      const id = name.slice(0, -'.jsonl'.length);
+      found.push({ id, files: transcriptFiles(dir, id) });
+    }
+  }
+  return found;
+}
+
+/**
  * The repository's Claude Code sessions (main threads and subagents) whose [startMs, endMs] overlaps
- * [sinceMs, untilMs), each whole. `roots` are the repository's top and worktree paths. A file last
- * changed before `sinceMs` is not read. Returns { sessions, unread }: `unread` names what could not
- * be read (`io <n> files`).
+ * [sinceMs, untilMs), each whole. `roots` are the repository's top and worktree paths; a session whose
+ * cwd is a symlinked path to one counts too. A file last changed before `sinceMs` is not read.
+ * Returns { sessions, unread }: `unread` names what could not be read (`io <n> files`, or `claude io`
+ * when the projects directory exists but cannot be listed). An absent projects directory is no entry.
  */
 export function claudeSessions({ projectsDir, roots, sinceMs = 0, untilMs = Infinity, host = null } = {}) {
   const sessions = [];
   let found;
   try {
-    found = projectSessions(projectsDir, roots ?? [], sinceMs - 2 * DAY_MS);
+    found = findSessions(projectsDir, roots ?? [], sinceMs);
   } catch {
-    return { sessions, unread: ['io projects'] };
+    return { sessions, unread: ['claude io'] };
   }
   // Mains before subagents, each in projectSessions' order, with one `seen` across all of them: a
   // line a forked or resumed transcript copied counts once, in the first file that holds it.

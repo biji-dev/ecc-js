@@ -33,7 +33,7 @@ const GROUPS = {
   owner: { prompts: C, goAheads: C, cards: C, frozenMin: A },
 };
 const TEXT_KEYS = ['project', 'host', 'date', 'runtime'];
-const TOP_KEYS = ['schema', ...TEXT_KEYS, ...Object.keys(GROUPS), 'flags'];
+const TOP_KEYS = ['schema', ...TEXT_KEYS, ...Object.keys(GROUPS), 'flags', 'dropped'];
 const KINDS = new Set(['baseline', 'fleet', 'alarm']);
 const FLAG_KEYS = ['measure', 'value', 'band', 'kind', 'cause', 'normal', 'evidence', 'measured'];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -132,7 +132,15 @@ export function noteShapeErrors(note) {
   if (!('flags' in note)) errors.push('missing flags');
   else if (!Array.isArray(note.flags)) errors.push('flags: expected an array');
   else note.flags.forEach((flag, i) => errors.push(...flagErrors(flag, i)));
+  errors.push(...droppedErrors(note));
   return errors;
+}
+
+/** The optional `dropped` (what fitNote cut): absent, or an array of non-empty strings. */
+function droppedErrors(note) {
+  if (!('dropped' in note)) return [];
+  const ok = Array.isArray(note.dropped) && note.dropped.every((s) => isStr(s) && s !== '');
+  return ok ? [] : ['dropped: expected an array of non-empty strings'];
 }
 
 const flagsOf = (note) => (Array.isArray(note.flags) ? note.flags.filter(isObj) : []);
@@ -172,14 +180,66 @@ function cutList(holder, key, keep, label, order) {
 const ageOf = (x) => (isNum(x?.ageH) ? x.ageH : -1);
 const oldestFirst = (a, b) => ageOf(b) - ageOf(a) || (String(a?.id) < String(b?.id) ? -1 : String(a?.id) > String(b?.id) ? 1 : 0);
 
+const STRING_MAX = 64;
+// the top-level strings strings>64 leaves whole
+const UNCUT = new Set(['schema', 'project', 'host', 'date']);
+// stands in for the label of the step under way while sizing; longer than any label a step writes
+const RESERVED_LABEL = 'x'.repeat(24);
+
+/** `s` cut to STRING_MAX characters (code points); `s` itself when it is short enough. */
+function cut64(s) {
+  if (s.length <= STRING_MAX) return s;
+  const chars = Array.from(s);
+  return chars.length <= STRING_MAX ? s : chars.slice(0, STRING_MAX).join('');
+}
+
+/** `v` with every string in it cut to 64 characters; `keyed` also cuts this object's own keys (a first key wins a clash). */
+function cutStringsIn(v, keyed = false) {
+  if (isStr(v)) return cut64(v);
+  if (Array.isArray(v)) return v.map((x) => cutStringsIn(x));
+  if (!isObj(v)) return v;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) {
+    const key = keyed ? cut64(k) : k;
+    if (!Object.prototype.hasOwnProperty.call(out, key)) out[key] = cutStringsIn(x);
+  }
+  return out;
+}
+
+/** Every string value in `n` but schema, project, host and date, and the keys of spend.meters and quality.p0p1ByStep, cut to 64 characters; true when anything changed. */
+function cutStrings(n) {
+  const before = JSON.stringify(n);
+  for (const key of Object.keys(n)) {
+    if (UNCUT.has(key)) continue;
+    n[key] = cutStringsIn(n[key]);
+  }
+  if (isObj(n.spend) && isObj(n.spend.meters)) n.spend.meters = cutStringsIn(n.spend.meters, true);
+  if (isObj(n.quality) && isObj(n.quality.p0p1ByStep)) n.quality.p0p1ByStep = cutStringsIn(n.quality.p0p1ByStep, true);
+  return JSON.stringify(n) !== before;
+}
+
+/** Flags popped from the end while `over()` and the last one passes `may`; the step label, or null when none went. */
+function popFlags(n, over, may, label) {
+  if (!Array.isArray(n.flags)) return null;
+  const before = n.flags.length;
+  while (n.flags.length && may(n.flags[n.flags.length - 1]) && over()) n.flags.pop();
+  return n.flags.length === before ? null : `${label} ${before}->${n.flags.length}`;
+}
+
 /**
- * The note within NOTE_MAX_BYTES: each step runs only while the note is still too big, and each step
- * that changed something is named in `dropped`. No C5 key is ever removed. A note that fits comes back
- * as it was, with dropped [].
+ * The note within NOTE_MAX_BYTES, `dropped` included: each step runs only while the note is still too
+ * big, and each step that changed something is named, in step order, in `dropped` and in the returned
+ * note's `dropped` key. Every evidence line goes before the first flag, and alarm flags outlast every
+ * data cut: only the last step pops them. While fitting, the note is sized with the labels so far plus
+ * one reserved label, so the final note with its real labels fits. No C5 key is ever removed. A note that fits comes back as
+ * it was, with dropped [] and no `dropped` key. A note still over after every step throws.
  */
 export function fitNote(note) {
   if (size(note) <= NOTE_MAX_BYTES) return { note, dropped: [] };
   const n = structuredClone(note);
+  if (isObj(n)) delete n.dropped;
+  const dropped = [];
+  const over = () => size({ ...n, dropped: [...dropped, RESERVED_LABEL] }) > NOTE_MAX_BYTES;
   const steps = [
     () => (cutEvidence(n, 2, 100) ? 'evidence>2' : null),
     () => cutList(n.tests, 'budgetBreach', 3, 'budgetBreach'),
@@ -187,20 +247,27 @@ export function fitNote(note) {
     () => (cutEvidence(n, 1) ? 'evidence>1' : null),
     () => topOf(n.spend, 'meters', 3, 'meters'),
     () => topOf(n.quality, 'p0p1ByStep', 4, 'p0p1ByStep'),
-    () => {
-      if (!Array.isArray(n.flags)) return null;
-      const before = n.flags.length;
-      while (n.flags.length && size(n) > NOTE_MAX_BYTES) n.flags.pop();
-      return n.flags.length === before ? null : `flags ${before}->${n.flags.length}`;
-    },
+    // a flag outranks its evidence: every evidence line goes before the first flag does
     () => (cutEvidence(n, 0) ? 'evidence>0' : null),
+    // the flags after the last alarm: judge's order puts the alarms first, so normal flags go first
+    () => popFlags(n, over, (f) => f?.kind !== 'alarm', 'flags'),
+    // the last resort: one of each list, then every string at 64 characters
+    () => cutList(n.product, 'inFlight', 1, 'inFlight', oldestFirst),
+    () => topOf(n.spend, 'meters', 1, 'meters'),
+    () => topOf(n.quality, 'p0p1ByStep', 1, 'p0p1ByStep'),
+    () => cutList(n.tests, 'budgetBreach', 1, 'budgetBreach'),
+    () => (cutStrings(n) ? `strings>${STRING_MAX}` : null),
+    // the alarms are the reason the note exists: they go last of all
+    () => popFlags(n, over, () => true, 'alarms'),
   ];
-  const dropped = [];
   for (const step of steps) {
-    if (size(n) <= NOTE_MAX_BYTES) break;
+    if (!over()) break;
     const label = step();
     if (label) dropped.push(label);
   }
+  if (dropped.length) n.dropped = [...dropped];
+  const bytes = size(n);
+  if (bytes > NOTE_MAX_BYTES) throw new Error(`note over ${NOTE_MAX_BYTES} bytes after every cut: ${bytes}`);
   return { note: n, dropped };
 }
 
@@ -220,7 +287,10 @@ function valueText(v) {
 
 const flagLine = (f) => `- [${ascii(f?.kind)}] ${ascii(f?.measure)} ${f?.value === null ? 'n/a' : ascii(f?.value)} (${ascii(bandText(f))}): ${f?.cause === null ? 'n/a' : ascii(f?.cause)}${f?.normal ? ' (normal)' : ''}`;
 
-/** The note's markdown: a title, one line per C5 group, one per flag, and what fitNote dropped; at most MD_MAX_LINES lines. */
+/**
+ * The note's markdown: a title, one line per C5 group, one per flag, and what fitNote dropped (the note's
+ * `dropped`, else the option's); at most MD_MAX_LINES lines.
+ */
 export function renderNoteMd(note, { dropped = [] } = {}) {
   const n = isObj(note) ? note : {};
   const head = [`# ${ascii(n.project)} ${ascii(n.date)} (${ascii(n.host)})`];
@@ -228,7 +298,8 @@ export function renderNoteMd(note, { dropped = [] } = {}) {
     const g = isObj(n[group]) ? n[group] : {};
     head.push(`- ${group}: ${Object.keys(spec).map((key) => `${key} ${valueText(g[key])}`).join(', ')}`);
   }
-  const tail = dropped.length ? [`- dropped: ${dropped.map(ascii).join(', ')}`] : [];
+  const cut = Array.isArray(n.dropped) ? n.dropped : Array.isArray(dropped) ? dropped : [];
+  const tail = cut.length ? [`- dropped: ${cut.map(ascii).join(', ')}`] : [];
   const flags = (Array.isArray(n.flags) ? n.flags : []).map(flagLine);
   const room = Math.max(1, MD_MAX_LINES - head.length - tail.length);
   const shown = flags.length <= room ? flags : [...flags.slice(0, room - 1), `- ... ${flags.length - (room - 1)} more flags`];

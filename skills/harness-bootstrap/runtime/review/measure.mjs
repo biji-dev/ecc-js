@@ -20,6 +20,7 @@ import { liveRef as dueLiveRef, productUnits } from '../../templates/scripts/lib
 import { escapedKpis, isHarnessUnit, markerUnits, mergedBranch, openFollowUps, stepYield } from '../../templates/scripts/lib/retro-core.mjs';
 import { mainlineHistory, readVerdicts } from '../../templates/scripts/lib/retro-gather.mjs';
 import { parseLedger } from '../../templates/scripts/lib/unit-cost-core.mjs';
+import { sinceArg } from './git-since.mjs';
 import { percentile } from './judge.mjs';
 import { refusalCounts } from './scan/guard.mjs';
 import { landings } from './scan/landed.mjs';
@@ -479,22 +480,45 @@ function measureProduct(ctx) {
 function deployedCount({ c, env, run, sinceMs }, mine) {
   const live = c.liveRef ?? dueLiveRef(env ?? {});
   if (!safeRef(live) || run(['rev-parse', '--verify', '--quiet', `${live}^{commit}`]).trim() === '') return null;
-  const shas = new Set(run(['rev-list', `--since=@${Math.floor(sinceMs / 1000) - 86400}`, live, '--']).split('\n').filter(Boolean));
+  const shas = new Set(run(['rev-list', sinceArg(Math.floor(sinceMs / 1000) - 86400), live, '--']).split('\n').filter(Boolean));
   return mine.filter((l) => shas.has(l.sha)).length;
 }
 
-/** The registry's product units, each aged from its claim, oldest first. */
-function inFlight({ read, top, c, unknown, guarded, claim, now }) {
-  const text = read(path.join(top, c.registry));
+/**
+ * The registry's text as of the scored day: the file at the last first-parent mainline commit at or
+ * before `untilMs`; the working-tree file when there is no such commit or the file is not in it.
+ */
+function registryText({ read, run, top, c, mainOk, untilMs }) {
+  const rel = path.posix.normalize(String(c.registry ?? '').replace(/\\/g, '/'));
+  if (mainOk && rel !== '.' && !rel.startsWith('../') && !path.posix.isAbsolute(rel)) {
+    const sha = run(['rev-list', '-1', '--first-parent', `--until=@${Math.floor(untilMs / 1000)}`, c.mainline, '--']).trim();
+    if (/^[0-9a-f]{40,64}$/.test(sha)) {
+      const text = run(['show', `${sha}:./${rel}`]);
+      if (text) return text;
+    }
+  }
+  return read(path.join(top, c.registry));
+}
+
+/**
+ * The registry's product units of the scored day, each aged from its claim, oldest first. A unit
+ * claimed at or after `untilMs` was not in flight that day; an age is never below 0.
+ */
+function inFlight(ctx) {
+  const { unknown, guarded, claim, now, untilMs } = ctx;
+  const text = registryText(ctx);
   if (text === null) {
     unknown.add('product.inFlight');
     return { ids: [], rows: [] };
   }
-  const ids = guarded(() => productUnits(text), [], ['product.inFlight']);
+  const ids = guarded(() => productUnits(text), [], ['product.inFlight']).filter((id) => {
+    const at = claim(id);
+    return at === null || at < untilMs;
+  });
   const rows = ids
     .map((id) => {
       const at = claim(id);
-      return { id, ageH: at === null ? null : round1((now - at) / HOUR) };
+      return { id, ageH: at === null ? null : Math.max(0, round1((now - at) / HOUR)) };
     })
     .sort((a, b) => Number(a.ageH === null) - Number(b.ageH === null) || (b.ageH ?? 0) - (a.ageH ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return { ids, rows };
@@ -595,7 +619,7 @@ function noteCandidates({ mainOk, run, c, sinceMs, untilMs, unknown }) {
   }
   const notes = String(c.log?.notes ?? DEFAULTS.log.notes);
   return noteChanges(run([
-    'log', '--no-show-signature', c.mainline, `--since=@${Math.floor(sinceMs / 1000)}`, `--until=@${Math.floor((untilMs - 1) / 1000)}`,
+    'log', '--no-show-signature', c.mainline, sinceArg(sinceMs / 1000), `--until=@${Math.floor((untilMs - 1) / 1000)}`,
     '--format=%x1e%H', '-p', '--no-color', '--no-renames', '--', notes,
   ]));
 }
@@ -693,7 +717,7 @@ function librarySkillsOf({ mainOk, run, c, sinceMs, untilMs, evidence }) {
   let sha = '';
   const log = run([
     'log', '--no-show-signature', '--first-parent', '--diff-merges=first-parent', '--diff-filter=A', '--no-renames', '--name-only',
-    `--since=@${Math.floor(sinceMs / 1000)}`, `--until=@${Math.floor((untilMs - 1) / 1000)}`, '--format=%x1e%H', c.mainline,
+    sinceArg(sinceMs / 1000), `--until=@${Math.floor((untilMs - 1) / 1000)}`, '--format=%x1e%H', c.mainline,
     '--', ':(glob).*/skills/*/SKILL.md',
   ]);
   for (const raw of log.split('\n')) {
@@ -712,16 +736,24 @@ function librarySkillsOf({ mainOk, run, c, sinceMs, untilMs, evidence }) {
   return paths;
 }
 
-/** Hours since the latest claim of a product unit with a steps file in any root; null with none. */
-function hoursSinceClaimOf({ listedIds, claim, now }, inFlightIds) {
-  const claims = [...new Set([...inFlightIds, ...[...listedIds].filter((id) => !isHarnessUnit(id))])].map(claim).filter(isNum);
-  return claims.length ? round1((now - Math.max(...claims)) / HOUR) : null;
+/** Hours since the latest claim before `untilMs` of a product unit with a steps file in any root; null with none. */
+function hoursSinceClaimOf({ listedIds, claim, now, untilMs }, inFlightIds) {
+  const ids = [...new Set([...inFlightIds, ...[...listedIds].filter((id) => !isHarnessUnit(id))])];
+  const claims = ids.map(claim).filter((t) => isNum(t) && t < untilMs);
+  return claims.length ? Math.max(0, round1((now - Math.max(...claims)) / HOUR)) : null;
+}
+
+/** `values` as a group none of whose keys was measured: each `<group>.<key>` added to `unknown`. */
+function unmeasured(unknown, group, values) {
+  for (const k of Object.keys(values)) unknown.add(`${group}.${k}`);
+  return values;
 }
 
 /**
  * One repository's window [sinceMs, untilMs) as the note's groups, the judge's facts and evidence, and
  * the note paths that could not be measured (`unknown`). Synchronous; reads only through `git` and
- * `readFile`; never throws on bad data.
+ * `readFile`; never throws on bad data. `sessions` null (not a list) means a session source could not
+ * be read: see the rule in the body.
  */
 export function measure({
   top,
@@ -738,30 +770,48 @@ export function measure({
   readyRows = null,
 } = {}) {
   const ctx = context({ top, sessions, sinceMs, untilMs, now, cfg, guardLog, roots, git, readFile, env });
-  const time = measureTime(ctx);
-  const tests = measureTests(ctx);
+  const { unknown } = ctx;
+  // DEC-22, a session source that could not be read: `sessions` is null, not a list, and every value
+  // derived from sessions is null with its path in `unknown`: time.work, time.owner, time.host,
+  // time.tests, time.hooks, time.quota, time.permission, time.silent, time.parked; tests.fullRuns,
+  // tests.fullMin, tests.scopedMin, tests.hookMin, tests.redNoDefect, tests.rerunSameTree and
+  // tests.budgetBreach ([], an array the schema keeps non-null); owner.prompts, owner.goAheads,
+  // owner.cards, owner.frozenMin; spend.usd, spend.perUnit and spend.meters ({}, non-null in the
+  // schema); harness.share, harness.usd, harness.hours; and the facts stalls and harnessUnits (null),
+  // estimated ([]). Still measured: product (git, the registry, the steps markers), harness.opened and
+  // harness.closed (git), guard (the guard log alone), quality, and the facts from git and markers.
+  const known = Array.isArray(sessions);
+  const time = known ? measureTime(ctx) : unmeasured(unknown, 'time', nulls(TIME_KEYS));
+  const tests = known ? measureTests(ctx) : unmeasured(unknown, 'tests', { ...nulls(TEST_KEYS), budgetBreach: [] });
   const guard = measureGuard(ctx, guardLog);
-  const owner = measureOwner(ctx);
+  const owner = known ? measureOwner(ctx) : unmeasured(unknown, 'owner', nulls(OWNER_KEYS));
   const { product, inFlightIds } = measureProduct(ctx);
 
-  const usd = dollars(ctx);
-  const spend = { usd: round2(usd.all), perUnit: null, meters: latestMeters(ctx.list) };
-  if (isNum(product.landed) && product.landed > 0) spend.perUnit = round2(usd.all / product.landed);
-  else ctx.unknown.add('spend.perUnit');
-  const hours = workingHours(ctx, usd.kinds);
-  const harness = {
-    share: harnessShare(usd, hours, ctx.unknown),
-    usd: round2(usd.harness),
-    hours: hours.harness === null ? null : round1(hours.harness),
-    ...noteCandidates(ctx),
-  };
+  let spend;
+  let harness;
+  if (known) {
+    const usd = dollars(ctx);
+    spend = { usd: round2(usd.all), perUnit: null, meters: latestMeters(ctx.list) };
+    if (isNum(product.landed) && product.landed > 0) spend.perUnit = round2(usd.all / product.landed);
+    else unknown.add('spend.perUnit');
+    const hours = workingHours(ctx, usd.kinds);
+    harness = {
+      share: harnessShare(usd, hours, unknown),
+      usd: round2(usd.harness),
+      hours: hours.harness === null ? null : round1(hours.harness),
+      ...noteCandidates(ctx),
+    };
+  } else {
+    spend = unmeasured(unknown, 'spend', { usd: null, perUnit: null, meters: {} });
+    harness = { ...unmeasured(unknown, 'harness', { share: null, usd: null, hours: null }), ...noteCandidates(ctx) };
+  }
   const { quality, p1Rounds } = measureQuality(ctx);
 
   const facts = {
     readyRows,
     hoursSinceClaim: hoursSinceClaimOf(ctx, inFlightIds),
-    stalls: ctx.guarded(() => stalls(ctx.adjusted, { sinceMs, untilMs, runs: ctx.runs, waits: ctx.waits }), []),
-    harnessUnits: harnessUnitsOf(ctx),
+    stalls: known ? ctx.guarded(() => stalls(ctx.adjusted, { sinceMs, untilMs, runs: ctx.runs, waits: ctx.waits }), []) : null,
+    harnessUnits: known ? harnessUnitsOf(ctx) : null,
     followUps: followUpsAt(ctx),
     guardFileLines: guardFileLinesOf(ctx),
     librarySkills: librarySkillsOf(ctx),

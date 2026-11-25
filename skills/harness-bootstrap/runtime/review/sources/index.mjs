@@ -5,6 +5,16 @@
  * list in start order. Each reader names what it could not read in `unread`; a reader that throws
  * (it should not) costs only its own source, `<tool> io`, and the others are still read.
  * Read-only: the readers list and read files and open the database read-only.
+ *
+ * A source that is absent on this host (no Claude projects directory, no Codex sessions directory,
+ * no ZCode database file) gives no sessions and NO unread entry: absent is not unreadable. These
+ * five entries are the source-level failures, each meaning that source's sessions are missing:
+ *   `claude io`        the projects directory exists but cannot be listed, or the reader threw
+ *   `codex io`         a Codex sessions directory exists but cannot be listed, or the reader threw
+ *   `zcode io`         the database is there but will not open or read, or the reader threw
+ *   `zcode no sqlite`  the database is there but this node has no node:sqlite
+ *   `zst`              compressed rollouts this node cannot decompress (Codex's `zst <n> files`)
+ * Every other entry (`line`, `io <n> files`) is per line or per file: the rest of the source counts.
  */
 import os from 'node:os';
 import path from 'node:path';
@@ -14,6 +24,8 @@ import { codexSessions } from './codex.mjs';
 import { zcodeSessions } from './zcode.mjs';
 
 const byStart = (a, b) => a.startMs - b.startMs || (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0);
+// The Codex reader counts the rollouts it could not decompress; the source-level entry is `zst`.
+const ZST_FILES_RX = /^zst \d+ files$/;
 
 /**
  * The Session records of `roots` (the repository's top and its worktree paths) whose lifetime overlaps
@@ -29,7 +41,7 @@ export async function readSessions({ roots, sinceMs, untilMs, host = null, env =
   const unread = new Set();
   const take = (tool, r) => {
     for (const s of r?.sessions ?? []) sessions.push(s);
-    for (const u of r?.unread ?? []) unread.add(u);
+    for (const u of r?.unread ?? []) unread.add(ZST_FILES_RX.test(u) ? 'zst' : u);
     if (!r) unread.add(`${tool} io`);
   };
   try {

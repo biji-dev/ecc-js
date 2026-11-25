@@ -182,14 +182,46 @@ const sha = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).
     );
   });
 
-  await test('no node:sqlite or a missing database is an unread entry, never a throw', async () => {
+  await test('no node:sqlite beside a database, or a database that will not open, is an unread entry; a missing database is none; never a throw', async () => {
     assert.deepStrictEqual(await read({ sqlite: null }), { sessions: [], unread: ['zcode no sqlite'] });
-    assert.deepStrictEqual(await read({ dbFile: path.join(base, 'missing.sqlite') }), { sessions: [], unread: ['zcode io'] });
+    assert.deepStrictEqual(await read({ dbFile: path.join(base, 'missing.sqlite') }), { sessions: [], unread: [] }, 'absent is not unreadable');
+    assert.deepStrictEqual(await read({ dbFile: path.join(base, 'missing.sqlite'), sqlite: null }), { sessions: [], unread: [] }, 'the file is looked for before sqlite');
     assert.ok(!fs.existsSync(path.join(base, 'missing.sqlite')), 'the missing database was created');
     const notDb = path.join(base, 'not-a-db.sqlite');
     fs.writeFileSync(notDb, 'plain text, not a database');
     assert.deepStrictEqual(await read({ dbFile: notDb }), { sessions: [], unread: ['zcode io'] });
-    assert.deepStrictEqual(await read({ dbFile: undefined }), { sessions: [], unread: ['zcode io'] });
+    const dirDb = tmp('review-zcode-dir-');
+    assert.deepStrictEqual(await read({ dbFile: dirDb }), { sessions: [], unread: ['zcode io'] }, 'a directory where the database should be');
+    assert.deepStrictEqual(await read({ dbFile: undefined }), { sessions: [], unread: [] });
+  });
+
+  await test('a session whose directory reaches a root through a symlink belongs to it; a sibling that only shares the prefix does not', async () => {
+    const dir = tmp('review-zcode-link-');
+    const real = path.join(dir, 'shop');
+    const alias = path.join(dir, 'alias');
+    const sib = path.join(dir, 'shop2');
+    const sibAlias = path.join(dir, 'alias2');
+    fs.mkdirSync(path.join(real, 'web'), { recursive: true });
+    fs.mkdirSync(sib);
+    fs.symlinkSync(real, alias);
+    fs.symlinkSync(sib, sibAlias);
+    const file = path.join(dir, 'db.sqlite');
+    z.writeZcodeDb(
+      file,
+      {
+        sessions: [
+          z.zSession({ id: 'k-link', directory: path.join(alias, 'web'), created: T0, updated: T0 + MIN }),
+          z.zSession({ id: 'k-real', directory: real, created: T0 + MIN, updated: T0 + 2 * MIN }),
+          z.zSession({ id: 'k-sib', directory: sibAlias, created: T0 + 2 * MIN, updated: T0 + 3 * MIN }),
+          z.zSession({ id: 'k-gone', directory: path.join(dir, 'gone'), created: T0 + 3 * MIN, updated: T0 + 4 * MIN }),
+        ],
+      },
+      DatabaseSync,
+    );
+    const ids = async (roots) => (await reader.zcodeSessions({ dbFile: file, roots, sinceMs: T0 - MIN, untilMs: T0 + 60 * MIN })).sessions.map((s) => s.id);
+    assert.deepStrictEqual(await ids([real]), ['k-link', 'k-real']);
+    assert.deepStrictEqual(await ids([alias]), ['k-link', 'k-real'], 'a root given through the link');
+    assert.deepStrictEqual(await ids([sib]), ['k-sib']);
   });
 
   await test('a read leaves the database byte-identical, its mtime unchanged, and no file beside it', async () => {

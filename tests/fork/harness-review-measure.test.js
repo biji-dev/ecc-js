@@ -154,6 +154,8 @@ const noFile = () => null;
   console.log('\nharness-bootstrap review: measure and the all-hosts session reader');
   const m = await import(pathToFileURL(path.join(REVIEW, 'measure.mjs')).href);
   const src = await import(pathToFileURL(path.join(REVIEW, 'sources', 'index.mjs')).href);
+  const daily = await import(pathToFileURL(path.join(REVIEW, 'daily.mjs')).href);
+  const noteLib = await import(pathToFileURL(path.join(REVIEW, 'note.mjs')).href);
   const shop = buildShop();
   const base = { top: shop.dir, sessions: [], sinceMs: S, untilMs: U, env: {} };
 
@@ -334,15 +336,105 @@ const noFile = () => null;
     assert.ok(!('guard.selfFail' in r.evidence));
   });
 
-  await test('readSessions: an empty temp home reads nothing and names what it could not read', async () => {
+  const registryOf = (...ids) => [
+    '# Registry', '',
+    '| # | Unit | Branch | Worktree |',
+    '|---|------|--------|----------|',
+    '<!-- harness:active -->',
+    '| 0 | main | main | . |',
+    ...ids.map((id, i) => `| ${i + 1} | ${id} | feat/${id} | ../${id} |`),
+    '<!-- /harness:active -->', '',
+  ].join('\n');
+
+  await test('inFlight on a past day: a unit claimed after the day is left out, no age is negative, the note passes finishNote', () => {
+    const registry = registryOf('SHOP-7', 'SHOP-8');
+    const readFile = (p) => {
+      if (p.endsWith('registry.md')) return registry;
+      if (p.endsWith('SHOP-7.steps.jsonl')) return stepLine('SHOP-7', U + HOUR);
+      if (p.endsWith('SHOP-8.steps.jsonl')) return stepLine('SHOP-8', U - 5 * HOUR);
+      return null;
+    };
+    const args = { top: '/nowhere/shop', sessions: [], sinceMs: S, untilMs: U, git: noGit, readFile, env: {} };
+    const r = m.measure(args);
+    assert.deepStrictEqual(r.groups.product.inFlight, [{ id: 'SHOP-8', ageH: 5 }], 'SHOP-7 was claimed after the day');
+    assert.strictEqual(r.facts.hoursSinceClaim, 5);
+    const early = m.measure({ ...args, now: U - 6 * HOUR });
+    assert.deepStrictEqual(early.groups.product.inFlight, [{ id: 'SHOP-8', ageH: 0 }], 'a claim after now ages 0, never below');
+    const note = { ...noteLib.emptyNote({ project: 'shop', host: 'mac', date: '2026-11-20', runtime: 'dev' }), ...r.groups };
+    assert.ok(daily.finishNote(note, { facts: r.facts, evidence: r.evidence }).note);
+  });
+
+  await test('inFlight reads the registry at the last mainline commit of the day: a unit added after it is out, one removed after it is in', () => {
+    const dir = path.join(tmp('review-measure-registry-'), 'ledger');
+    fs.mkdirSync(dir);
+    git(dir, ['-c', 'init.defaultBranch=main', 'init', '-q']);
+    for (const [k, v] of [['user.name', 'dev'], ['user.email', 'dev@example.com'], ['commit.gpgsign', 'false']]) git(dir, ['config', k, v]);
+    write(dir, 'src/base.js', lines(3, 'base'));
+    commit(dir, 'initial', S - 2 * DAY);
+    write(dir, '.claude/registry.md', registryOf('LEDGER-1'));
+    commit(dir, 'registry: claim LEDGER-1', S - DAY);
+    write(dir, '.claude/registry.md', registryOf('LEDGER-2'));
+    commit(dir, 'registry: LEDGER-1 out, LEDGER-2 in', U + 2 * HOUR);
+    write(dir, 'docs/plans/LEDGER-1.steps.jsonl', stepLine('LEDGER-1', U - 10 * HOUR));
+    write(dir, 'docs/plans/LEDGER-2.steps.jsonl', stepLine('LEDGER-2', U - 3 * HOUR));
+    const r = m.measure({ top: dir, sessions: [], sinceMs: S, untilMs: U, env: {} });
+    assert.deepStrictEqual(r.groups.product.inFlight, [{ id: 'LEDGER-1', ageH: 10 }]);
+    const next = m.measure({ top: dir, sessions: [], sinceMs: U, untilMs: U + DAY, env: {} });
+    assert.deepStrictEqual(next.groups.product.inFlight, [{ id: 'LEDGER-2', ageH: 27 }], 'the next day reads the later commit');
+  });
+
+  await test('librarySkills: a backdated mainline commit on top of the in-window one that added a library skill does not hide it', () => {
+    const dir = path.join(tmp('review-measure-backdated-'), 'shop');
+    fs.mkdirSync(dir);
+    git(dir, ['-c', 'init.defaultBranch=main', 'init', '-q']);
+    for (const [k, v] of [['user.name', 'dev'], ['user.email', 'dev@example.com'], ['commit.gpgsign', 'false']]) git(dir, ['config', k, v]);
+    write(dir, 'src/a.js', lines(2, 'a'));
+    commit(dir, 'initial', S - 2 * DAY);
+    write(dir, '.agents/skills/zod-traps/SKILL.md', '---\nname: zod-traps\ndescription: "Use when x."\n---\n\n# zod-traps\n');
+    commit(dir, 'docs: a library skill', S + HOUR);
+    write(dir, 'src/b.js', lines(2, 'b'));
+    commit(dir, 'chore: backdated', S - 30 * DAY);
+    const r = m.measure({ top: dir, sessions: [], sinceMs: S, untilMs: U, env: {} });
+    assert.deepStrictEqual(r.facts.librarySkills, ['.agents/skills/zod-traps/SKILL.md']);
+    assert.strictEqual(r.evidence['repo.librarySkill'].length, 1);
+  });
+
+  await test('sessions null (a source could not be read): every session-derived value null and in unknown; git, registry and guard-log values measured', () => {
+    const t = S + 2 * HOUR;
+    const guardLog = [{ at: iso(t), t, session: 'x', decision: 'deny', rule: 'credential-read', reason: 'x', cmd: 'cat .env' }];
+    const r = m.measure({ ...base, sessions: null, guardLog });
+    const g = r.groups;
+    for (const k of Object.keys(g.time)) assert.strictEqual(g.time[k], null, `time.${k}`);
+    for (const k of Object.keys(g.owner)) assert.strictEqual(g.owner[k], null, `owner.${k}`);
+    for (const k of ['fullRuns', 'fullMin', 'scopedMin', 'hookMin', 'redNoDefect', 'rerunSameTree']) assert.strictEqual(g.tests[k], null, `tests.${k}`);
+    assert.deepStrictEqual([g.tests.budgetBreach, g.spend.usd, g.spend.perUnit, g.spend.meters], [[], null, null, {}]);
+    assert.deepStrictEqual([g.harness.share, g.harness.usd, g.harness.hours], [null, null, null]);
+    const paths = [
+      ...['work', 'owner', 'host', 'tests', 'hooks', 'quota', 'permission', 'silent', 'parked'].map((k) => `time.${k}`),
+      ...['fullRuns', 'fullMin', 'scopedMin', 'hookMin', 'redNoDefect', 'rerunSameTree', 'budgetBreach'].map((k) => `tests.${k}`),
+      ...['prompts', 'goAheads', 'cards', 'frozenMin'].map((k) => `owner.${k}`),
+      'spend.usd', 'spend.perUnit', 'spend.meters', 'harness.share', 'harness.usd', 'harness.hours',
+    ];
+    for (const p of paths) assert.ok(r.unknown.includes(p), p);
+    assert.deepStrictEqual([r.facts.stalls, r.facts.harnessUnits], [null, null]);
+    assert.strictEqual(g.product.landed, 1);
+    assert.deepStrictEqual(g.product.inFlight, [{ id: 'SHOP-7', ageH: 30 }]);
+    assert.deepStrictEqual([g.harness.opened, g.harness.closed], [3, 1]);
+    assert.strictEqual(g.guard.real, 1, 'the guard log is still read');
+    for (const p of ['product.landed', 'product.inFlight', 'harness.opened', 'guard.real']) assert.ok(!r.unknown.includes(p), p);
+    const measured = m.measure(base);
+    assert.deepStrictEqual([measured.groups.spend.usd, measured.groups.time.work, measured.groups.owner.prompts], [0, 0, 0], 'an empty list is a measured zero');
+  });
+
+  await test('readSessions: an empty temp home reads nothing, and a tool that is not there is not unreadable', async () => {
     const home = tmp('review-measure-home-');
     const roots = [path.join(home, 'work', 'shop')];
     const none = await src.readSessions({ roots, sinceMs: S, untilMs: U, env: {}, home, sqlite: null, zstd: null });
     assert.deepStrictEqual(none.sessions, []);
-    assert.ok(none.unread.some((u) => /zcode/.test(u) && /sqlite/.test(u)), none.unread.join(', '));
+    assert.deepStrictEqual(none.unread, [], 'absent sources, even without node:sqlite');
     const noDb = await src.readSessions({ roots, sinceMs: S, untilMs: U, env: {}, home });
     assert.deepStrictEqual(noDb.sessions, []);
-    assert.ok(noDb.unread.includes('zcode io'), noDb.unread.join(', '));
+    assert.deepStrictEqual(noDb.unread, [], 'no ZCode database is no source, not zcode io');
 
     // one Claude Code transcript under the temp home, found through the root it ran in
     const root = roots[0];

@@ -158,13 +158,21 @@ function unitFlags(harnessUnits, add) {
   }
 }
 
-/** Test minutes (full, scoped, hook) in hours per product unit landed (one at least), and the line saying so. */
+/**
+ * Test minutes (full, scoped, hook) in hours per product unit landed (one at least), and the line saying
+ * so. h is null when the landings or all three minutes are unknown; with some minutes unknown the sum of
+ * the known ones is a lower bound and the line names each unknown one (`scoped n/a`).
+ */
 function testWait(note) {
-  const [full, scoped, hooks] = ['fullMin', 'scopedMin', 'hookMin'].map((k) => get(note, `tests.${k}`)).map((v) => (isNum(v) ? v : 0));
+  const mins = [['full', 'fullMin'], ['scoped', 'scopedMin'], ['hooks', 'hookMin']].map(([name, k]) => [name, get(note, `tests.${k}`)]);
   const landed = get(note, 'product.landed');
-  const units = Math.max(1, isNum(landed) ? landed : 0);
+  const known = mins.filter(([, v]) => isNum(v));
+  if (!isNum(landed) || !known.length) return { h: null, line: null };
+  const units = Math.max(1, landed);
   const over = units === landed ? `over ${units} product unit${units === 1 ? '' : 's'}` : 'with no product unit landed';
-  return { h: (full + scoped + hooks) / 60 / units, line: `full ${round1(full)} min, scoped ${round1(scoped)} min, hooks ${round1(hooks)} min ${over}` };
+  const sum = known.reduce((s, [, v]) => s + v, 0);
+  const parts = mins.map(([name, v]) => (isNum(v) ? `${name} ${round1(v)} min` : `${name} n/a`));
+  return { h: sum / 60 / units, line: `${parts.join(', ')} ${over}` };
 }
 
 /** Follow-ups grew two weeks running: now > 7 days ago > 14 days ago. */
@@ -182,7 +190,7 @@ export function alarmFlags(note, facts = {}) {
   const breach = get(note, 'tests.budgetBreach');
   if (Array.isArray(breach) && breach.length) add('tests.budgetBreach', breach.length, breach);
   const wait = testWait(note);
-  if (wait.h > 1) add('tests.waitH', round1(wait.h), [wait.line]);
+  if (isNum(wait.h) && wait.h > 1) add('tests.waitH', round1(wait.h), [wait.line]);
   if (growing(f.followUps)) {
     const fu = f.followUps;
     add('harness.followUps', fu.now, [`now ${fu.now}, 7 d ago ${fu.d7}, 14 d ago ${fu.d14}`]);

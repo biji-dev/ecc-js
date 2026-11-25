@@ -61,7 +61,8 @@ export async function backfill({
     try {
       const r = await d.readSessions({ roots: rootsOf(repo.top), sinceMs, untilMs, host: me });
       const guardLog = readGuardLog(harnessHome, { sinceMs, untilMs, top: repo.top, project: repo.project }).lines;
-      prefetched.set(repo.top, { sessions: Array.isArray(r?.sessions) ? r.sessions : [], guardLog });
+      // the reader's unread list travels with its sessions: a lost source measures as null, never 0
+      prefetched.set(repo.top, { sessions: Array.isArray(r?.sessions) ? r.sessions : [], guardLog, unread: Array.isArray(r?.unread) ? r.unread : [] });
       live.push(repo);
     } catch (err) {
       lines.push(`FAIL ${repo.project}: sessions: ${String(err?.message ?? err).split('\n')[0]}`);

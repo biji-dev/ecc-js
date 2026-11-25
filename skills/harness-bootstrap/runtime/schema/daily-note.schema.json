@@ -152,6 +152,11 @@
           "measured": { "type": "boolean", "description": "true when measured, false when estimated." }
         }
       }
+    },
+    "dropped": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "What the fitter cut to keep the note within 2 KB, in its fixed order (for example \"evidence>2\", \"flags 30->12\"); absent when nothing was cut."
     }
   },
   "$defs": {

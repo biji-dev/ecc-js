@@ -223,6 +223,13 @@ function waitUntil(ms) {
     assert.strictEqual(scan.testSummary(sessions, { sinceMs: S, untilMs: U }).hookMin, 2);
   });
 
+  await test('hookWaits: a commit that starts before the window carries the clipped span, so t + ms is the clipped end', () => {
+    const sessions = [session('m', [tool(S - 10 * MIN, { cmd: 'git commit -m x', ms: 20 * MIN })])];
+    assert.deepStrictEqual(scan.hookWaits(sessions, { sinceMs: S, untilMs: U }), [{ sessionId: 'm', t: S, ms: 10 * MIN, kind: 'commit' }]);
+    const late = [session('m', [tool(U - 10 * MIN, { cmd: 'git commit -m x', ms: 20 * MIN })])];
+    assert.deepStrictEqual(scan.hookWaits(late, { sinceMs: S, untilMs: U }), [{ sessionId: 'm', t: U - 10 * MIN, ms: 10 * MIN, kind: 'commit' }]);
+  });
+
   await test('landings: a temp repository\'s first-parent history classed product, harness, docs-records and mixed', () => {
     const dir = path.join(tmp('review-landed-'), 'shop');
     fs.mkdirSync(dir);
@@ -269,6 +276,33 @@ function waitUntil(ms) {
     assert.deepStrictEqual(landed.classifyLanding('-\t-\tsrc/logo.png\n2\t1\tsrc/a.js\n'), { class: 'product', lines: { ...zero, product: 3 } });
     const parsed = landed.parseFirstParentLog(`${'a'.repeat(40)}\t${'b'.repeat(40)} ${'c'.repeat(40)}\t2026-11-20T08:00:00+07:00\tMerge\tx\nnot a line\n`);
     assert.deepStrictEqual(parsed, [{ sha: 'a'.repeat(40), parents: ['b'.repeat(40), 'c'.repeat(40)], merge: true, t: Date.UTC(2026, 10, 20, 1), subject: 'Merge\tx', class: null, lines: null }]);
+  });
+
+  await test('landings: a backdated commit does not hide the in-window first-parent commit behind it', () => {
+    const dir = path.join(tmp('review-backdated-'), 'ledger');
+    fs.mkdirSync(dir);
+    const hooks = tmp('review-hooks-');
+    const run = (args, date) => {
+      const env = { ...gitEnv(), ...(date ? { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : {}) };
+      const cfg = ['-c', 'user.name=dev', '-c', 'user.email=dev@example.com', '-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${hooks}`];
+      const r = spawnSync('git', [...cfg, ...args], { cwd: dir, env, encoding: 'utf8' });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    };
+    run(['-c', 'init.defaultBranch=main', 'init', '-q']);
+    write(dir, 'src/app.js', lines(2, 'parent'));
+    run(['add', '-A']);
+    run(['commit', '-q', '-m', 'in-window parent'], '2026-11-20T10:00:00Z');
+    write(dir, 'src/app.js', lines(1, 'child'), true);
+    run(['add', '-A']);
+    run(['commit', '-q', '-m', 'backdated child'], '2026-10-01T10:00:00Z');
+    const got = landed.landings(dir, { sinceMs: Date.parse('2026-11-20T00:00:00Z'), untilMs: Date.parse('2026-11-21T00:00:00Z') });
+    assert.deepStrictEqual(got.map((l) => l.subject), ['in-window parent']);
+  });
+
+  await test('supportsSinceFilter: git 2.38 and later', async () => {
+    const { supportsSinceFilter } = await import(pathToFileURL(path.join(SCAN, '..', 'git-since.mjs')).href);
+    const table = [['git version 2.37.1', false], ['git version 2.38.0', true], ['git version 2.54.0 (Apple Git-157)', true], ['git version 3.0.0', true], ['', false]];
+    for (const [text, want] of table) assert.strictEqual(supportsSinceFilter(text), want, text);
   });
 
   await test('determinism: the same input twice gives deep-equal output, and the input is not changed', () => {

@@ -9,6 +9,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const { pathToFileURL } = require('url');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -351,6 +352,99 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     for (const bad of ['', '.hidden', '-x', 'a/b', 'a b', '..']) assert.ok(!R.PROJECT_NAME.test(bad), bad);
   });
 
+  await test('claude-result: a success result from a run that exited non-zero (null included) is exit <status>, its cost still read', async () => {
+    const R = await import(pathToFileURL(path.join(REVIEW, 'claude-result.mjs')).href);
+    const ok = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'partial', total_cost_usd: 2 });
+    assert.deepStrictEqual(R.parseReview(ok, 1), { ok: false, reason: 'exit 1', costUsd: 2 });
+    assert.deepStrictEqual(R.parseReview(ok, null), { ok: false, reason: 'exit null', costUsd: 2 });
+    assert.deepStrictEqual(R.parseReview(ok, 0), { ok: true, text: 'partial', costUsd: 2, turns: null });
+  });
+
+  /** Every file under a directory with its text. */
+  const snapshot = (dir) => filesUnder(dir).map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8')]);
+  /** The pid of a process that has exited. */
+  const deadPid = () => {
+    const r = spawnSync(process.execPath, ['-e', '0'], { stdio: 'ignore', timeout: 10_000 });
+    assert.ok(r.pid > 0 && r.status === 0, 'node -e 0 ran');
+    return r.pid;
+  };
+
+  await test('runWeek: a lock held by a live pid refuses the run with the FAIL line; nothing written, no claude, the other run keeps its lock', async () => {
+    const home = fleetHome();
+    const work = WORK(home);
+    fs.mkdirSync(work, { recursive: true });
+    fs.writeFileSync(path.join(work, 'analysis-mac.md'), 'THE OTHER RUN\n');
+    fs.writeFileSync(path.join(work, 'notes-mac.jsonl'), 'THE OTHER RUN NOTES\n');
+    const lock = `${work}.lock`;
+    const held = `${process.pid} 2026-11-23T08:00:00.000Z\n`;
+    fs.writeFileSync(lock, held);
+    const before = snapshot(home);
+    const rec = recorder({ remote: { 'server-a': remoteLedger, 'server-b': [] } });
+    const r = await W.runWeek({ harnessHome: home, now: MONDAY, exec: rec.exec, claude: '/fake/bin/claude' });
+    assert.ok(r.lines.includes(`FAIL week 2026-W48-mon: another run holds ${lock} (pid ${process.pid})`), r.lines.join('\n'));
+    assert.strictEqual(r.file, null);
+    assert.deepStrictEqual(snapshot(home), before, 'the work dir and the home as they were');
+    assert.strictEqual(rec.calls.filter((c) => c.cmd === '/fake/bin/claude').length, 0);
+    assert.strictEqual(fs.readFileSync(lock, 'utf8'), held, 'the other run keeps its lock');
+  });
+
+  await test('runWeek: a lock naming a dead pid or holding garbage is stale: replaced with a line, the run goes on holding <pid> <ISO time>, and no lock is left', async () => {
+    for (const stale of [`${deadPid()} 2026-11-23T08:00:00.000Z\n`, 'not a lock\n']) {
+      const home = fleetHome();
+      const lock = `${WORK(home)}.lock`;
+      fs.mkdirSync(path.dirname(lock), { recursive: true });
+      fs.writeFileSync(lock, stale);
+      const old = new Date(Date.now() - 120_000);
+      fs.utimesSync(lock, old, old); // older than a minute: no run is still writing it
+      const seen = [];
+      const rec = recorder({
+        remote: { 'server-a': remoteLedger, 'server-b': [] },
+        analyst: () => {
+          seen.push(fs.readFileSync(lock, 'utf8'));
+          return { status: 0, text: 'OK' };
+        },
+      });
+      const r = await W.runWeek({ harnessHome: home, now: MONDAY, exec: rec.exec, claude: '/fake/bin/claude' });
+      assert.ok(r.lines.includes(`stale lock replaced: ${lock}`), r.lines.join('\n'));
+      assert.ok(!r.lines.some((l) => l.startsWith('FAIL ')), r.lines.join('\n'));
+      assert.strictEqual(r.file, path.join(home, 'weekly', '2026-W48-mon.md'));
+      assert.strictEqual(seen.length, 3);
+      for (const s of seen) assert.ok(new RegExp(`^${process.pid} \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z\\n$`).test(s), JSON.stringify(s));
+      assert.ok(!fs.existsSync(lock), 'this run left no lock');
+    }
+    const plain = fleetHome();
+    const p = await W.runWeek({ harnessHome: plain, now: MONDAY, exec: recorder({ remote: { 'server-a': remoteLedger, 'server-b': [] } }).exec, claude: '/fake/bin/claude' });
+    assert.ok(!p.lines.some((l) => l.startsWith('stale lock') || l.startsWith('FAIL ')), p.lines.join('\n'));
+    assert.ok(!fs.existsSync(`${WORK(plain)}.lock`), 'a run without a lock before leaves none');
+
+    // an empty lock from the last minute is a run that has opened it and not written yet: held
+    const young = fleetHome();
+    const youngLock = `${WORK(young)}.lock`;
+    fs.mkdirSync(path.dirname(youngLock), { recursive: true });
+    fs.writeFileSync(youngLock, '');
+    const y = await W.runWeek({ harnessHome: young, now: MONDAY, exec: recorder({ remote: { 'server-a': remoteLedger, 'server-b': [] } }).exec, claude: '/fake/bin/claude' });
+    assert.ok(y.lines.includes(`FAIL week 2026-W48-mon: another run holds ${youngLock} (pid unknown)`), y.lines.join('\n'));
+    assert.strictEqual(fs.readFileSync(youngLock, 'utf8'), '', 'the other run keeps its lock');
+  });
+
+  await test('runWeek: every analyst failing, or a failed synthesis, adds the FAIL line and still writes the week file; one failed analyst with a synthesis does not; a dry run never does', async () => {
+    const all = recorder({ remote: { 'server-a': remoteLedger, 'server-b': [] }, analyst: () => ({ status: 1 }) });
+    const a = await W.runWeek({ harnessHome: fleetHome(), now: MONDAY, exec: all.exec, claude: '/fake/bin/claude' });
+    assert.ok(a.lines.includes('FAIL week 2026-W48-mon: synthesis skipped: no host analysis'), a.lines.join('\n'));
+    assert.ok(a.file && fs.readFileSync(a.file, 'utf8').includes('- analyst mac failed: exit 1'));
+    const synth = recorder({ remote: { 'server-a': remoteLedger, 'server-b': [] }, analyst: (prompt) => (prompt.includes('week synthesis') ? { status: 1 } : { status: 0, text: 'HOST OK' }) });
+    const s = await W.runWeek({ harnessHome: fleetHome(), now: MONDAY, exec: synth.exec, claude: '/fake/bin/claude' });
+    assert.ok(s.lines.includes('FAIL week 2026-W48-mon: synthesis failed: exit 1'), s.lines.join('\n'));
+    assert.ok(s.file && fs.existsSync(s.file));
+    const one = recorder({ remote: { 'server-a': remoteLedger, 'server-b': [] }, analyst: (prompt) => (prompt.includes('host server-a ') ? { status: 1 } : { status: 0, text: 'OK' }) });
+    const o = await W.runWeek({ harnessHome: fleetHome(), now: MONDAY, exec: one.exec, claude: '/fake/bin/claude' });
+    assert.ok(o.lines.includes('analyst server-a failed: exit 1') && !o.lines.some((l) => l.startsWith('FAIL ')), o.lines.join('\n'));
+    const empty = tmp('review-week-empty-');
+    const d = await W.runWeek({ harnessHome: empty, now: MONDAY, exec: recorder().exec, claude: '/fake/bin/claude', dryRun: true });
+    assert.ok(d.lines.includes('synthesis skipped: no host analysis') && !d.lines.some((l) => l.startsWith('FAIL ')), d.lines.join('\n'));
+    assert.deepStrictEqual(fs.readdirSync(empty), [], 'a dry run takes no lock');
+  });
+
   await test('runWeek without claude: the week file is the digest with the skip line', async () => {
     const home = fleetHome();
     fs.rmSync(path.join(home, 'repos.json'));
@@ -365,6 +459,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     }
     assert.strictEqual(rec.calls.length, 0, 'no repos.json: no ssh; no claude');
     assert.ok(r.lines.includes('analysis skipped: claude not found'));
+    assert.ok(r.lines.includes('FAIL week 2026-W48-mid: claude not found'), r.lines.join('\n'));
     assert.ok(r.lines.some((l) => l.startsWith('repos.json missing')), r.lines.join('\n'));
     const week = fs.readFileSync(r.file, 'utf8');
     assert.strictEqual(path.basename(r.file), '2026-W48-mid.md');

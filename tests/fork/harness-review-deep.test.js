@@ -197,6 +197,7 @@ const CLAUDE = '/fake/bin/claude';
     const rec = recorder();
     const r = await withPath('', () => D.runDeep({ harnessHome: h, target: 'all', now: NOW, yes: true, exec: rec.exec, claude: null }));
     assert.ok(r.lines.includes('deep skipped: claude not found'), r.lines.join('\n'));
+    assert.ok(r.lines.includes('FAIL deep 2026-11-26-all: claude not found'), r.lines.join('\n'));
     assert.strictEqual(r.file, null);
     assert.strictEqual(rec.calls.length, 0);
     assert.ok(!fs.existsSync(path.join(h, 'deep', '2026-11-26-all.md')));
@@ -225,6 +226,34 @@ const CLAUDE = '/fake/bin/claude';
     assert.ok(t.lines.includes('analyst shop failed: spawn claude ENOENT'), t.lines.join('\n'));
     assert.ok(t.lines.includes('synthesis skipped: no project analysis'));
     assert.strictEqual(t.file, path.join(h2, 'deep', '2026-11-26-shop.md'));
+  });
+
+  await test('runDeep: a lock held by a live pid refuses the run with the FAIL line; nothing written, no claude, the other run keeps its lock; no synthesis text is a FAIL line', async () => {
+    const h = home();
+    const work = path.join(h, 'deep', 'work', '2026-11-26-shop');
+    fs.mkdirSync(work, { recursive: true });
+    fs.writeFileSync(path.join(work, 'notes-shop.jsonl'), 'THE OTHER RUN NOTES\n');
+    const lock = `${work}.lock`;
+    const held = `${process.pid} 2026-11-26T08:00:00.000Z\n`;
+    fs.writeFileSync(lock, held);
+    const snapshot = () => filesUnder(h).map((f) => [f, fs.readFileSync(path.join(h, f), 'utf8')]);
+    const before = snapshot();
+    const rec = recorder();
+    const r = await D.runDeep({ harnessHome: h, target: 'shop', now: NOW, yes: true, exec: rec.exec, claude: CLAUDE });
+    assert.ok(r.lines.includes(`FAIL deep 2026-11-26-shop: another run holds ${lock} (pid ${process.pid})`), r.lines.join('\n'));
+    assert.strictEqual(r.file, null);
+    assert.strictEqual(rec.calls.length, 0);
+    assert.deepStrictEqual(snapshot(), before, 'the work dir and the home as they were');
+    assert.strictEqual(fs.readFileSync(lock, 'utf8'), held);
+
+    fs.rmSync(lock);
+    const down = recorder(() => ({ status: 1 }));
+    const f = await D.runDeep({ harnessHome: h, target: 'shop', now: NOW, yes: true, exec: down.exec, claude: CLAUDE });
+    assert.ok(f.lines.includes('FAIL deep 2026-11-26-shop: synthesis skipped: no project analysis'), f.lines.join('\n'));
+    assert.strictEqual(f.file, path.join(h, 'deep', '2026-11-26-shop.md'), 'the report still records what failed');
+    assert.ok(!fs.existsSync(lock), 'this run left no lock');
+    const ok = await D.runDeep({ harnessHome: h, target: 'shop', now: NOW, yes: true, exec: recorder().exec, claude: CLAUDE });
+    assert.ok(!ok.lines.some((l) => l.startsWith('FAIL ') || l.startsWith('stale lock')), ok.lines.join('\n'));
   });
 
   await test('runDeep dry run with yes: nothing written, no exec, the write and run lines start with would', async () => {

@@ -380,13 +380,16 @@ const usage = (input, output, cacheRead = 0) => ({ input_tokens: input, output_t
     assert.deepStrictEqual(codex.readRollout(bad), { unread: 'io' });
   });
 
-  await test('a rollout outside the day range is never opened; the same unreadable entries inside it are', () => {
+  await test('a rollout last changed before the window is never opened; the same unreadable entries changed inside it are', () => {
     const dir = path.join(tmp('review-days-'), 'sessions');
     fx.writeCodexRollout(dir, DAY_ISO, 'th-in', rolloutRecords('th-in'));
-    // an unreadable "rollout" (a directory) and a corrupt .zst, ten days before the window
+    // an unreadable "rollout" (a directory) and a corrupt .zst, ten days before the window and last
+    // changed that day (a rollout's mtime is its last activity)
     const far = path.join(dir, '2026', '11', '08');
     fs.mkdirSync(path.join(far, 'rollout-2026-11-08T10-00-00-th-trap.jsonl'), { recursive: true });
     fs.writeFileSync(path.join(far, 'rollout-2026-11-08T10-00-00-th-trap2.jsonl.zst'), 'garbage');
+    const farDay = new Date('2026-11-08T12:00:00Z');
+    for (const n of fs.readdirSync(far)) fs.utimesSync(path.join(far, n), farDay, farDay);
     let calls = 0;
     const counting = (buf) => {
       calls += 1;
@@ -418,6 +421,158 @@ const usage = (input, output, cacheRead = 0) => ({ input_tokens: input, output_t
     fs.utimesSync(old, new Date('2026-10-01T12:00:00Z'), new Date('2026-10-01T12:00:00Z'));
     const r = codex.codexSessions({ ...codexWindow, codexDir: dir });
     assert.deepStrictEqual(r.sessions.map((s) => s.id), ['th-arch']);
+  });
+
+  const countingZstd = () => {
+    const c = { calls: 0 };
+    c.fn = (buf) => {
+      c.calls += 1;
+      return zlib.zstdDecompressSync(buf);
+    };
+    return c;
+  };
+
+  await test('a rollout kept both as .jsonl and as .jsonl.zst is read once, from the .jsonl; a .zst alone is read', () => {
+    const base = tmp('review-dup-');
+    const dir = path.join(base, 'sessions');
+    const plainF = fx.writeCodexRollout(dir, DAY_ISO, 'th-dup', rolloutRecords('th-dup'));
+    const zstF = fx.writeCodexRollout(dir, DAY_ISO, 'th-dup', rolloutRecords('th-dup'), { zst: true });
+    const z = countingZstd();
+    const r = codex.codexSessions({ ...codexWindow, codexDir: dir, zstd: z.fn });
+    assert.deepStrictEqual(r.sessions.map((s) => s.file), [plainF]);
+    assert.strictEqual(r.sessions[0].usage.tokens.input, 500, 'usage counted once');
+    assert.strictEqual(r.sessions[0].tools.length, 3, 'tool runs counted once');
+    assert.strictEqual(z.calls, 0, 'the .zst copy is not opened');
+    assert.deepStrictEqual(codex.codexSessions({ ...codexWindow, codexDir: dir, zstd: null }).unread, [], 'the skipped copy is no unread file');
+    // the compressed copy in the archive beside it is the same rollout
+    const archive = path.join(base, 'archived_sessions');
+    fs.mkdirSync(archive);
+    fs.renameSync(zstF, path.join(archive, path.basename(zstF)));
+    assert.deepStrictEqual(codex.codexSessions({ ...codexWindow, codexDir: dir }).sessions.map((s) => s.file), [plainF]);
+    // control: without the plain copy the compressed one is read
+    fs.rmSync(plainF);
+    assert.deepStrictEqual(codex.codexSessions({ ...codexWindow, codexDir: dir }).sessions.map((s) => s.id), ['th-dup']);
+  });
+
+  await test('a rollout started days before the window and still working inside it is read; one last changed before sinceMs, or in a day after the window, is never opened', () => {
+    const dir = path.join(tmp('review-long-'), 'sessions');
+    const at = (m) => T0 + m * MIN;
+    const longF = fx.writeCodexRollout(dir, '2026-11-15T10:00:00', 'th-long', [
+      fx.codexSessionMeta(T0 - 5 * DAY, { id: 'th-long', cwd: shop }),
+      fx.codexTask(at(0), 'started', 'today'),
+      ...fx.codexShellCall(at(1), 'long-1', 'npm test', { endT: at(2) }),
+      fx.codexTask(at(3), 'complete', 'today'),
+    ]);
+    fs.utimesSync(longF, new Date(at(3)), new Date(at(3)));
+    const stale = path.join(dir, '2026', '11', '14');
+    fs.mkdirSync(stale, { recursive: true });
+    const staleF = path.join(stale, 'rollout-2026-11-14T10-00-00-th-stale.jsonl.zst');
+    fs.writeFileSync(staleF, 'garbage');
+    fs.utimesSync(staleF, new Date('2026-11-14T12:00:00Z'), new Date('2026-11-14T12:00:00Z'));
+    const later = path.join(dir, '2026', '11', '25');
+    fs.mkdirSync(later, { recursive: true });
+    fs.writeFileSync(path.join(later, 'rollout-2026-11-25T10-00-00-th-later.jsonl.zst'), 'garbage');
+    const z = countingZstd();
+    const r = codex.codexSessions({ ...codexWindow, codexDir: dir, zstd: z.fn });
+    assert.deepStrictEqual(r.sessions.map((s) => s.id), ['th-long']);
+    assert.strictEqual(r.sessions[0].startMs, T0 - 5 * DAY, 'whole, not clipped');
+    assert.deepStrictEqual(r.sessions[0].turns, [{ start: at(0), end: at(3) }]);
+    assert.deepStrictEqual(r.unread, [], 'a stale or later file was opened');
+    assert.strictEqual(z.calls, 0);
+  });
+
+  await test('a session whose cwd reaches a root through a symlink belongs to it; a sibling that only shares the prefix does not', () => {
+    const base = tmp('review-link-');
+    const real = path.join(base, 'shop');
+    const alias = path.join(base, 'alias');
+    const sib = path.join(base, 'shop2');
+    const sibAlias = path.join(base, 'alias2');
+    fs.mkdirSync(path.join(real, 'web'), { recursive: true });
+    fs.mkdirSync(sib);
+    fs.symlinkSync(real, alias);
+    fs.symlinkSync(sib, sibAlias);
+    const cdir = path.join(base, 'codex', 'sessions');
+    fx.writeCodexRollout(cdir, DAY_ISO, 'th-link', rolloutRecords('th-link', { cwd: path.join(alias, 'web') }));
+    fx.writeCodexRollout(cdir, DAY_ISO, 'th-real', rolloutRecords('th-real', { cwd: real }));
+    fx.writeCodexRollout(cdir, DAY_ISO, 'th-sib', rolloutRecords('th-sib', { cwd: sibAlias }));
+    fx.writeCodexRollout(cdir, DAY_ISO, 'th-gone', rolloutRecords('th-gone', { cwd: path.join(base, 'gone') }));
+    const cids = (roots) => codex.codexSessions({ ...codexWindow, codexDir: cdir, roots }).sessions.map((s) => s.id).sort();
+    assert.deepStrictEqual(cids([real]), ['th-link', 'th-real']);
+    assert.deepStrictEqual(cids([alias]), ['th-link', 'th-real'], 'a root given through the link');
+    assert.deepStrictEqual(cids([sib]), ['th-sib']);
+
+    const projectsDir = path.join(base, 'projects');
+    const LINK_ID = 'dddd1111-0000-4000-8000-000000000001';
+    const SIB_ID = 'dddd1111-0000-4000-8000-000000000002';
+    fx.writeClaudeSession(projectsDir, alias, LINK_ID, [fx.claudePrompt(T0, 'work', { cwd: alias, origin: { kind: 'human' } }), fx.claudeAssistant(T0 + MIN, { id: 'k1', requestId: 'k1', usage: usage(50, 5), cwd: alias })]);
+    fx.writeClaudeSession(projectsDir, sibAlias, SIB_ID, [fx.claudePrompt(T0, 'other', { cwd: sibAlias, origin: { kind: 'human' } }), fx.claudeAssistant(T0 + MIN, { id: 'k2', requestId: 'k2', usage: usage(5, 5), cwd: sibAlias })]);
+    const r = claude.claudeSessions({ ...window, projectsDir, roots: [real] });
+    assert.deepStrictEqual(ids(r), [LINK_ID]);
+    assert.strictEqual(r.sessions[0].usage.tokens.input, 50);
+    assert.deepStrictEqual(r.unread, []);
+  });
+
+  await test('a timestamp that is not a string is a bad line, never a throw; a line without one is no bad line', () => {
+    const at = (m) => T0 + m * MIN;
+    let s;
+    assert.doesNotThrow(() => {
+      s = claude.parseClaudeTranscript(
+        [
+          fx.claudePrompt(at(0), 'hi', { cwd: shop, origin: { kind: 'human' } }),
+          { type: 'user', timestamp: { toString: 0 }, message: { role: 'user', content: 'object time' } },
+          { type: 'user', timestamp: 42, message: { role: 'user', content: 'number time' } },
+          fx.claudeAssistant(at(1), { id: 'ts1', requestId: 'ts1', usage: usage(5, 5) }),
+        ]
+          .map((l) => JSON.stringify(l))
+          .join('\n'),
+        { id: 'ts' },
+      );
+    });
+    assert.deepStrictEqual(s.unread, ['line']);
+    assert.deepStrictEqual(s.prompts.map((p) => p.text), ['hi']);
+    const clean = claude.parseClaudeTranscript([JSON.stringify(fx.claudePrompt(at(0), 'hi', { cwd: shop })), JSON.stringify({ type: 'summary', summary: 'x' })].join('\n'), { id: 'ok' });
+    assert.deepStrictEqual(clean.unread, []);
+
+    let c;
+    assert.doesNotThrow(() => {
+      c = codex.parseCodexRollout([
+        JSON.stringify(fx.codexSessionMeta(at(0), { id: 'th-ts', cwd: shop })),
+        JSON.stringify({ type: 'event_msg', timestamp: { toString: 0 }, payload: { type: 'user_message', message: 'object time' } }),
+        JSON.stringify(fx.codexUserMessage(at(1), 'fine')),
+      ]);
+    });
+    assert.deepStrictEqual(c.unread, ['line']);
+    assert.deepStrictEqual(c.prompts.map((p) => p.text), ['fine']);
+    assert.doesNotThrow(() => {
+      c = codex.parseCodexRollout([JSON.stringify({ timestamp: new Date(at(0)).toISOString(), type: 'session_meta', payload: { id: 'th-meta', cwd: shop, timestamp: { toString: 0 } } })]);
+    });
+    assert.deepStrictEqual(c.unread, ['line']);
+  });
+
+  await test('an absent source is no unread entry; one that exists but cannot be read is `<tool> io`', () => {
+    const base = tmp('review-absent-');
+    const aFile = path.join(base, 'a-file');
+    fs.writeFileSync(aFile, 'not a directory');
+    assert.deepStrictEqual(claude.claudeSessions({ ...window, projectsDir: path.join(base, 'none'), roots: [shop] }), { sessions: [], unread: [] });
+    assert.deepStrictEqual(claude.claudeSessions({ ...window, projectsDir: aFile, roots: [shop] }), { sessions: [], unread: ['claude io'] });
+    assert.deepStrictEqual(codex.codexSessions({ ...codexWindow, codexDir: path.join(base, 'none', 'sessions') }), { sessions: [], unread: [] });
+    assert.deepStrictEqual(codex.codexSessions({ ...codexWindow, codexDir: aFile }), { sessions: [], unread: ['codex io'] });
+  });
+
+  await test('readSessions: an empty home reads nothing and reports nothing; no zstd is `zst`, a projects path that is a file is `claude io`, a database without sqlite is `zcode no sqlite`', async () => {
+    const src = await import(pathToFileURL(path.join(REVIEW, 'sources', 'index.mjs')).href);
+    const home2 = tmp('review-home-');
+    const read = (extra = {}) => src.readSessions({ roots: [shop], sinceMs: T0 - DAY, untilMs: T0 + DAY, env: {}, home: home2, ...extra });
+    assert.deepStrictEqual(await read({ sqlite: null, zstd: null }), { sessions: [], unread: [] });
+    assert.deepStrictEqual(await read(), { sessions: [], unread: [] });
+    fx.writeCodexRollout(path.join(home2, '.codex', 'sessions'), DAY_ISO, 'th-home', rolloutRecords('th-home'), { zst: true });
+    assert.deepStrictEqual((await read({ zstd: null })).unread, ['zst']);
+    assert.deepStrictEqual((await read()).sessions.map((s) => s.id), ['th-home']);
+    fs.mkdirSync(path.join(home2, '.claude'));
+    fs.writeFileSync(path.join(home2, '.claude', 'projects'), 'a file');
+    fs.mkdirSync(path.join(home2, '.zcode', 'cli', 'db'), { recursive: true });
+    fs.writeFileSync(path.join(home2, '.zcode', 'cli', 'db', 'db.sqlite'), '');
+    assert.deepStrictEqual((await read({ sqlite: null })).unread.sort(), ['claude io', 'zcode no sqlite']);
   });
 
   for (const dir of cleanup.reverse()) fs.rmSync(dir, { recursive: true, force: true });

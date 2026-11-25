@@ -216,10 +216,34 @@ const stepLine = (unit, t, step) => JSON.stringify({ t: iso(t), unit, step, even
     const res = await daily.runDaily({ harnessHome: f.hh, host: 'mac', now: NOW, deps: { readSessions: reader(f).fn, setPriority: noop } });
     for (const ext of ['json', 'md']) assert.ok(fs.existsSync(path.join(f.shop, '.agents', 'harness', 'daily', `${DATE}.${ext}`)), ext);
     assert.deepStrictEqual(fs.readFileSync(path.join(f.shop, '.agents', 'harness', 'daily', `${DATE}.json`), 'utf8'), fs.readFileSync(noteFile(f.hh, 'shop', DATE), 'utf8'));
-    assert.ok(res.lines.includes('repo copy skipped (ledger): .agents/harness/daily/ is not gitignored'), res.lines.join('\n'));
+    assert.ok(res.lines.includes(`repo copy skipped (ledger): .agents/harness/daily/${DATE}.json is not gitignored`), res.lines.join('\n'));
     assert.ok(!res.lines.some((l) => l.startsWith('repo copy skipped (shop)')));
     assert.ok(!fs.existsSync(path.join(f.ledger, '.agents')));
     assert.deepStrictEqual([status(f.shop), status(f.ledger)], st);
+  });
+
+  await test('the repo copy needs both files ignored: a repo ignoring only *.json keeps its tracked <date>.md, the home copy is written', async () => {
+    const base = tmp('review-daily-md-');
+    const dir = path.join(base, 'shop');
+    fs.mkdirSync(dir);
+    git(dir, ['-c', 'init.defaultBranch=main', 'init', '-q']);
+    write(dir, '.gitignore', '.agents/harness/daily/*.json\n');
+    write(dir, 'src/base.js', textLines(3, 'base'));
+    const tracked = path.join(dir, '.agents', 'harness', 'daily', `${DATE}.md`);
+    write(dir, `.agents/harness/daily/${DATE}.md`, 'tracked owner content\n');
+    commit(dir, 'initial', S - 5 * DAY);
+    const hh = path.join(base, 'hh');
+    fs.mkdirSync(hh);
+    const res = await daily.runDate({
+      harnessHome: hh, host: 'mac', date: DATE, runtime: 'dev', repos: [{ top: dir, project: 'shop' }],
+      deps: { readSessions: async () => ({ sessions: [], unread: [] }), setPriority: noop },
+    });
+    const lines = res.out.map((x) => x.text);
+    assert.ok(lines.includes(`repo copy skipped (shop): .agents/harness/daily/${DATE}.md is not gitignored`), lines.join('\n'));
+    assert.strictEqual(status(dir), '', 'the tracked markdown is unchanged');
+    assert.strictEqual(fs.readFileSync(tracked, 'utf8'), 'tracked owner content\n');
+    assert.ok(!fs.existsSync(path.join(dir, '.agents', 'harness', 'daily', `${DATE}.json`)), 'neither file in the repo');
+    for (const ext of ['json', 'md']) assert.ok(fs.existsSync(noteFile(hh, 'shop', DATE, ext)), `home ${ext}`);
   });
 
   await test('isIgnored: true, false, and null when check-ignore fails or git does not start', () => {
@@ -313,6 +337,44 @@ const stepLine = (unit, t, step) => JSON.stringify({ t: iso(t), unit, step, even
     assert.deepStrictEqual(noteLib.noteShapeErrors(s.note), []);
   });
 
+  await test('a source that could not be read: time, tests, spend, owner and the harness share null and in unknown; a torn line measures as today', async () => {
+    const f = fixture();
+    const r = reader(f);
+    const withUnread = (unread) => async (args) => ({ ...(await r.fn(args)), unread });
+    const score = (extra) => daily.scoreRepo({ top: f.shop, project: 'shop', date: DATE, host: 'mac', runtime: 'dev', harnessHome: f.hh, guardLog: [], ...extra });
+    const LOST = ['time.work', 'time.owner', 'time.silent', 'tests.fullRuns', 'tests.fullMin', 'tests.scopedMin', 'tests.hookMin', 'tests.budgetBreach',
+      'spend.usd', 'spend.perUnit', 'owner.prompts', 'owner.goAheads', 'harness.share', 'harness.usd', 'harness.hours'];
+    const lost = await score({ deps: { readSessions: withUnread(['codex io']) } });
+    const n = lost.note;
+    assert.deepStrictEqual(
+      [n.time.work, n.tests.fullRuns, n.tests.fullMin, n.spend.usd, n.spend.perUnit, n.owner.prompts, n.harness.share, n.harness.usd, n.harness.hours],
+      [null, null, null, null, null, null, null, null, null],
+    );
+    assert.deepStrictEqual(n.tests.budgetBreach, []);
+    for (const p of [...LOST, 'unread: codex io']) assert.ok(lost.unknown.includes(p), p);
+    assert.strictEqual(n.product.landed, 1, 'git is still read');
+    assert.deepStrictEqual(noteLib.noteShapeErrors(daily.finishNote(n, { facts: lost.facts, evidence: lost.evidence }).note), []);
+
+    const torn = await score({ deps: { readSessions: withUnread(['line']) } });
+    assert.strictEqual(torn.note.spend.usd, 12);
+    assert.strictEqual(typeof torn.note.time.work, 'number');
+    assert.strictEqual(torn.note.tests.fullRuns, 0);
+    assert.ok(torn.unknown.includes('unread: line'));
+    for (const p of LOST.filter((x) => x !== 'spend.perUnit')) assert.ok(!torn.unknown.includes(p), p);
+
+    // prefetched sessions (the backfill's) carry their reader's unread list
+    const sessions = (await r.fn({ roots: [f.shop], sinceMs: S, untilMs: U })).sessions;
+    const pre = await score({ sessions, unread: ['zcode no sqlite'] });
+    assert.strictEqual(pre.note.spend.usd, null);
+    assert.ok(pre.unknown.includes('spend.usd') && pre.unknown.includes('unread: zcode no sqlite'), pre.unknown.join(', '));
+    const res = await daily.runDate({
+      harnessHome: f.hh, host: 'mac', date: DATE, runtime: 'dev', repos: [{ top: f.shop, project: 'shop' }], repoCopy: false,
+      prefetched: new Map([[f.shop, { sessions, guardLog: [], unread: ['zst'] }]]), deps: { setPriority: noop },
+    });
+    assert.strictEqual(res.notes.length, 1, res.out.map((x) => x.text).join('\n'));
+    assert.strictEqual(readNote(noteFile(f.hh, 'shop', DATE)).spend.usd, null);
+  });
+
   await test('a repo over 120 s by the clock gets a SLOW line and is still written', async () => {
     const f = fixture();
     let t = 0;
@@ -389,6 +451,11 @@ const stepLine = (unit, t, step) => JSON.stringify({ t: iso(t), unit, step, even
     assert.deepStrictEqual(noteLib.noteShapeErrors(readNote(sentinel)), []);
     assert.strictEqual(r.calls.length, 4);
     assert.ok(!fs.existsSync(path.join(f.shop, '.agents')));
+
+    // a source the reader could not read reaches every backfilled date as null, never a measured 0
+    const lost = async (args) => ({ ...(await r.fn(args)), unread: ['codex io'] });
+    await backfill({ days: 3, force: true, harnessHome: f.hh, host: 'mac', now: NOW, deps: { readSessions: lost, setPriority: noop } });
+    for (const date of dates) assert.strictEqual(readNote(noteFile(f.hh, 'shop', date)).spend.usd, null, date);
   });
 
   await test('unitReport: SHOP-7\'s steps, its buckets ranked, an owner brake from a 40 min wait; no session found', async () => {

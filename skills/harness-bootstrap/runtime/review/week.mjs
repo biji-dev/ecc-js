@@ -460,6 +460,74 @@ function writeAtomic(file, text) {
   }
 }
 
+const LOCK_YOUNG_MS = 60_000;
+
+/** True when the lock file changed in the last minute (a missing file is not young). */
+function youngLock(lock) {
+  try {
+    return Date.now() - fs.statSync(lock).mtimeMs < LOCK_YOUNG_MS;
+  } catch {
+    return false;
+  }
+}
+
+/** The pid a lock file names: a pid, null when the file cannot be parsed, undefined when it is gone. */
+function lockPid(lock) {
+  let text;
+  try {
+    text = fs.readFileSync(lock, 'utf8');
+  } catch (err) {
+    return err.code === 'ENOENT' ? undefined : null;
+  }
+  const m = /^(\d{1,10}) \S+/.exec(text);
+  const pid = m ? Number(m[1]) : NaN;
+  return pid >= 1 && pid <= 2147483647 ? pid : null;
+}
+
+/** Whether a process `pid` exists: process.kill(pid, 0) does not throw ESRCH. */
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code !== 'ESRCH';
+  }
+}
+
+/**
+ * The run lock of a work dir: `<workDir>.lock`, created with 'wx' and holding `<pid> <ISO time>`, so two
+ * runs of one work dir never share it. { ok: true, lock, stale } once taken (stale: a lock whose pid is
+ * gone, or that cannot be parsed, was replaced), or { ok: false, lock, pid } while a live process holds it.
+ * The caller removes the lock when its run ends.
+ */
+export function takeLock(workDir) {
+  const lock = `${workDir}.lock`;
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  let stale = false;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const fd = fs.openSync(lock, 'wx');
+      try {
+        fs.writeSync(fd, `${process.pid} ${new Date().toISOString()}\n`);
+      } finally {
+        fs.closeSync(fd);
+      }
+      return { ok: true, lock, stale };
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+    const pid = lockPid(lock);
+    if (pid === undefined) continue; // released between the open and the read
+    if (pid !== null && pidAlive(pid)) return { ok: false, lock, pid };
+    // an unparseable lock this young may be one another run just opened and has not written yet
+    if (pid === null && youngLock(lock)) return { ok: false, lock, pid: null };
+    fs.rmSync(lock, { force: true });
+    stale = true;
+  }
+  // another run took the lock between each removal and the retry
+  return { ok: false, lock, pid: lockPid(lock) ?? null };
+}
+
 function readHostJson(harnessHome) {
   try {
     const h = JSON.parse(fs.readFileSync(path.join(harnessHome, 'host.json'), 'utf8'));
@@ -617,6 +685,7 @@ async function analyse({ ctx, byHost, bin, exec, prevFiles }) {
     }
   }
   let synthesis;
+  let gotText = false;
   if (!analyses.length) {
     synthesis = 'synthesis skipped: no host analysis';
     lines.push(synthesis);
@@ -627,7 +696,10 @@ async function analyse({ ctx, byHost, bin, exec, prevFiles }) {
     const r = await runClaude(exec, bin, synthesisPrompt({ week, slot, files: [...analyses, 'digest.md', ...prevFiles] }), workDir);
     synthesis = r.ok ? r.text : `synthesis failed: ${ascii(r.reason)}`;
     lines.push(r.ok ? 'synthesis: done' : synthesis);
+    gotText = r.ok;
   }
+  // no synthesis text came back: the run failed, though its week file still records what failed
+  if (!dryRun && !gotText) lines.push(`FAIL week ${week}-${slot}: ${synthesis}`);
   return [synthesis, ...(failures.length ? ['', ...failures.map((l) => `- ${l}`)] : [])].join('\n');
 }
 
@@ -635,6 +707,10 @@ async function analyse({ ctx, byHost, bin, exec, prevFiles }) {
  * The week run. Gathers the notes, writes the work dir and the week file under `<harnessHome>/weekly/`,
  * and reports each step in `lines`. A dry run writes nothing and runs nothing but the ssh reads. Never
  * throws on a host, a claude failure or a bad note; a harnessHome that is not a directory is a TypeError.
+ * A run holds `<work dir>.lock` (takeLock) from before its first write to its end; while a live run
+ * holds it, another run of the slot writes nothing and adds a FAIL line. A run that finds no claude, or
+ * whose synthesis gave no text (skipped, failed or timed out), still writes the week file and adds a
+ * FAIL line; a dry run never adds one.
  */
 export async function runWeek({ harnessHome, now = Date.now(), thisHost, exec = defaultExec, claude = null, dryRun = false, days = 7 } = {}) {
   if (!isDirectory(harnessHome)) throw new TypeError(`runWeek: harnessHome is not a directory: ${JSON.stringify(harnessHome)}`);
@@ -642,22 +718,46 @@ export async function runWeek({ harnessHome, now = Date.now(), thisHost, exec = 
   const { week, slot } = weekSlot(now);
   const me = typeof thisHost === 'string' && thisHost !== '' ? thisHost : readHostJson(harnessHome) ?? 'local';
   const lines = [`week ${week} ${slot} on ${me}${dryRun ? ' (dry run: writes nothing)' : ''}`];
+  const weeklyDir = path.join(harnessHome, 'weekly');
+  const workDir = path.join(weeklyDir, 'work', `${week}-${slot}`);
+  // one run per work dir: a second run of the slot would overwrite this run's inputs and analyses
+  let lock = null;
+  if (!dryRun) {
+    const l = takeLock(workDir);
+    if (!l.ok) {
+      lines.push(`FAIL week ${week}-${slot}: another run holds ${l.lock} (pid ${l.pid ?? 'unknown'})`);
+      return { lines, file: null };
+    }
+    if (l.stale) lines.push(`stale lock replaced: ${l.lock}`);
+    lock = l.lock;
+  }
+  try {
+    return await weekRun({ harnessHome, now, me, exec, claude, dryRun, days: n, week, slot, weeklyDir, workDir, lines });
+  } finally {
+    if (lock) fs.rmSync(lock, { force: true });
+  }
+}
+
+async function weekRun({ harnessHome, now, me, exec, claude, dryRun, days: n, week, slot, weeklyDir, workDir, lines }) {
   const errors = [];
   const hosts = readHosts(harnessHome, me, lines, errors);
   const byHost = await gatherNotes({ harnessHome, now, me, hosts, exec, days: n, lines, errors });
   const all = hosts.flatMap((h) => byHost.get(h) ?? []);
   const digest = weekDigest(all, { week, slot, hosts, errors });
 
-  const weeklyDir = path.join(harnessHome, 'weekly');
   const ctx = {
-    workDir: path.join(weeklyDir, 'work', `${week}-${slot}`), weeklyDir, checkDir: path.join(harnessHome, 'check'), week, slot, hosts, dryRun: Boolean(dryRun), lines,
+    workDir, weeklyDir, checkDir: path.join(harnessHome, 'check'), week, slot, hosts, dryRun: Boolean(dryRun), lines,
   };
   const prevFiles = writeWork({ ctx, digest, byHost });
 
   const bin = typeof claude === 'string' && claude !== '' ? claude : findOnPath('claude', process.env.PATH);
   let body = 'analysis skipped: claude not found';
   if (bin) body = await analyse({ ctx, byHost, bin, exec, prevFiles });
-  else lines.push(body);
+  else {
+    lines.push(body);
+    // no claude, no review: the run failed, though its week file still holds the digest
+    if (!dryRun) lines.push(`FAIL week ${week}-${slot}: claude not found`);
+  }
 
   const weekFile = path.join(weeklyDir, `${week}-${slot}.md`);
   const text = [

@@ -15,7 +15,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { readNotes } from './note.mjs';
 import { localDate, projectDirs, shiftDate } from './export.mjs';
-import { analystArgs, weekDigest } from './week.mjs';
+import { analystArgs, takeLock, weekDigest } from './week.mjs';
 import { parseReview } from './claude-result.mjs';
 
 export const DEEP_TIMEOUT_MS = 45 * 60_000;
@@ -275,6 +275,7 @@ async function analyse({ ctx, projects, bin, exec, target }) {
     }
   }
   let synthesis;
+  let gotText = false;
   if (!analyses.length) {
     synthesis = 'synthesis skipped: no project analysis';
     lines.push(synthesis);
@@ -286,7 +287,10 @@ async function analyse({ ctx, projects, bin, exec, target }) {
     const r = await runClaude(exec, bin, deepSynthesisPrompt({ target, since, until, files: [...analyses, ...digests] }), workDir);
     synthesis = r.ok ? r.text : `synthesis failed: ${ascii(r.reason)}`;
     lines.push(r.ok ? 'synthesis: done' : synthesis);
+    gotText = r.ok;
   }
+  // no synthesis text came back: the run failed, though its report still records what failed
+  if (!dryRun && !gotText) lines.push(`FAIL deep ${path.basename(workDir)}: ${synthesis}`);
   const body = [synthesis, ...(failures.length ? ['', ...failures.map((l) => `- ${l}`)] : [])].join('\n');
   return { body, sections };
 }
@@ -297,7 +301,10 @@ async function analyse({ ctx, projects, bin, exec, target }) {
  * a time and the synthesis, and writes the report atomically; with no claude it writes the work dir and
  * the skip line, and no report. A dry run writes and runs nothing and says `would ...` instead. Never
  * throws on an analyst failure; a harnessHome that is not a directory is a TypeError, and an unknown
- * target an Error.
+ * target an Error. A run holds `<work dir>.lock` (takeLock) from before its first write to its end;
+ * while a live run holds it, another run of the same target and date writes nothing and adds a FAIL
+ * line. A run whose synthesis gave no text (skipped, failed or timed out) still writes the report and
+ * adds a FAIL line; a run that finds no claude adds one too. A dry run never adds one.
  */
 export async function runDeep({ harnessHome, target, since = null, now = Date.now(), yes = false, exec, claude = null, dryRun = false } = {}) {
   if (!isDirectory(harnessHome)) throw new TypeError(`runDeep: harnessHome is not a directory: ${JSON.stringify(harnessHome)}`);
@@ -310,11 +317,32 @@ export async function runDeep({ harnessHome, target, since = null, now = Date.no
   }
   if (dryRun) lines.push('dry run: writes nothing, runs nothing');
   const ctx = { workDir: workDirOf(harnessHome, g.until, target), since: g.since, until: g.until, dryRun: Boolean(dryRun), lines };
+  // one run per work dir: a second run of the target and date would overwrite this run's inputs and analyses
+  let lock = null;
+  if (!dryRun) {
+    const l = takeLock(ctx.workDir);
+    if (!l.ok) {
+      lines.push(`FAIL deep ${path.basename(ctx.workDir)}: another run holds ${l.lock} (pid ${l.pid ?? 'unknown'})`);
+      return { lines, file: null };
+    }
+    if (l.stale) lines.push(`stale lock replaced: ${l.lock}`);
+    lock = l.lock;
+  }
+  try {
+    return await deepRun({ harnessHome, target, now, exec, claude, dryRun, g, ctx, lines });
+  } finally {
+    if (lock) fs.rmSync(lock, { force: true });
+  }
+}
+
+async function deepRun({ harnessHome, target, now, exec, claude, dryRun, g, ctx, lines }) {
   writeWork({ ctx, projects: g.projects });
 
   const bin = typeof claude === 'string' && claude !== '' ? claude : findOnPath('claude', process.env.PATH);
   if (!bin) {
     lines.push('deep skipped: claude not found');
+    // no claude, no review: the run failed
+    if (!dryRun) lines.push(`FAIL deep ${path.basename(ctx.workDir)}: claude not found`);
     return { lines, file: null };
   }
   const { body, sections } = await analyse({ ctx, projects: g.projects, bin, exec, target });

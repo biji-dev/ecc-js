@@ -21,7 +21,8 @@
  * plan and runs only with --yes, writing deep/<until>-<target>.md; unit explains one unit; note prints a
  * stored note (the latest without --date); export prints this host's notes as JSON lines, for week.
  *
- * exit: 0; 1 when a repository failed (a FAIL line), there is no note, or a run could not start; 2 for
+ * exit: 0; 1 when a repository or a week or deep run failed (a FAIL line: for week and deep, no
+ * synthesis text, or another run holds the work dir), there is no note, or a run could not start; 2 for
  * a usage error (one line and the usage on stderr).
  */
 import { spawnSync } from 'node:child_process';
@@ -224,7 +225,7 @@ async function week(opts, ctx, deps) {
     claude: deps.claude ?? null, dryRun: Boolean(opts['dry-run']), days: daysOpt(opts, 7, 60),
   });
   print(r.lines);
-  return 0;
+  return failed(r.lines) ? 1 : 0;
 }
 
 async function deep(opts, ctx, deps, [target]) {
@@ -235,7 +236,7 @@ async function deep(opts, ctx, deps, [target]) {
       exec: deps.exec ?? defaultExec, claude: deps.claude ?? null, dryRun: Boolean(opts['dry-run']),
     });
     print(r.lines);
-    return 0;
+    return failed(r.lines) ? 1 : 0;
   } catch (e) {
     process.stderr.write(`harness review deep: ${firstLine(e?.message ?? e)}\n`);
     return 1;

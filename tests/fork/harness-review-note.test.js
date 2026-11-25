@@ -222,7 +222,9 @@ const dayOf = (n) => {
     assert.deepStrictEqual(fitted.note.product.inFlight.map((x) => x.id), ['P1-11', 'P1-10', 'P1-09', 'P1-08', 'P1-07']);
     fitted.note.flags.forEach((f, i) => assert.strictEqual(f.measure, big.flags[i].measure));
     for (const f of fitted.note.flags) assert.ok(f.evidence.length <= 2 && f.evidence.every((s) => s.length <= 100));
-    assert.deepStrictEqual(Object.keys(fitted.note), Object.keys(big));
+    // what was cut is in the JSON too, in step order, and counts inside the 2048 bytes
+    assert.deepStrictEqual(fitted.note.dropped, fitted.dropped);
+    assert.deepStrictEqual(Object.keys(fitted.note), [...Object.keys(big), 'dropped']);
     assert.deepStrictEqual(big, bigCopy, 'the input is not mutated');
     assert.deepStrictEqual(N.fitNote(bigNote()), fitted, 'deterministic');
   });
@@ -232,6 +234,7 @@ const dayOf = (n) => {
     small.flags = [flag(1, 2)];
     const r = N.fitNote(small);
     assert.deepStrictEqual(r, { note: small, dropped: [] });
+    assert.ok(!('dropped' in r.note), 'no dropped key when nothing was cut');
   });
 
   // ---- 3. markdown
@@ -531,6 +534,164 @@ const dayOf = (n) => {
     const bad = base();
     bad.guard.real = 1.5;
     assert.ok(!validate(bad) && N.noteShapeErrors(bad).length === 1, 'both refuse a fractional count');
+  });
+
+  // ---- 11. fit round 1 (DEC-30): dropped in the JSON, the last-resort cuts, the refusal; the test wait
+  const FIT_ORDER = [
+    /^evidence>2$/, /^budgetBreach \d+->3$/, /^inFlight \d+->5$/, /^evidence>1$/, /^meters \d+->3$/, /^p0p1ByStep \d+->4$/,
+    /^evidence>0$/, /^flags \d+->\d+$/, /^inFlight \d+->1$/, /^meters \d+->1$/, /^p0p1ByStep \d+->1$/, /^budgetBreach \d+->1$/, /^strings>64$/,
+    /^alarms \d+->\d+$/,
+  ];
+  const stepOf = (label) => FIT_ORDER.findIndex((re) => re.test(label));
+  const padTo = (s, width, c) => `${s}${c.repeat(Math.max(0, width - s.length))}`;
+  /**
+   * A day judged with every fixed alarm and a baseline flag on every other measure (38 flags: judge keeps
+   * one per measure, so 38 is its most), 6 of them normal, 3 evidence lines of 300 characters each.
+   */
+  const judgedDay = () => {
+    const set = (n, v) => {
+      for (const m of J.MEASURES) {
+        const [g, k] = m.path.split('.');
+        n[g][k] = v(m);
+      }
+      return n;
+    };
+    const history = Array.from({ length: 8 }, (_, i) => set(base({ date: dayOf(i) }), (m) => (m.path === 'harness.share' ? 0.01 : m.bad === 'low' ? 100 : 1)));
+    const today = set(base(), (m) => (m.path === 'harness.share' ? 0.5 : m.bad === 'low' ? 0 : 50));
+    const facts = {
+      readyRows: 2,
+      hoursSinceClaim: 30,
+      followUps: { now: 9, d7: 6, d14: 4 },
+      stalls: [{ sessionId: 's-1', t: 0, ms: 40 * 60000 }],
+      harnessUnits: [{ id: 'H-1', usd: 70, startMs: 0, endMs: 3600000 }, { id: 'H-2', usd: 2, startMs: 3660000, endMs: 7200000 }],
+      guardFileLines: 240,
+      librarySkills: ['.agents/skills/zod-traps/SKILL.md'],
+      ownerDecisions: 1,
+      p1Rounds: 1,
+    };
+    const evidence = Object.fromEntries(J.MEASURES.map((m) => [m.path, [1, 2, 3].map((j) => padTo(`${m.path} ${j} `, 300, 'e'))]));
+    return { today, args: { history, facts, evidence } };
+  };
+
+  await test('finishNote fits an oversized day into 2048 valid bytes, dropped in the JSON in the fixed order', async () => {
+    const D = await import(pathToFileURL(path.join(REVIEW, 'daily.mjs')).href);
+    const Ajv2020 = require('ajv/dist/2020').default;
+    const schemaFile = path.join(ROOT, 'skills', 'harness-bootstrap', 'runtime', 'schema', 'daily-note.schema.json');
+    const validate = new Ajv2020({ allErrors: true, strict: true, allowUnionTypes: true }).compile(JSON.parse(fs.readFileSync(schemaFile, 'utf8')));
+    const { today, args } = judgedDay();
+    // ids and budget lines of 400 characters: at 300 the note fits once each list is down to one, before
+    // strings>64
+    today.tests.budgetBreach = Array.from({ length: 12 }, (_, i) => padTo(`full 30 min > 15 (tests/fork/suite-${i}.test.js `, 400, 's'));
+    today.product.inFlight = Array.from({ length: 30 }, (_, i) => ({ id: padTo(`SHOP-${i}-`, 400, 'x'), ageH: i }));
+    today.spend.meters = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [padTo(`meter${i}-`, 200, 'k'), i]));
+    today.quality.p0p1ByStep = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [padTo(`step${i}-`, 200, 'p'), i]));
+    // 5 alarms: all 11 take 2384 bytes on their own, and 6 still do not fit beside the 13 dropped labels,
+    // so the follow-up, stall, harness-unit and guard-file facts are left out
+    const facts = { ...args.facts };
+    for (const k of ['followUps', 'stalls', 'harnessUnits', 'guardFileLines']) delete facts[k];
+    args.facts = facts;
+    const judged = J.judge(today, args);
+    assert.strictEqual(judged.length, 32, judged.map((f) => f.measure).join(', '));
+    assert.strictEqual(judged.filter((f) => f.kind === 'alarm').length, 5);
+    assert.ok(judged.some((f) => f.kind === 'alarm') && judged.some((f) => f.normal), 'alarms and normal flags');
+    const r = D.finishNote(today, args);
+    const bytes = Buffer.byteLength(JSON.stringify(r.note));
+    assert.ok(bytes <= N.NOTE_MAX_BYTES, `${bytes} bytes`);
+    assert.ok(validate(r.note), JSON.stringify(validate.errors));
+    assert.deepStrictEqual(N.noteShapeErrors(r.note), []);
+    const lines = r.md.trimEnd().split('\n');
+    assert.ok(lines.length <= N.MD_MAX_LINES, `${lines.length} lines`);
+    assert.strictEqual(lines.filter((l) => l === `- dropped: ${r.dropped.join(', ')}`).length, 1, r.md);
+    assert.deepStrictEqual(r.note.dropped, r.dropped);
+    assert.ok(r.dropped.includes('strings>64'), r.dropped.join(', '));
+    const steps = r.dropped.map(stepOf);
+    assert.ok(steps.every((s, i) => s >= 0 && (i === 0 || s > steps[i - 1])), `fixed order: ${r.dropped.join(', ')}`);
+    // the flags left are the head of the judged order: every alarm, and nothing else
+    assert.deepStrictEqual(r.note.flags.map((f) => f.measure), judged.slice(0, r.note.flags.length).map((f) => f.measure));
+    const alarms = judged.filter((f) => f.kind === 'alarm');
+    assert.deepStrictEqual(r.note.flags.map((f) => f.measure), alarms.map((f) => f.measure), `every alarm kept: ${r.dropped.join(', ')}`);
+    assert.ok(r.dropped.includes(`flags 32->${alarms.length}`), r.dropped.join(', '));
+    assert.ok(!r.dropped.some((d) => d.startsWith('alarms ')), r.dropped.join(', '));
+    assert.ok(r.note.product.inFlight.every((x) => x.id.length <= 64 && x.id.startsWith('SHOP-29-')), 'oldest in flight, id cut to 64');
+    for (const key of [...Object.keys(r.note.spend.meters), ...Object.keys(r.note.quality.p0p1ByStep)]) assert.ok(key.length <= 64, key);
+    assert.ok(r.note.tests.budgetBreach.every((s) => s.length <= 64));
+    assert.deepStrictEqual([r.note.project, r.note.host, r.note.date], ['shop', 'dev-mac', DATE]);
+  });
+
+  await test('fitNote pops normal flags from the end of the judged order and keeps the alarms', () => {
+    const { today, args } = judgedDay();
+    // only the note's own alarms (share, budget breach, test wait); no fact raises one
+    const facts = { ownerDecisions: 1, p1Rounds: 1 };
+    today.tests.budgetBreach = ['tests/a.test.js 90 s'];
+    const judged = J.judge(today, { ...args, facts });
+    const alarms = judged.filter((f) => f.kind === 'alarm').length;
+    assert.ok(alarms === 3 && judged.at(-1).normal, judged.map((f) => `${f.measure}:${f.kind}:${f.normal}`).join(', '));
+    const r = N.fitNote({ ...today, flags: judged });
+    assert.ok(Buffer.byteLength(JSON.stringify(r.note)) <= N.NOTE_MAX_BYTES);
+    assert.ok(r.note.flags.length >= alarms && r.note.flags.length < judged.length, `${r.note.flags.length} of ${judged.length} flags kept`);
+    assert.deepStrictEqual(r.note.flags.map((f) => f.measure), judged.slice(0, r.note.flags.length).map((f) => f.measure));
+    assert.ok(!r.note.flags.some((f) => f.normal), 'the normal flags were cut first');
+    assert.ok(r.dropped.includes(`flags ${judged.length}->${r.note.flags.length}`), r.dropped.join(', '));
+    assert.deepStrictEqual(r.note.dropped, r.dropped);
+  });
+
+  await test('fitNote pops the alarms last of all, after strings>64, when even they do not fit', () => {
+    const Ajv2020 = require('ajv/dist/2020').default;
+    const schemaFile = path.join(ROOT, 'skills', 'harness-bootstrap', 'runtime', 'schema', 'daily-note.schema.json');
+    const validate = new Ajv2020({ allErrors: true, strict: true, allowUnionTypes: true }).compile(JSON.parse(fs.readFileSync(schemaFile, 'utf8')));
+    // 30 alarms with 300-character causes and 3 normal baseline flags after them; even at 64 characters
+    // a cause, 30 alarms are well over 2048 bytes
+    const n = base();
+    n.product.inFlight = Array.from({ length: 6 }, (_, i) => ({ id: padTo(`SHOP-${i}-`, 300, 'x'), ageH: i }));
+    n.flags = [
+      ...Array.from({ length: 30 }, (_, i) => ({ ...flag(i, 2), kind: 'alarm', band: null, cause: padTo(`cause ${i} `, 300, 'c') })),
+      ...Array.from({ length: 3 }, (_, i) => ({ ...flag(40 + i, 1), normal: true })),
+    ];
+    const r = N.fitNote(n);
+    const bytes = Buffer.byteLength(JSON.stringify(r.note));
+    assert.ok(bytes <= N.NOTE_MAX_BYTES, `${bytes} bytes`);
+    assert.ok(validate(r.note), JSON.stringify(validate.errors));
+    assert.deepStrictEqual(N.noteShapeErrors(r.note), []);
+    assert.deepStrictEqual(r.note.dropped, r.dropped);
+    assert.ok(/^alarms 30->\d+$/.test(r.dropped.at(-1)), r.dropped.join(', '));
+    assert.strictEqual(r.dropped.at(-2), 'strings>64', r.dropped.join(', '));
+    assert.ok(r.dropped.includes('flags 33->30'), r.dropped.join(', '));
+    const steps = r.dropped.map(stepOf);
+    assert.ok(steps.every((s, i) => s >= 0 && (i === 0 || s > steps[i - 1])), `fixed order: ${r.dropped.join(', ')}`);
+    assert.ok(r.note.flags.length > 0 && r.note.flags.every((f) => f.kind === 'alarm'), `${r.note.flags.length} alarms kept`);
+    assert.deepStrictEqual(r.note.flags.map((f) => f.measure), n.flags.slice(0, r.note.flags.length).map((f) => f.measure), 'the head of the order');
+  });
+
+  await test('fitNote refuses a note still over 2048 bytes after every cut', () => {
+    // project, host and date are never cut: a 3000-character project name stays over whatever is cut
+    const n = base({ project: padTo('shop', 3000, 'x') });
+    n.flags = [flag(1, 3)];
+    assert.throws(() => N.fitNote(n), (err) => /^note over 2048 bytes after every cut: \d+$/.test(err.message) && Number(err.message.split(': ')[1]) > N.NOTE_MAX_BYTES);
+  });
+
+  await test('noteShapeErrors: dropped is optional, an array of non-empty strings', () => {
+    for (const bad of ['x', [''], [1], null, {}]) {
+      const errors = N.noteShapeErrors({ ...base(), dropped: bad });
+      assert.strictEqual(errors.length, 1, `${JSON.stringify(bad)}: ${errors.join('; ')}`);
+      assert.ok(errors[0].startsWith('dropped'), errors[0]);
+    }
+    assert.deepStrictEqual(N.noteShapeErrors({ ...base(), dropped: ['evidence>2'] }), []);
+    assert.deepStrictEqual(N.noteShapeErrors({ ...base(), dropped: [] }), []);
+    // the md takes the dropped line from the note, or from the option
+    assert.ok(N.renderNoteMd({ ...base(), dropped: ['evidence>2', 'flags 3->1'] }).trimEnd().endsWith('\n- dropped: evidence>2, flags 3->1'));
+    assert.ok(N.renderNoteMd(base(), { dropped: ['evidence>1'] }).trimEnd().endsWith('\n- dropped: evidence>1'));
+    assert.ok(!N.renderNoteMd(base()).includes('- dropped:'));
+  });
+
+  await test('alarmFlags: no test-wait alarm on an unknown landing count; unknown minutes are named, the known ones summed', () => {
+    const waits = (set) => J.alarmFlags(noteWith(set), {}).filter((f) => f.measure === 'tests.waitH');
+    assert.deepStrictEqual(waits({ 'product.landed': null, 'tests.fullMin': 90 }), [], 'landed unknown');
+    const lower = waits({ 'product.landed': 1, 'tests.fullMin': 90, 'tests.scopedMin': null, 'tests.hookMin': null });
+    assert.deepStrictEqual(lower.map((f) => [f.value, f.evidence]), [[1.5, ['full 90 min, scoped n/a, hooks n/a over 1 product unit']]]);
+    assert.deepStrictEqual(waits({ 'product.landed': 1, 'tests.fullMin': null, 'tests.scopedMin': null, 'tests.hookMin': null }), [], 'no minute known');
+    assert.deepStrictEqual(waits({ 'product.landed': 0, 'tests.fullMin': null, 'tests.scopedMin': 90 }).map((f) => [f.value, f.evidence]), [
+      [1.5, ['full n/a, scoped 90 min, hooks 0 min with no product unit landed']],
+    ]);
   });
 
   for (const dir of cleanup.reverse()) {

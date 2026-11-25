@@ -8,7 +8,7 @@
  * each note is judged against every other project's note of the same day (the fleet). Every outside
  * effect goes through `deps` (the session reader, measure, git, the priority call and the clock), so a
  * test passes its own. The only write inside a repository is the repo copy, and only when git says
- * `.agents/harness/daily/<date>.json` is ignored there.
+ * both `.agents/harness/daily/<date>.json` and `<date>.md` are ignored there.
  */
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -31,6 +31,10 @@ const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const HOST_RE = /^[A-Za-z0-9][A-Za-z0-9._@-]*$/;
 const REPO_COPY_DIR = path.join('.agents', 'harness', 'daily');
+// A reader's unread entry naming a whole source it could not read (not one torn line): the day's
+// sessions are then incomplete, and measure gets `sessions: null` (DEC-22); measure() names each path
+// it then nulls.
+const SOURCE_LOST = /^(?:(?:claude|codex|zcode) io|zcode no sqlite|zst)$/;
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -208,11 +212,12 @@ function guardLines(given, sinceMs, untilMs) {
 /**
  * One repository's local day `date`, measured and not yet judged: { note, facts, evidence, unknown, ms }.
  * `sessions` and `guardLog`, when given, are used instead of reading them (the sessions overlapping the
- * day are kept). Never throws: a failure while reading or measuring gives the empty note and
- * `unknown: ['measure: <message>']`.
+ * day are kept); `unread` is the list the reader of given sessions returned with them. A whole session
+ * source that could not be read (SOURCE_LOST) makes measure's session values null. Never throws: a
+ * failure while reading or measuring gives the empty note and `unknown: ['measure: <message>']`.
  */
 export async function scoreRepo({
-  top, project, date, host, runtime, cfg = {}, harnessHome, readyRows = null, sessions = null, guardLog = null, deps = {},
+  top, project, date, host, runtime, cfg = {}, harnessHome, readyRows = null, sessions = null, unread = null, guardLog = null, deps = {},
 } = {}) {
   const d = withDeps(deps);
   const t0 = d.clock();
@@ -223,11 +228,20 @@ export async function scoreRepo({
     const roots = rootsOf(top);
     const unknown = [];
     let list;
-    if (Array.isArray(sessions)) list = sessions.filter((s) => overlaps(s, sinceMs, untilMs));
-    else {
+    let lost = false;
+    const takeUnread = (given) => {
+      for (const u of Array.isArray(given) ? given : []) {
+        unknown.push(`unread: ${ascii(u)}`);
+        if (SOURCE_LOST.test(String(u))) lost = true;
+      }
+    };
+    if (Array.isArray(sessions)) {
+      list = sessions.filter((s) => overlaps(s, sinceMs, untilMs));
+      takeUnread(unread);
+    } else {
       const r = await d.readSessions({ roots, sinceMs, untilMs, host });
       list = Array.isArray(r?.sessions) ? r.sessions : [];
-      for (const u of r?.unread ?? []) unknown.push(`unread: ${ascii(u)}`);
+      takeUnread(r?.unread);
     }
     let log;
     if (guardLog !== null && guardLog !== undefined) log = guardLines(guardLog, sinceMs, untilMs);
@@ -236,7 +250,7 @@ export async function scoreRepo({
       log = g.lines;
       for (const u of g.unread) unknown.push(`unread: ${ascii(u)}`);
     }
-    const r = d.measure({ top, sessions: list, sinceMs, untilMs, now: untilMs, cfg: isObj(cfg) ? cfg : {}, guardLog: log, roots, readyRows });
+    const r = d.measure({ top, sessions: lost ? null : list, sinceMs, untilMs, now: untilMs, cfg: isObj(cfg) ? cfg : {}, guardLog: log, roots, readyRows });
     const note = base();
     for (const g of GROUPS) {
       const src = r?.groups?.[g];
@@ -263,6 +277,21 @@ export function finishNote(note, { history = [], fleet = [], facts = {}, evidenc
   const errors = noteShapeErrors(fitted);
   if (errors.length) throw new Error(`note shape: ${errors.join('; ')}`);
   return { note: fitted, md: renderNoteMd(fitted, { dropped }), dropped };
+}
+
+/**
+ * Why the repo copy of `date` is not written in `top`, or null when it is: both `<date>.json` and
+ * `<date>.md` must be gitignored (a repo ignoring only *.json may track its <date>.md). The first file
+ * not ignored is named; a failed check says so.
+ */
+function repoCopySkip(top, date, git) {
+  for (const ext of ['json', 'md']) {
+    const rel = `${REPO_COPY_DIR.split(path.sep).join('/')}/${date}.${ext}`;
+    const ignored = isIgnored(top, rel, { git });
+    if (ignored === false) return `${rel} is not gitignored`;
+    if (ignored !== true) return 'check-ignore failed';
+  }
+  return null;
 }
 
 const notNormal = (note) => (Array.isArray(note?.flags) ? note.flags.filter((f) => !f?.normal).length : 0);
@@ -307,7 +336,7 @@ export async function runDate({
     const pre = prefetched?.get(repo.top) ?? null;
     const r = await scoreRepo({
       top: repo.top, project: repo.project, date, host, runtime, cfg, harnessHome, readyRows,
-      sessions: pre ? pre.sessions : null, guardLog: pre ? pre.guardLog : null, deps,
+      sessions: pre ? pre.sessions : null, unread: pre ? pre.unread ?? null : null, guardLog: pre ? pre.guardLog : null, deps,
     });
     if (r.ms > SLOW_MS) out.push({ kind: 'slow', text: `SLOW ${repo.project} ${Math.round(r.ms / 1000)}s` });
     const failure = r.unknown.find((u) => String(u).startsWith('measure: '));
@@ -325,10 +354,9 @@ export async function runDate({
       const { note, md } = finishNote(s.note, { history, fleet, facts: s.facts, evidence: s.evidence });
       const dirs = [homeDir];
       if (repoCopy) {
-        const ignored = isIgnored(repo.top, `${REPO_COPY_DIR.split(path.sep).join('/')}/${date}.json`, { git: d.git });
-        if (ignored === true) dirs.push(path.join(repo.top, REPO_COPY_DIR));
-        else if (ignored === false) out.push({ kind: 'skip', text: `repo copy skipped (${repo.project}): .agents/harness/daily/ is not gitignored` });
-        else out.push({ kind: 'skip', text: `repo copy skipped (${repo.project}): check-ignore failed` });
+        const skip = repoCopySkip(repo.top, date, d.git);
+        if (skip === null) dirs.push(path.join(repo.top, REPO_COPY_DIR));
+        else out.push({ kind: 'skip', text: `repo copy skipped (${repo.project}): ${skip}` });
       }
       if (dryRun) {
         for (const dir of dirs) for (const ext of ['json', 'md']) out.push({ kind: 'would', text: `would write ${path.join(dir, `${date}.${ext}`)}` });

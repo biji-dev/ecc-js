@@ -9,7 +9,7 @@ metadata:
 
 # Iteration review
 
-One note per repository per day, and one review per week across hosts, from the
+One note per repository per day, and a cross-host review on Monday and Wednesday, from the
 records the harness already writes. The runtime command is `harness review`
 (`skills/harness-bootstrap/runtime/review/`); this skill says when to run it and how
 to read what it prints.

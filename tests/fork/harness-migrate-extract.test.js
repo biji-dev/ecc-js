@@ -1,0 +1,489 @@
+/**
+ * Tests for skills/harness-bootstrap/runtime/migrate (biji-dev/ecc-js): the [B] binding reader
+ * (extract.mjs), the template history table (history.mjs, history.json) and its builder
+ * (build-history.mjs). Fixture texts are inline; the history check rebuilds into a temp dir.
+ */
+
+const assert = require('assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { pathToFileURL } = require('url');
+const { test } = require('node:test');
+
+const ROOT = path.join(__dirname, '..', '..');
+const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
+const MIGRATE = path.join(SKILL, 'runtime', 'migrate');
+
+const load = (name) => import(pathToFileURL(path.join(MIGRATE, name)).href);
+const sha256 = (text) => crypto.createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex');
+
+function cleanEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
+  return env;
+}
+
+function git(...args) {
+  const r = spawnSync('git', ['-C', ROOT, ...args], { env: cleanEnv(), encoding: 'utf8' });
+  return r.status === 0 ? r.stdout : null;
+}
+
+// The builtFrom commit of history.json when this clone holds it; null, after a skip line, when the clone is
+// shallow or lacks the commit. Tests that compare templates with history.json read them at this commit,
+// never from the working tree: a branch may edit templates without rebuilding history.json.
+function builtFromHere() {
+  const { builtFrom } = JSON.parse(fs.readFileSync(path.join(MIGRATE, 'history.json'), 'utf8'));
+  assert.match(builtFrom, /^[0-9a-f]{40}$/);
+  if (git('rev-parse', '--is-shallow-repository')?.trim() !== 'false') {
+    console.log('    (skipped: shallow clone)');
+    return null;
+  }
+  if (git('cat-file', '-e', `${builtFrom}^{commit}`) === null) {
+    console.log(`    (skipped: builtFrom ${builtFrom.slice(0, 12)} is not in this clone)`);
+    return null;
+  }
+  return builtFrom;
+}
+
+// Every non-test template at `commit` whose text holds [B], with the kind it is read as (read-only git).
+function templatesAt(commit, kindOf) {
+  const prefix = 'skills/harness-bootstrap/';
+  return git('ls-tree', '-r', '--name-only', commit, '--', `${prefix}templates`).split('\n').filter(Boolean)
+    .filter((p) => !/\.test\./.test(path.posix.basename(p)))
+    .map((p) => ({ rel: p.slice(prefix.length), text: git('show', `${commit}:${p}`) }))
+    .filter((t) => t.text.includes('[B]'))
+    .map((t) => ({ ...t, kind: kindOf(t.rel) }))
+    .sort((a, b) => (a.rel < b.rel ? -1 : 1));
+}
+
+// Every non-test template under templates/ whose text holds [B], with the kind it is read as.
+function currentTemplates(kindOf) {
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true })
+    .flatMap((d) => (d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]));
+  return walk(path.join(SKILL, 'templates'))
+    .filter((f) => !/\.test\./.test(path.basename(f)))
+    .map((f) => ({ rel: path.relative(SKILL, f).split(path.sep).join('/'), text: fs.readFileSync(f, 'utf8') }))
+    .filter((t) => t.text.includes('[B]'))
+    .map((t) => ({ ...t, kind: kindOf(t.rel) }))
+    .sort((a, b) => (a.rel < b.rel ? -1 : 1));
+}
+
+// Templates the extractor does not read, with the reason.
+const NOT_READ = {
+  'templates/agents-rules.md': 'Markdown: generated whole per project, it has no [B] code regions',
+};
+// Values the extractor cannot evaluate by design, as 'templates/<path>:NAME' -> reason. None today.
+const UNPARSED_BY_DESIGN = {};
+
+test('JS form 1: a [B] block from the start marker to the end marker', async () => {
+  const { extractBindings, findRegions } = await load('extract.mjs');
+  const text = [
+    '// [M] mechanism (ships as-is): everything below the [B] block. [B] binding: the block right below.',
+    'import x from "y";',
+    '',
+    '// ---- [B] project bindings',
+    "// [B] The shop's ledger file.",
+    "export const LEDGER = 'docs/ledger.md';",
+    'export const SLOTS = [1, 2,',
+    '  3];',
+    'const TOTAL = SLOTS.length * 2; // refers to an earlier binding',
+    '// ---- end [B]',
+    'const NOT_BOUND = 1;',
+  ].join('\n');
+  assert.deepStrictEqual(findRegions(text, 'js'), [{ start: 3, end: 9, form: 'block' }]);
+  const x = extractBindings(text, { kind: 'js' });
+  assert.deepStrictEqual(x.values, { LEDGER: 'docs/ledger.md', SLOTS: [1, 2, 3], TOTAL: 6 });
+  assert.deepStrictEqual(x.unparsed, []);
+  assert.deepStrictEqual(x.stray, []);
+  assert.strictEqual(x.gates, null);
+});
+
+test('JS form 1: a start marker with no end marker holds the one declaration after it', async () => {
+  const { extractBindings, findRegions } = await load('extract.mjs');
+  const text = [
+    '// ---- [B] binding: re-derive per project ----',
+    'export const CONFIG = {',
+    "  budgets: { 'AGENTS.md': 4096, base: null },",
+    "  rulesDir: '.claude/rules', // a comment",
+    '};',
+    '// ---- [M] mechanism: ship as-is ----',
+    'export const OTHER = 2;',
+  ].join('\n');
+  assert.deepStrictEqual(findRegions(text, 'js'), [{ start: 0, end: 4, form: 'block-open' }]);
+  const x = extractBindings(text, { kind: 'js' });
+  assert.deepStrictEqual(x.values, { CONFIG: { budgets: { 'AGENTS.md': 4096, base: null }, rulesDir: '.claude/rules' } });
+  assert.deepStrictEqual(x.stray, []);
+});
+
+test('JS form 2: one declaration line with a trailing [B] marker, env defaults read with an empty env', async () => {
+  const { extractBindings, findRegions } = await load('extract.mjs');
+  const text = [
+    '// shop hook. [M] mechanism (ships as-is): everything except the lines marked [B]. [B] binding: the lines below.',
+    "export const SHOP = 'shop'; // [B] the project",
+    'const WARN = Number(process.env.SHOP_WARN ?? 220_000); // [B] past this it warns',
+    'const KEEP = null; // [B] a regex or null',
+    'const MACHINE = /^(qemu|emu)-/i; // [B] machine-wide',
+    'const MECH = 3;',
+  ].join('\n');
+  assert.deepStrictEqual(findRegions(text, 'js').map((r) => r.form), ['line', 'line', 'line', 'line']);
+  const x = extractBindings(text, { kind: 'js' });
+  assert.deepStrictEqual(x.values, { SHOP: 'shop', WARN: 220000, KEEP: null, MACHINE: { re: '^(qemu|emu)-', flags: 'i' } });
+  assert.deepStrictEqual(x.stray, [], 'header prose that mentions [B] mid-line is neither a region nor stray');
+});
+
+test('JS form 3: a comment that starts with [B], more comments, one declaration that may span lines and hold functions', async () => {
+  const { extractBindings, findRegions } = await load('extract.mjs');
+  const text = [
+    "import { basename } from 'node:path';",
+    '',
+    '// [B] Branches that must never be force-pushed.',
+    "export const MAINLINE = ['main', 'ledger'];",
+    '',
+    '// [B] Project rules: { name, test, reason }.',
+    '// Example:',
+    "//   { name: 'x', test: () => true, reason: 'y' },",
+    'export const EXTRA_RULES = [',
+    '  {',
+    "    name: 'ledger-dev',",
+    "    test: ({ argv }) => argv[0] === 'pnpm' && argv.includes('dev'),",
+    "    reason: 'start only what the check needs',",
+    '  },',
+    '];',
+    'const AFTER = 1;',
+  ].join('\n');
+  assert.deepStrictEqual(findRegions(text, 'js'), [{ start: 2, end: 3, form: 'comment' }, { start: 5, end: 14, form: 'comment' }]);
+  const x = extractBindings(text, { kind: 'js' });
+  assert.deepStrictEqual(x.values, { MAINLINE: ['main', 'ledger'] });
+  assert.ok(!('EXTRA_RULES' in x.values), 'a value holding a function never lands in values');
+  assert.ok(x.functions.EXTRA_RULES.startsWith('[') && x.functions.EXTRA_RULES.includes("name: 'ledger-dev'"));
+  assert.ok(x.functions.EXTRA_RULES.endsWith(']'), 'the whole value source, without the semicolon');
+});
+
+test('JS v14 form: b(module, NAME, default) and Number(process.env.X ?? b(...)) read the default', async () => {
+  const { extractBindings, findRegions } = await load('extract.mjs');
+  const text = [
+    "import { b } from './bindings.mjs';",
+    "export const LEDGER_DIR = b('shop', 'LEDGER_DIR', '.ledger-runs');",
+    "const WARN = Number(process.env.SHOP_WARN ?? b('shop', 'WARN', 1000));",
+    "export const RULES = b('shop', 'RULES', [/\\.sql$/g]);",
+  ].join('\n');
+  assert.deepStrictEqual(findRegions(text, 'js').map((r) => r.form), ['b', 'b', 'b']);
+  const x = extractBindings(text, { kind: 'js', module: 'shop' });
+  assert.deepStrictEqual(x.values, { LEDGER_DIR: '.ledger-runs', WARN: 1000, RULES: [{ re: '\\.sql$', flags: 'g' }] });
+  const other = extractBindings(text, { kind: 'js', module: 'ledger' });
+  assert.deepStrictEqual(other.unparsed.map((u) => u.name), ['LEDGER_DIR', 'WARN', 'RULES'], 'another module name is unparsed');
+});
+
+test('JS: a value that cannot be evaluated goes to unparsed, never out of the function; stray markers are listed', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const text = [
+    '// ---- [B] project bindings',
+    'export const FROM_IMPORT = HOSTS.map((h) => h.name);',
+    'export const LOOP = (() => { for (;;); })();',
+    'export function notADeclaration(text) {',
+    '  const inner = text.trim();',
+    '  return inner;',
+    '}',
+    'export const AFTER = 2;',
+    '// ---- end [B]',
+    '',
+    '// [B] a marker followed by no const declaration',
+    'let shop = 1;',
+    "  'ledger', // [B] a trailing marker inside a literal",
+    '// ---- end [B]',
+  ].join('\n');
+  const x = extractBindings(text, { kind: 'js' });
+  assert.deepStrictEqual(x.values, { AFTER: 2 });
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line]), [['FROM_IMPORT', 2], ['LOOP', 3], ['notADeclaration', 4]],
+    'a function in a block is one entry, its inner declarations are not read');
+  assert.match(x.unparsed[0].error, /HOSTS/);
+  assert.match(x.unparsed[1].error, /timed out/i);
+  assert.deepStrictEqual(x.stray, [11, 13, 14]);
+});
+
+test('toCarried: RegExp -> {re, flags}, deep; other values as they are', async () => {
+  const { toCarried } = await load('extract.mjs');
+  assert.deepStrictEqual(toCarried(/a\/b/gi), { re: 'a\\/b', flags: 'gi' });
+  assert.deepStrictEqual(toCarried({ shop: [/x/, { y: /z/m }], n: 1, s: 's', none: null }),
+    { shop: [{ re: 'x', flags: '' }, { y: { re: 'z', flags: 'm' } }], n: 1, s: 's', none: null });
+});
+
+test('shell form 1 and 2: NAME=value with a trailing [B], and a # [B] comment run then NAME=value', async () => {
+  const { extractBindings, findRegions } = await load('extract.mjs');
+  const text = [
+    '#!/bin/sh',
+    '# shop guard. [M] the logic below. [B] REGISTRY and MAINLINE: re-derive them.',
+    '# [B] binding, re-derived per project: header prose, not a region',
+    '',
+    'REGISTRY=".claude/registry.md"   # [B] the lock file',
+    "ID_PATTERN='[A-Z]+-[0-9]+'  # [B] the id shape",
+    'MAINLINE=main # [B] the mainline',
+    'ESCAPED="a \\"b\\" \\$c" # [B] escapes resolved',
+    'EMPTY= # [B] empty',
+    '',
+    '# [B] the ledger directory',
+    '# (more prose)',
+    "LEDGER='docs/it'\\''s ledger'",
+    '# [B] an expansion is unparsed',
+    'HOME_DIR="$HOME/shop"',
+    'PLAIN=1',
+  ].join('\n');
+  assert.deepStrictEqual(findRegions(text, 'sh').map((r) => [r.start, r.end, r.form]),
+    [[4, 4, 'line'], [5, 5, 'line'], [6, 6, 'line'], [7, 7, 'line'], [8, 8, 'line'], [10, 12, 'comment'], [13, 14, 'comment']]);
+  const x = extractBindings(text, { kind: 'sh' });
+  assert.deepStrictEqual(x.values, {
+    REGISTRY: '.claude/registry.md', ID_PATTERN: '[A-Z]+-[0-9]+', MAINLINE: 'main', ESCAPED: 'a "b" $c', EMPTY: '', LEDGER: "docs/it's ledger",
+  });
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line]), [['HOME_DIR', 15]]);
+  assert.deepStrictEqual(x.stray, []);
+});
+
+test('shell: a quoted value or a gate line may span lines; a backslash-newline joins them', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const text = [
+    '# [B] extra cache-key input, over two lines',
+    "KEY_EXTRA='shop --version",
+    "cat ledger.lock'",
+    'NEXT=1',
+    '# >>> harness:gates [B]',
+    "gate build full 'npm run build &&",
+    "  npm run check'",
+    "gate lint always \\",
+    "  'npm run lint'",
+    'LOCAL=x',
+    "gate env always \"run $LOCAL\"",
+    '# <<< harness:gates',
+  ].join('\n');
+  const x = extractBindings(text, { kind: 'sh' });
+  assert.deepStrictEqual(x.regions.map((r) => [r.start, r.end, r.form]), [[0, 2, 'comment'], [4, 11, 'gates']]);
+  assert.deepStrictEqual(x.values, { KEY_EXTRA: 'shop --version\ncat ledger.lock' });
+  assert.deepStrictEqual(x.gates, [
+    { name: 'build', mode: 'full', cmd: 'npm run build &&\n  npm run check' },
+    { name: 'lint', mode: 'always', cmd: 'npm run lint' },
+  ]);
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.error]), [
+    ['gates', 10, 'an assignment inside the gates block'],
+    ['gates', 11, 'a gate line with an expansion outside single quotes'],
+  ]);
+});
+
+test('shell form 3: the gate lines between the harness:gates markers, in order, with shell quoting', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const text = [
+    "# >>> harness:gates [B] - one line per gate: gate <name> <always|full|paths> '<command>'",
+    "# gate lint always 'npm run lint'",
+    "gate typecheck always 'npm run -s typecheck'",
+    'gate build full "npm run build \\"--prod\\""',
+    "gate_counted test always '^COUNTED vitest [1-9][0-9]* passed' 'node scripts/run-counted.mjs -- npx vitest run'",
+    "gate quoted paths 'echo '\\''shop'\\'' ledger' # a trailing comment",
+    'gate bad always',
+    '# <<< harness:gates',
+  ].join('\n');
+  const x = extractBindings(text, { kind: 'sh' });
+  assert.deepStrictEqual(x.gates, [
+    { name: 'typecheck', mode: 'always', cmd: 'npm run -s typecheck' },
+    { name: 'build', mode: 'full', cmd: 'npm run build "--prod"' },
+    { name: 'test', mode: 'always', cmd: 'node scripts/run-counted.mjs -- npx vitest run', counted: '^COUNTED vitest [1-9][0-9]* passed' },
+    { name: 'quoted', mode: 'paths', cmd: "echo 'shop' ledger" },
+  ]);
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line]), [['gates', 7]]);
+  assert.deepStrictEqual(extractBindings('# >>> harness:gates [B]\n# gate x always \'y\'\n# <<< harness:gates\n', { kind: 'sh' }).gates, []);
+  assert.strictEqual(extractBindings('X=1\n', { kind: 'sh' }).gates, null);
+});
+
+test('shell form 4: the unit-stack block, its assignments and each function body as a string', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const text = [
+    'STATE=.unit-stack.env',
+    '# >>> unit-stack [B] - the slot range',
+    'REGISTRY=.claude/registry.md # the registry',
+    'SLOTS="1 2 3"',
+    'slot_vars() {',
+    '  UNIT_SLOT=$1',
+    '  UNIT_PROJECT="shop-u$1"',
+    '}',
+    '# start the stack',
+    'stack_up() {',
+    '  docker compose -p "$UNIT_PROJECT" up -d',
+    '}',
+    'stack_serves() { :; }',
+    '# <<< unit-stack',
+  ].join('\n');
+  const x = extractBindings(text, { kind: 'sh' });
+  assert.deepStrictEqual(x.regions, [{ start: 1, end: 13, form: 'unit-stack' }]);
+  assert.deepStrictEqual(x.values, {
+    REGISTRY: '.claude/registry.md',
+    SLOTS: '1 2 3',
+    slot_vars: '  UNIT_SLOT=$1\n  UNIT_PROJECT="shop-u$1"',
+    stack_up: '  docker compose -p "$UNIT_PROJECT" up -d',
+    stack_serves: ':;',
+  });
+  assert.deepStrictEqual(x.functions, {}, 'a shell function is a carried string, not a function binding');
+  assert.deepStrictEqual(x.unparsed, []);
+});
+
+test('maskedText and maskedSha: equal when only [B] regions differ, different when a mechanism line changes', async () => {
+  const { maskedSha, maskedText } = await load('extract.mjs');
+  const a = "const A = 1;\n// ---- [B] project bindings\nexport const SHOP = 'shop';\n// ---- end [B]\nexport const X = 'x'; // [B] x\nrun();\n";
+  const b = "const A = 1;\r\n// ---- [B] project bindings\r\nexport const SHOP = 'ledger';\r\nexport const MORE = 2;\r\n// ---- end [B]\r\nexport const X = 'y'; // [B] x\r\nrun();\r\n";
+  assert.strictEqual(maskedText(a, 'js'), 'const A = 1;\n@@B@@\n@@B@@\nrun();\n');
+  assert.strictEqual(maskedSha(a, 'js'), maskedSha(b, 'js'));
+  assert.notStrictEqual(maskedSha(a, 'js'), maskedSha(a.replace('run();', 'run(1);'), 'js'));
+  const s1 = "X=1 # [B] x\n# >>> harness:gates [B]\ngate a always 'b'\n# <<< harness:gates\nmain\n";
+  const s2 = "X=2 # [B] x\n# >>> harness:gates [B]\ngate c full 'd'\ngate e full 'f'\n# <<< harness:gates\nmain\n";
+  assert.strictEqual(maskedSha(s1, 'sh'), maskedSha(s2, 'sh'));
+  assert.notStrictEqual(maskedSha(s1, 'sh'), maskedSha(s1.replace('main', 'mainline'), 'sh'));
+});
+
+test('maskedSha: the install-time generation date stamp reads as the template placeholder', async () => {
+  const { maskedSha, maskedText } = await load('extract.mjs');
+  const template = "// harness-bootstrap shop hook (generated YYYY-MM-DD). [M] mechanism.\nconst A = 1; // [B] a\nrun();\n";
+  const install = "// harness-bootstrap shop hook (generated 2026-11-20). [M] mechanism.\nconst A = 2; // [B] a\nrun();\n";
+  assert.strictEqual(maskedSha(install, 'js'), maskedSha(template, 'js'));
+  assert.strictEqual(maskedText(install, 'js').split('\n')[0], '// harness-bootstrap shop hook (generated YYYY-MM-DD). [M] mechanism.');
+  assert.notStrictEqual(maskedSha(install.replace('run();', 'run(2);'), 'js'), maskedSha(template, 'js'));
+  const sh = '#!/bin/sh\n# harness-bootstrap ledger guard (generated 2026-01-02).\nX=1 # [B] x\n';
+  assert.strictEqual(maskedSha(sh, 'sh'), maskedSha(sh.replace('2026-01-02', 'YYYY-MM-DD'), 'sh'));
+});
+
+test('every current template with [B] extracts with no stray marker and nothing unparsed', async () => {
+  const { extractBindings, kindOf } = await load('extract.mjs');
+  const templates = currentTemplates(kindOf);
+  assert.ok(templates.length >= 30, `found ${templates.length} templates`);
+  let regions = 0;
+  for (const t of templates) {
+    if (!t.kind) {
+      assert.ok(NOT_READ[t.rel], `${t.rel} is neither read nor listed in NOT_READ`);
+      continue;
+    }
+    const x = extractBindings(t.text, { kind: t.kind });
+    assert.deepStrictEqual(x.stray, [], `${t.rel}: stray [B] markers`);
+    const unexpected = x.unparsed.filter((u) => !UNPARSED_BY_DESIGN[`${t.rel}:${u.name}`]);
+    assert.deepStrictEqual(unexpected, [], `${t.rel}: unparsed`);
+    regions += x.regions.length;
+  }
+  assert.ok(regions >= 60, `only ${regions} regions found`);
+  const guard = extractBindings(fs.readFileSync(path.join(SKILL, 'templates', 'command-guard.mjs'), 'utf8'), { kind: 'js' });
+  assert.deepStrictEqual(guard.values.EXTRA_RULES, [], 'an empty rule list is a value');
+  const due = extractBindings(fs.readFileSync(path.join(SKILL, 'templates', 'scripts', 'lib', 'harness-due-core.mjs'), 'utf8'), { kind: 'js' });
+  assert.strictEqual(typeof due.values.PHASE_OF.re, 'string', 'a regex lands as {re, flags}');
+  const docs = extractBindings(fs.readFileSync(path.join(SKILL, 'templates', 'scripts', 'check-agent-docs.mjs'), 'utf8'), { kind: 'js' });
+  assert.deepStrictEqual(docs.regions.map((r) => r.form), ['block-open']);
+  assert.strictEqual(docs.values.CONFIG.rulesDir, '.claude/rules');
+});
+
+test('history.json is current: a rebuild from its builtFrom gives the same bytes, and builtFrom is in HEAD', async () => {
+  const builtFrom = builtFromHere();
+  if (!builtFrom) return;
+  assert.notStrictEqual(git('merge-base', '--is-ancestor', builtFrom, 'HEAD'), null, `builtFrom ${builtFrom} is not an ancestor of HEAD`);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-history-'));
+  try {
+    const out = path.join(dir, 'history.json');
+    const r = spawnSync(process.execPath, [path.join(MIGRATE, 'build-history.mjs'), '--out', out], {
+      env: cleanEnv(), encoding: 'utf8', timeout: 120000,
+    });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.ok(fs.readFileSync(out).equals(fs.readFileSync(path.join(MIGRATE, 'history.json'))), `history.json differs from a rebuild from ${builtFrom.slice(0, 12)}: run node skills/harness-bootstrap/runtime/migrate/build-history.mjs`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('history.json: ASCII, under 300 KB, no template text, a sha256 per function binding', () => {
+  const bytes = fs.readFileSync(path.join(MIGRATE, 'history.json'));
+  assert.ok(bytes.length < 300 * 1024, `${bytes.length} bytes`);
+  assert.ok(!/[^\x00-\x7f]/.test(bytes.toString('latin1')), 'non-ASCII byte');
+  const history = JSON.parse(bytes.toString('utf8'));
+  assert.strictEqual(history.schema, 1);
+  assert.deepStrictEqual(Object.keys(history), ['schema', 'builtFrom', 'grants', 'templates']);
+  assert.match(history.builtFrom, /^[0-9a-f]{40}$/);
+  const shas = bytes.toString('utf8').replace(/"[0-9a-f]{64}"/g, '').match(/\b[0-9a-f]{40}\b/g) || [];
+  assert.deepStrictEqual(shas, [history.builtFrom], 'builtFrom is the one commit sha in history.json');
+  for (const byPath of Object.values(history.templates)) {
+    for (const e of Object.values(byPath)) {
+      assert.deepStrictEqual(Object.keys(e), ['defaults', 'functions', 'gates', 'maskedSha', 'unparsed', 'first']);
+      for (const h of Object.values(e.functions)) assert.match(h, /^[0-9a-f]{64}$/);
+      assert.match(e.maskedSha, /^[0-9a-f]{64}$/);
+      assert.ok(Number.isInteger(e.first) && e.first >= 1, `first ${e.first}`);
+    }
+  }
+  assert.ok(Object.values(history.templates['templates/command-guard.mjs']).some((e) => e.defaults.EXTRA_RULES), 'a rule list default is kept');
+});
+
+test('lookup finds each template at builtFrom by its own sha256, with its masked sha and defaults', async () => {
+  const { extractBindings, kindOf, maskedSha } = await load('extract.mjs');
+  const { loadHistory, lookup } = await load('history.mjs');
+  const history = loadHistory();
+  const builtFrom = builtFromHere();
+  if (!builtFrom) return;
+  const templates = templatesAt(builtFrom, kindOf);
+  assert.ok(templates.length >= 30, `${templates.length} templates with [B] at builtFrom`);
+  for (const t of templates) {
+    if (!t.kind) {
+      assert.strictEqual(lookup(history, t.rel, sha256(t.text)), null);
+      continue;
+    }
+    const entry = lookup(history, t.rel, sha256(t.text));
+    assert.ok(entry, `${t.rel}: no history entry for its sha256`);
+    assert.strictEqual(entry.maskedSha, maskedSha(t.text, t.kind), t.rel);
+    assert.deepStrictEqual(entry.defaults, JSON.parse(JSON.stringify(extractBindings(t.text, { kind: t.kind }).values)), t.rel);
+  }
+  assert.strictEqual(lookup(history, 'templates/run-gates.sh', '0'.repeat(64)), null);
+  assert.strictEqual(lookup(history, 'templates/none.mjs', '0'.repeat(64)), null);
+});
+
+test('normalizeGrant and grantOf: one form for a grant line; prose and placeholders are no grant', async () => {
+  const { normalizeGrant, grantOf, loadHistory } = await load('history.mjs');
+  const dot = String.fromCharCode(0xb7);
+  assert.strictEqual(normalizeGrant(`Grant: merge when green ${dot} push after merge;  recommendation,ledger`),
+    'Grant: merge when green . push after merge . recommendation . ledger');
+  assert.strictEqual(normalizeGrant(`\`Grant: merge clean Full ${dot} push after merge\`.`), 'Grant: merge clean Full . push after merge');
+  assert.strictEqual(grantOf('Grant: <a kickoff narrowing of the standing grant>'), null);
+  assert.strictEqual(grantOf('`Grant:` line covers it, for that run only'), null);
+  assert.strictEqual(grantOf('its `Grant:` and `Stop:` lines'), null);
+  assert.strictEqual(grantOf(`  Grant: merge when green ${dot} push after merge`), 'Grant: merge when green . push after merge');
+  const history = loadHistory();
+  const texts = history.grants.map((g) => g.text);
+  for (const g of history.grants) {
+    assert.deepStrictEqual(Object.keys(g), ['text', 'first', 'removed']);
+    assert.ok(/^Grant: [ -~]+$/.test(g.text), g.text);
+  }
+  const standing = 'Grant: merge when green . push after merge . recommendation on reversible cards';
+  const kickoff = 'Grant: merge clean Full . push after merge . recommendation on reversible P cards';
+  assert.deepStrictEqual(history.grants.find((g) => g.text === standing), { text: standing, first: 10, removed: null }, texts.join('\n'));
+  assert.deepStrictEqual(history.grants.find((g) => g.text === kickoff), { text: kickoff, first: 8, removed: 10 }, texts.join('\n'));
+});
+
+test('grantsPresentIn: a grant is present in [first, removed - 1]', async () => {
+  const { grantsPresentIn, loadHistory } = await load('history.mjs');
+  const h = { grants: [{ text: 'a', first: 8, removed: 10 }, { text: 'b', first: 10, removed: null }, { text: 'c', first: 3, removed: 4 }] };
+  assert.deepStrictEqual(grantsPresentIn(h, 10, 13), ['b']);
+  assert.deepStrictEqual(grantsPresentIn(h, 8, 9), ['a']);
+  assert.deepStrictEqual(grantsPresentIn(h, 9, 10), ['a', 'b']);
+  assert.deepStrictEqual(grantsPresentIn(h, 3, 3), ['c']);
+  assert.deepStrictEqual(grantsPresentIn(h, 4, 7), []);
+  assert.deepStrictEqual(grantsPresentIn(h, 99, 120), ['b']);
+  const real = grantsPresentIn(loadHistory(), 10, 13);
+  assert.ok(real.includes('Grant: merge when green . push after merge . recommendation on reversible cards'), real.join('\n'));
+  assert.ok(!real.some((t) => t.includes('reversible P cards')), 'the v8/v9 kickoff example is never rewritten');
+});
+
+test('matchMasked: the entries of a template whose masked text has the given sha', async () => {
+  const { maskedSha } = await load('extract.mjs');
+  const { loadHistory, matchMasked } = await load('history.mjs');
+  const h = { templates: { 'templates/x.mjs': { s1: { maskedSha: 'm' }, s2: { maskedSha: 'n' }, s0: { maskedSha: 'm' } } } };
+  assert.deepStrictEqual(matchMasked(h, 'templates/x.mjs', 'm'), ['s0', 's1']);
+  assert.deepStrictEqual(matchMasked(h, 'templates/x.mjs', 'z'), []);
+  assert.deepStrictEqual(matchMasked(h, 'templates/none.mjs', 'm'), []);
+  const history = loadHistory();
+  const builtFrom = builtFromHere();
+  if (!builtFrom) return;
+  const text = git('show', `${builtFrom}:skills/harness-bootstrap/templates/context-budget.mjs`);
+  const install = text.replace(/generated YYYY-MM-DD/, 'generated 2026-11-20').replace(/220_000\); \/\/ \[B\]/, '180_000); // [B]');
+  assert.notStrictEqual(install, text);
+  assert.ok(matchMasked(history, 'templates/context-budget.mjs', maskedSha(install, 'js')).includes(sha256(text)),
+    'an install with its own binding and date matches its template by the masked text');
+});

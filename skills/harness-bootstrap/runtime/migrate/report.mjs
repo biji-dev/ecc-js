@@ -81,6 +81,9 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
     for (const g of list(f.grants)) lines.push(`MIGRATE grants ${g.action === 'REWRITE' ? 'REWRITE' : 'KEEP'} ${g.file}:${g.line}`);
     const gi = f.gitignore || {};
     lines.push(gi.hasDaily ? 'MIGRATE gitignore OK present' : 'MIGRATE gitignore OK add .agents/harness/daily/');
+    // a files plan from before the upstream notes field has no line for it
+    const un = f.upstreamNotes;
+    if (un && typeof un === 'object') lines.push(un.exists ? 'MIGRATE files OK upstream notes present' : `MIGRATE files OK create ${un.file}`);
   }
 
   const blockers = [

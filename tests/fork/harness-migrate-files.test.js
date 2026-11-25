@@ -230,6 +230,7 @@ test('planFiles: the exact plan of a fixture install, and nothing written', asyn
       { unit: 'UNIT-3', branch: 'task/unit-3', stateFile: 'docs/plans/UNIT-3.state.md', grant: v12Line.slice('Grant:'.length).trim() },
     ],
     gitignore: { file: '.gitignore', hasDaily: false },
+    upstreamNotes: { file: 'docs/harness/upstream-notes.md', exists: false },
     blocked: [],
   });
 });
@@ -274,6 +275,38 @@ test('planFiles: invalid settings JSON is blocked; a manifest path outside the r
   assert.deepStrictEqual(plan.ownHooks, []);
   assert.deepStrictEqual(plan.grants, [{ file: 'README.md', line: 2, text: 'Grant: merge when green', action: 'KEEP' }]);
   assert.deepStrictEqual(plan.gitignore, { file: '.gitignore', hasDaily: false });
+});
+
+test('planFiles: the upstream notes file is created when missing, kept when present, and a directory there blocks', async () => {
+  const { planFiles, UPSTREAM_NOTES } = await load('files-plan.mjs');
+  const { formatPlan } = await load('report.mjs');
+  assert.strictEqual(UPSTREAM_NOTES, 'docs/harness/upstream-notes.md');
+  const manifest = { schema: 1, skillVersion: 12, entries: [] };
+
+  const none = tmpDir('notes-none');
+  put(none, 'README.md', lines('# Readme'));
+  const a = planFiles({ top: none, manifest, history: null });
+  assert.deepStrictEqual(a.upstreamNotes, { file: UPSTREAM_NOTES, exists: false });
+  assert.deepStrictEqual(a.blocked, []);
+  assert.ok(formatPlan({ manifest, bindings: {}, files: a }).lines.includes('MIGRATE files OK create docs/harness/upstream-notes.md'));
+
+  // present, and listed by the manifest as a copied file: kept, never deleted
+  const there = tmpDir('notes-there');
+  put(there, UPSTREAM_NOTES, lines('# Our notes', '- 2026-11-01 | none | x | evidence: y | cost: none | where: template'));
+  const listed = { schema: 1, entries: [{ path: UPSTREAM_NOTES, kind: 'generated', template: 'templates/upstream-notes.md' }] };
+  const b = planFiles({ top: there, manifest: listed, history: null });
+  assert.deepStrictEqual(b.upstreamNotes, { file: UPSTREAM_NOTES, exists: true });
+  assert.deepStrictEqual([b.provided, b.missing, b.kept, b.blocked], [[], [], [UPSTREAM_NOTES], []]);
+  assert.ok(formatPlan({ manifest: listed, bindings: {}, files: b }).lines.includes('MIGRATE files OK upstream notes present'));
+
+  const dir = tmpDir('notes-dir');
+  fs.mkdirSync(path.join(dir, UPSTREAM_NOTES), { recursive: true });
+  const c = planFiles({ top: dir, manifest, history: null });
+  assert.deepStrictEqual(c.upstreamNotes, { file: UPSTREAM_NOTES, exists: true });
+  assert.deepStrictEqual(c.blocked, ['docs/harness/upstream-notes.md is not a regular file']);
+  const r = formatPlan({ manifest, bindings: {}, files: c });
+  assert.strictEqual(r.ready, false);
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE BLOCKED docs/harness/upstream-notes.md is not a regular file');
 });
 
 test('isHarnessHookCommand: the five hooks under the project .claude/hooks/ only', async () => {

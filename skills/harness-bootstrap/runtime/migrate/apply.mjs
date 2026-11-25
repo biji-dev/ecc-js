@@ -1,8 +1,9 @@
 // harness-bootstrap migrate: `harness migrate --apply`. It carries out the dry-run plan of 05a/05b: writes
 // `.agents/harness.json`, moves the project's own git hooks aside, puts the v14 stubs in, removes the
 // project-level hook entries, deletes the copies the runtime now provides and the manifest, adds the
-// .gitignore daily line and rewrites standing grants. Every file it touches is snapshotted outside the
-// repository first (N9), and any failure restores that snapshot. Lines follow C6.
+// .gitignore daily line, creates docs/harness/upstream-notes.md when missing and rewrites standing grants.
+// Every file it touches is snapshotted outside the repository first (N9), and any failure restores that
+// snapshot. Lines follow C6.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -11,7 +12,7 @@ import {
 import { dirname, join } from 'node:path';
 import { checklist } from './checklist.mjs';
 import { addGitignore, editOwnHook, editSettings, rewriteGrants } from './edits.mjs';
-import { MANIFEST_PATH, STUB_HOOKS } from './files-plan.mjs';
+import { MANIFEST_PATH, STUB_HOOKS, UPSTREAM_NOTES, UPSTREAM_NOTES_TEXT } from './files-plan.mjs';
 import { recordCreated, restoreSnapshot, takeSnapshot } from './snapshot.mjs';
 
 export const HARNESS_JSON = '.agents/harness.json';
@@ -292,6 +293,24 @@ export async function applyMigration({
       lines.push('MIGRATE gitignore OK added .agents/harness/daily/');
     } else {
       lines.push('MIGRATE gitignore OK present');
+    }
+
+    // 10b. the upstream notes file: created when missing, an existing one left as it is
+    const notes = abs(top, UPSTREAM_NOTES);
+    const notesSt = lstatOf(notes);
+    if (notesSt === null) {
+      const parts = UPSTREAM_NOTES.split('/').slice(0, -1);
+      for (let i = 1; i <= parts.length; i += 1) {
+        const d = lstatOf(abs(top, parts.slice(0, i).join('/')));
+        if (d && !d.isDirectory()) throw new Error(`${parts.slice(0, i).join('/')} is not a directory`);
+      }
+      created([UPSTREAM_NOTES]); // a restore removes it and the directories it leaves empty
+      writeAtomic(notes, UPSTREAM_NOTES_TEXT, 0o644);
+      lines.push(`MIGRATE files OK created ${UPSTREAM_NOTES}`);
+    } else if (notesSt.isFile()) {
+      lines.push('MIGRATE files OK upstream notes present');
+    } else {
+      throw new Error(`${UPSTREAM_NOTES} is not a regular file`);
     }
 
     // 11. grants

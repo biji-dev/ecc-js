@@ -318,6 +318,57 @@ test('apply: a throw from writeStubs restores the tree and blocks', async () => 
   assert.strictEqual(spawnSync('git', ['-C', top, 'config', '--get', 'core.hooksPath']).status, 1, 'core.hooksPath still unset');
 });
 
+test('apply: the upstream notes file is created with exactly its text; an existing one is kept byte for byte', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { UPSTREAM_NOTES, UPSTREAM_NOTES_TEXT } = await load('files-plan.mjs');
+  const text = lines(
+    '# Upstream notes',
+    '',
+    '<!-- one line per harness problem: - YYYY-MM-DD | <unit id or none> | <what happened> | evidence: <...> | cost: <n>h or $<n> or none | where: template or bindings -->',
+  );
+  assert.strictEqual(UPSTREAM_NOTES_TEXT, text);
+
+  const { top, home, plan } = await buildRepo('notes-new');
+  assert.deepStrictEqual(plan.files.upstreamNotes, { file: UPSTREAM_NOTES, exists: false });
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  assert.strictEqual(read(top, UPSTREAM_NOTES), text);
+  assert.strictEqual((fs.statSync(path.join(top, UPSTREAM_NOTES)).mode & 0o777).toString(8), '644');
+  const at = r.lines.indexOf('MIGRATE files OK created docs/harness/upstream-notes.md');
+  assert.ok(at > r.lines.indexOf('MIGRATE gitignore OK added .agents/harness/daily/') && at < r.lines.indexOf('MIGRATE grants REWRITE AGENTS.md:4'), r.lines.join('\n'));
+
+  const kept = await buildRepo('notes-kept');
+  const own = Buffer.from('# Our own notes\r\n- 2026-11-01 | none | a stall | evidence: log | cost: 1h | where: template\r\nno newline at the end');
+  fs.mkdirSync(path.join(kept.top, 'docs', 'harness'), { recursive: true });
+  fs.writeFileSync(path.join(kept.top, UPSTREAM_NOTES), own);
+  fs.chmodSync(path.join(kept.top, UPSTREAM_NOTES), 0o600);
+  const k = await applyMigration({ top: kept.top, harnessHome: kept.home, project: 'fixture', plan: kept.plan, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(k.code, 0, k.lines.join('\n'));
+  assert.ok(k.lines.includes('MIGRATE files OK upstream notes present'), k.lines.join('\n'));
+  assert.ok(!k.lines.some(l => l.includes('created docs/harness')));
+  assert.ok(fs.readFileSync(path.join(kept.top, UPSTREAM_NOTES)).equals(own), 'the same bytes');
+  assert.strictEqual((fs.statSync(path.join(kept.top, UPSTREAM_NOTES)).mode & 0o777).toString(8), '600');
+});
+
+test('apply: a failure after the upstream notes step removes the file and the emptied docs/harness/, a docs/ there before stays', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('notes-fail');
+  put(top, 'docs/guide.md', lines('# Guide'));
+  git(top, ['add', 'docs/guide.md']);
+  git(top, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'docs']);
+  const before = walk(top);
+  // the grants step (11) comes after this one: a REWRITE line in a file that is gone throws there
+  const files = { ...plan.files, grants: [...plan.files.grants, { file: 'docs/gone.md', line: 1, text: 'Grant: x', action: 'REWRITE' }] };
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan: { ...plan, files }, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 1);
+  assert.ok(r.lines.includes('MIGRATE files OK created docs/harness/upstream-notes.md'), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED apply failed: grant file docs/gone.md is gone; restored ${r.snapshotDir}`);
+  assert.strictEqual(exists(top, 'docs/harness/upstream-notes.md'), false);
+  assert.strictEqual(exists(top, 'docs/harness'), false, 'the emptied docs/harness/ is gone');
+  assert.strictEqual(read(top, 'docs/guide.md'), lines('# Guide'), 'docs/ stays');
+  assert.deepStrictEqual(walk(top), before);
+});
+
 test('apply: the dry run after apply has nothing to do; an after-check DIFF never restores', async () => {
   const { applyMigration } = await load('apply.mjs');
   const { readManifest } = await load('manifest.mjs');

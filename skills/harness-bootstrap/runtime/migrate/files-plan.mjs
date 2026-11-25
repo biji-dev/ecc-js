@@ -1,7 +1,8 @@
 // harness-bootstrap migrate: the files half of the dry-run plan. It says which copied harness files the
 // runtime now provides, which files stay, the project's own git hooks (N8, T2), the project-level hook
 // entries in settings files (N7), the Grant: lines (DEC-16), the registry rows in flight and the
-// .gitignore daily line. It only reads: its one spawn is `git -C <top> config --get core.hooksPath`.
+// .gitignore daily line and the upstream notes file. It only reads: its one spawn is
+// `git -C <top> config --get core.hooksPath`.
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
@@ -13,6 +14,14 @@ export const SETTINGS_FILES = ['.claude/settings.json', '.codex/hooks.json', ZCO
 export const HARNESS_HOOKS = ['command-guard', 'edit-guard', 'context-budget', 'session-resume', 'leftover-processes'];
 export const STUB_HOOKS = ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push'];
 export const V14_GRANT = 'Grant: merge when green \u00b7 push after merge \u00b7 recommendation on reversible cards \u00b7 Gate 1 on its recommendation';
+// The v14 rules block cites this file; migrate creates it when missing and keeps an existing one as it is.
+export const UPSTREAM_NOTES = 'docs/harness/upstream-notes.md';
+export const UPSTREAM_NOTES_TEXT = [
+  '# Upstream notes',
+  '',
+  '<!-- one line per harness problem: - YYYY-MM-DD | <unit id or none> | <what happened> | evidence: <...> | cost: <n>h or $<n> or none | where: template or bindings -->',
+  '',
+].join('\n');
 const DEFAULT_STATE_DIR = 'docs/plans'; // the state file's format default (scope-guard.md: docs/plans/<unit>.state.md)
 const PMS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const RESERVED = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}', '(', ')', 'time', 'exec', 'command']);
@@ -467,7 +476,7 @@ function mergeBlockLines(lines) {
 
 /**
  * The files plan (see 05b): { hooksPath, provided, missing, kept, ownHooks, settings, grants, heldRows,
- * gitignore, blocked }. All paths relative to top, lists sorted in byte order. Reads only.
+ * gitignore, upstreamNotes, blocked }. All paths relative to top, lists sorted in byte order. Reads only.
  */
 export function planFiles({ top, manifest, history, gates = [], registry = '.claude/registry.md', stateDir = null }) {
   const blocked = [];
@@ -484,6 +493,7 @@ export function planFiles({ top, manifest, history, gates = [], registry = '.cla
       blocked.push(`manifest path outside the repository: ${String(e.path)}`);
       continue;
     }
+    if (rel === UPSTREAM_NOTES) continue; // never deleted: migrate keeps it, or creates it when missing
     const st = lstatOf(join(top, rel));
     if (st && !st.isDirectory()) provided.push(rel);
     else missing.push(rel);
@@ -603,6 +613,10 @@ export function planFiles({ top, manifest, history, gates = [], registry = '.cla
   const gi = readText(join(top, '.gitignore'));
   const hasDaily = gi !== null && norm(gi).split('\n').some((l) => /^\/?\.agents\/harness\/daily\/?$/.test(l.trim()));
 
+  // the upstream notes file: anything at the path counts as there; only a regular file may stand there
+  const notesSt = lstatOf(join(top, UPSTREAM_NOTES));
+  if (notesSt && !notesSt.isFile()) blocked.push(`${UPSTREAM_NOTES} is not a regular file`);
+
   return {
     hooksPath,
     provided: sortPaths(provided),
@@ -613,6 +627,7 @@ export function planFiles({ top, manifest, history, gates = [], registry = '.cla
     grants,
     heldRows,
     gitignore: { file: '.gitignore', hasDaily },
+    upstreamNotes: { file: UPSTREAM_NOTES, exists: notesSt !== null },
     blocked: [...new Set(blocked)].sort(byteOrder),
   };
 }

@@ -24,7 +24,7 @@ read it:
 | `.agents/harness.json` | the bindings: only the values that differ from the defaults, at most 150 lines |
 | `.githooks/pre-commit`, `pre-merge-commit`, `reference-transaction`, `pre-push` | four stubs that hand each hook to `harness git-hook <name>`, with `core.hooksPath` set to `.githooks`; a project's own hook is `<name>.local` beside its stub |
 | `.agents/skills/task-runner/SKILL.md` | the project page, at most 80 lines: the plan or change documents, the id shape, the product rules and one pointer to the runtime's runner |
-| the pointer block in `AGENTS.md` | one block between `harness:begin`/`harness:end` markers that sends every agent to the page and the runtime's runner |
+| the pointer block in `AGENTS.md` | one block, `harness:begin pointer` to `harness:end pointer`, that sends every agent to the page and the runtime's runner; beside it only the `rules`, `policy`, `risk-map`, `merge` and `earned` blocks |
 
 It holds no harness copy: no scripts from `templates/`, no `.claude/hooks/`, no
 generated agent, no `process.md` and no manifest. Per agent host, `harness install`

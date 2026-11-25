@@ -854,13 +854,17 @@ bindings file; `MIGRATE READY nothing to do` means the bindings file is already 
 the session's, in the same change:
 
 - **The page.** Write `.agents/skills/task-runner/SKILL.md`, or shrink the old runner
-  in place, to at most 80 lines: the plan or change documents, the id shape, the
-  product rules, and one pointer to `$HARNESS_HOME/runtime/current/reference/runner.md`.
+  in place, to at most 80 lines under three headings, `## Plan` (the plan or change
+  documents), `## Ids` (the id shape) and `## Product rules`, with one pointer to
+  `$HARNESS_HOME/runtime/current/reference/runner.md`.
   The sequence, the tiers and the gates are the runtime's and leave the page.
 - **`process.md`** folds into the page; only what is this project's stays.
 - **`AGENTS.md`.** Each `harness:begin` block the checklist names gives way to one
-  pointer block, to the page and the runtime's runner. The rules block, the stakes
-  line, the policy, the risk map and the merge block stay.
+  pointer block, `<!-- harness:begin pointer -->` to `<!-- harness:end pointer -->`,
+  naming the page and the runtime's runner. The `rules`, `policy` (with the stakes
+  line), `risk-map`, `merge` and `earned` blocks stay. What a removed block held that
+  is this project's moves to the page, `.agents/harness.json` or an upstream-notes
+  line; nothing earned is dropped.
 - **A local fix** (`localfix diff <old> <new>`): read both. A fix the runtime lacks is
   one line in `docs/harness/upstream-notes.md`, never a local edit.
 - **A function, an accepted unparsed value, an edited copy or a retired name** is not

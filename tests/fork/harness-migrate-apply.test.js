@@ -101,9 +101,10 @@ function fakeStubs({ top }) {
  * A small committed install: 3 provided files (scripts/lib/ empties, scripts/ keeps a file), an own
  * pre-commit with a `bun test` line, a settings file with one of ours and one owner hook, a .gitignore
  * and an AGENTS.md merge block holding a v12 standing grant. The plan is built with the real
- * planBindings, planFiles and formatPlan. -> { top, home, plan, v12Line }
+ * planBindings, planFiles and formatPlan. With guardCopy, .githooks/pre-merge-commit is a provided guard
+ * copy (as in a v12 or v13 install). -> { top, home, plan, v12Line }
  */
-async function buildRepo(tag) {
+async function buildRepo(tag, { guardCopy = false } = {}) {
   const { loadHistory, grantsPresentIn } = await load('history.mjs');
   const { readManifest } = await load('manifest.mjs');
   const { planBindings } = await load('bindings-plan.mjs');
@@ -125,8 +126,10 @@ async function buildRepo(tag) {
       { path: '.agents/harness-models.json', kind: 'generated', template: 'templates/harness-models.json' },
       { path: 'scripts/run-counted.mjs', kind: 'generated', template: 'templates/scripts/run-counted.mjs' },
       { path: 'scripts/lib/run-counted-core.mjs', kind: 'generated', template: 'templates/scripts/lib/run-counted-core.mjs' },
+      ...(guardCopy ? [{ path: '.githooks/pre-merge-commit', kind: 'generated', template: 'templates/harness-guard.sh' }] : []),
     ],
   });
+  if (guardCopy) put(top, '.githooks/pre-merge-commit', lines('#!/bin/sh', '# harness-bootstrap commit guard (generated).', 'exit 0'), 0o755);
   put(top, '.agents/harness-models.json', { hosts: {} });
   put(top, 'scripts/run-counted.mjs', lines('// the copied counted runner', 'process.exit(0);'), 0o755);
   put(top, 'scripts/lib/run-counted-core.mjs', lines('// the copied counted runner core', 'export const x = 1;'));
@@ -301,6 +304,19 @@ test('apply: core.hooksPath .husky blocks; a plan not ready blocks', async () =>
   assert.match(n.lines[0], /^MIGRATE BLOCKED the plan is not ready/);
   assert.deepStrictEqual(walk(top), before);
   assert.deepStrictEqual(fs.readdirSync(home), []);
+});
+
+test('apply: a provided guard copy at a stub path gives way to the real stub', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { writeStubs, stubText } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'stubs', 'index.mjs')).href);
+  const { top, home, plan } = await buildRepo('guard-copy', { guardCopy: true });
+  assert.ok(plan.files.provided.includes('.githooks/pre-merge-commit'), plan.files.provided.join(', '));
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: ({ top: t }) => writeStubs({ top: t, mainline: 'main' }) });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+  for (const n of STUBS) assert.strictEqual(read(top, `.githooks/${n}`), stubText(n, { mainline: 'main' }), n);
+  assert.strictEqual(exists(top, '.githooks/pre-merge-commit.local'), false, 'a provided copy is not an own hook');
+  assert.match(read(top, '.githooks/pre-commit.local'), /bun run lint/);
 });
 
 test('apply: a throw from writeStubs restores the tree and blocks', async () => {

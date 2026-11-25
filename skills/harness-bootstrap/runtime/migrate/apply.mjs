@@ -242,7 +242,9 @@ export async function applyMigration({
       lines.push(`MIGRATE hooks OK ${h.name} moved ${h.path} -> ${h.movesTo}${r.ok && r.changed ? `, ${r.replaced.length} lines neutralized` : ''}`);
     }
 
-    // 6. stubs, and core.hooksPath
+    // 6. stubs, and core.hooksPath. A provided copy at a stub path (an older install's guard hook) goes
+    // first: the stubs writer refuses any file that is not a stub, and the snapshot holds the copy.
+    for (const p of provided) if (STUB_HOOKS.some((n) => p === `${HOOKS_DIR}/${n}`)) removeFile(top, p);
     const stubPaths = STUB_HOOKS.map((n) => `${HOOKS_DIR}/${n}`).filter((p) => !inSnap.has(p) && !lstatOf(abs(top, p)));
     if (stubPaths.length) created(stubPaths); // a writer that throws half way leaves nothing behind
     const stubs = await writeStubs({ top });
@@ -327,10 +329,10 @@ export async function applyMigration({
     return undo(`apply failed: ${one(error && error.message)}`);
   }
 
-  // 12. after-checks: anything but OK is a DIFF, and nothing is restored
+  // 12. after-checks: a FAIL or DIFF prints as a DIFF (OK and SKIP as they are), and nothing is restored
   for (const c of list(afterChecks)) {
     const r = await runCheck(c, { top, oldDir: join(dir, 'old') });
-    if (r.status === 'OK') {
+    if (r.status === 'OK' || r.status === 'SKIP') {
       lines.push(...r.lines);
       continue;
     }

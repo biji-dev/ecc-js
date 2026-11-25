@@ -1,16 +1,17 @@
 // harness-bootstrap migrate: `harness migrate --check`, the test of a migrated repository (v14). It checks,
 // in order: the bindings, the manifest gone, the four stubs, core.hooksPath, no harness copy left, no hook
-// entry of ours left, the project page, AGENTS.md's blocks, the .gitignore daily line, the upstream notes
+// entry of ours left, no own git hook that runs a harness file that is gone, the project page, AGENTS.md's blocks, the .gitignore daily line, the upstream notes
 // and the own-agent copies. Each line is `MIGRATE check OK|DIFF|FAIL <what>`; the last is `MIGRATE READY`
 // or `MIGRATE BLOCKED <the first FAIL's what>`. DIFF never blocks. It only reads: its one spawn is git.
 import { spawnSync } from 'node:child_process';
-import { closeSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { validateBindings } from '../lib/bindings.mjs';
 import { stubsState, STUB_NAMES } from '../stubs/index.mjs';
 import { OWN_AGENTS } from '../install/copy.mjs';
 import { AGENTS_KEEP, lineCount, PAGE, PAGE_MAX_LINES, POINTER_BLOCK, PROCESS } from './checklist.mjs';
-import { isHarnessHookCommand, MANIFEST_PATH, SETTINGS_FILES, UPSTREAM_NOTES } from './files-plan.mjs';
+import { guardCallLines, isHarnessHookCommand, MANIFEST_PATH, SETTINGS_FILES, UPSTREAM_NOTES } from './files-plan.mjs';
+import { loadHistory } from './history.mjs';
 
 export const HARNESS_JSON = '.agents/harness.json';
 const HOOKS_DIR = '.githooks';
@@ -185,6 +186,66 @@ function checkHookEntries(top, r) {
   if (!n) r('OK', 'no harness hook entry left');
 }
 
+/** Template paths (`templates/...`) under dir, sorted; none when dir is missing. */
+function templatePaths(dir) {
+  const out = [];
+  const walk = (d, rel) => {
+    let ents;
+    try {
+      ents = readdirSync(d, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      if (e.isDirectory()) walk(join(d, e.name), `${rel}/${e.name}`);
+      else if (e.isFile()) out.push(`${rel}/${e.name}`);
+    }
+  };
+  walk(dir, 'templates');
+  return out.sort(byteOrder);
+}
+
+/**
+ * The paths a harness file was installed at that are gone from top: every template the history or this
+ * runtime knows, at its own path under the repository and at the usual install places.
+ */
+function gonePaths(top, runtimeDir) {
+  const keys = new Set(Object.keys(loadHistory().templates || {}));
+  if (runtimeDir) for (const k of templatePaths(join(runtimeDir, 'templates'))) keys.add(k);
+  const out = new Set();
+  for (const k of keys) {
+    const rel = k.replace(/^templates\//, '');
+    const base = rel.split('/').pop();
+    for (const p of [rel, `scripts/${base}`, `scripts/lib/${base}`, `.claude/hooks/${base}`, `${HOOKS_DIR}/${base}`]) {
+      if (!lstatOf(abs(top, p))) out.add(p);
+    }
+  }
+  return [...out].sort(byteOrder);
+}
+
+/** An own git hook (any file in the hooks dir but a current stub) that still runs a harness file that is gone. */
+function checkOwnHookCalls(top, r, stubs, runtimeDir) {
+  let ents;
+  try {
+    ents = readdirSync(abs(top, HOOKS_DIR), { withFileTypes: true });
+  } catch {
+    ents = []; // no hooks dir: the stubs check has failed already
+  }
+  const gone = gonePaths(top, runtimeDir);
+  let n = 0;
+  for (const name of ents.filter((e) => e.isFile() || e.isSymbolicLink()).map((e) => e.name).sort(byteOrder)) {
+    if (name.endsWith('.sample') || (STUB_NAMES.includes(name) && stubs && stubs[name] === 'ok')) continue;
+    const path = `${HOOKS_DIR}/${name}`;
+    const text = readText(abs(top, path));
+    if (text === null) continue;
+    for (const g of guardCallLines(text, gone, HOOKS_DIR)) {
+      r('FAIL', `hook ${path}:${g.line} runs ${g.cmd}, a harness file that is gone`);
+      n += 1;
+    }
+  }
+  if (!n) r('OK', 'no own hook runs a harness file that is gone');
+}
+
 function checkPage(top, r) {
   let fails = 0;
   const fail = (what) => {
@@ -276,7 +337,6 @@ function checkOwnAgents(top, r) {
  */
 export async function checkMigration({ top, harnessHome = null, runtimeDir = null } = {}) {
   void harnessHome;
-  void runtimeDir;
   const lines = [];
   let firstFail = null;
   const r = (status, what) => {
@@ -301,6 +361,7 @@ export async function checkMigration({ top, harnessHome = null, runtimeDir = nul
   run('hooksPath', () => checkHooksPath(top, r));
   run('copies', () => checkCopies(top, r, stubs));
   run('hook entries', () => checkHookEntries(top, r));
+  run('own hooks', () => checkOwnHookCalls(top, r, stubs, runtimeDir));
   run('page', () => checkPage(top, r));
   run('AGENTS.md', () => checkAgents(top, r));
   run('gitignore', () => checkGitignore(top, r));

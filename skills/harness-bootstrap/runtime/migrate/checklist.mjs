@@ -73,6 +73,14 @@ export function checklist({ plan, top, snapshotDir, runtimeDir } = {}) {
   }
   if (!pointer) item(`AGENTS.md: add the pointer block ${POINTER_BLOCK.begin} naming ${PAGE} and ${RUNNER_REF}`);
 
+  // an own hook outside a stub path keeps its text, so a line in it that ran a deleted harness file is the owner's
+  for (const h of list(plan && plan.files && plan.files.ownHooks)) {
+    if (h.stubPath) continue;
+    for (const g of list(h.guardCalls)) {
+      item(`${h.path}:${g.line} runs ${g.cmd}, a harness file migrate deleted: drop the line; the stubs run the guard now`);
+    }
+  }
+
   for (const x of list(b.localFixes)) {
     item(`localfix diff ${old(x.path)} ${join(runtimeDir, ...String(x.template).split('/'))}`);
   }

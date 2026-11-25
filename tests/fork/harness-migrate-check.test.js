@@ -138,6 +138,7 @@ test('check: a passing v14 repository is READY, every line in the check form', a
     'MIGRATE check OK core.hooksPath .githooks',
     'MIGRATE check OK no harness copy left',
     'MIGRATE check OK no harness hook entry left',
+    'MIGRATE check OK no own hook runs a harness file that is gone',
     `MIGRATE check OK page ${PAGE} 17 lines`,
     'MIGRATE check OK AGENTS.md pointer block, blocks kept: rules, pointer',
     'MIGRATE check OK gitignore .agents/harness/daily/',
@@ -237,6 +238,23 @@ test('check: a settings entry running the project command-guard blocks; invalid 
   assert.ok(!r.lines.some(l => l.includes(OWNER)), 'the owner entry is not named');
   put(top, '.claude/settings.json', '{ "hooks": ');
   blockedOn(await check(top), 'invalid JSON .claude/settings.json');
+});
+
+test('check: an own hook that runs a harness file that is gone blocks; an own script or a kept file does not', async () => {
+  const top = await v14Repo('dead-call');
+  put(top, '.githooks/commit-msg', lines('#!/bin/sh', 'sh .githooks/harness-guard.sh "$1" || exit 1', 'exit 0'), 0o755);
+  blockedOn(await check(top), 'hook .githooks/commit-msg:2 runs sh .githooks/harness-guard.sh "$1", a harness file that is gone');
+  // a .local hook (T2 left a line) and a call through the repository root, a template only this runtime has
+  put(top, '.githooks/commit-msg', lines('#!/bin/sh', 'exit 0'), 0o755);
+  put(top, '.githooks/pre-commit.local', lines('#!/bin/sh', 'ROOT=$(git rev-parse --show-toplevel)', 'bash "$ROOT/scripts/run-gates.sh" --since main || exit 1', 'node scripts/lib/estimate-core.mjs'), 0o755);
+  const r = await check(top);
+  blockedOn(r, 'hook .githooks/pre-commit.local:3 runs bash "$ROOT/scripts/run-gates.sh" --since main, a harness file that is gone');
+  assert.ok(r.lines.includes('MIGRATE check FAIL hook .githooks/pre-commit.local:4 runs node scripts/lib/estimate-core.mjs, a harness file that is gone'), r.lines.join('\n'));
+  // the owner's own script, a comment, and a harness name whose file the owner kept are not calls of a gone file
+  put(top, 'scripts/lint.sh', lines('#!/bin/sh', 'exit 0'), 0o755);
+  put(top, 'scripts/run-gates.sh', lines('#!/bin/sh', '# the owner\'s own gates', 'exit 0'), 0o755);
+  put(top, '.githooks/pre-commit.local', lines('#!/bin/sh', '# was: bash scripts/unit-step.mjs', 'sh scripts/lint.sh || exit 1', 'bash scripts/run-gates.sh'), 0o755);
+  ready(await check(top));
 });
 
 test('check: the page over 80 lines blocks', async () => {
@@ -351,6 +369,17 @@ test('checklist: the AGENTS.md items name only the blocks that go, and the point
     POINTER_ITEM,
   ]);
   assert.strictEqual(items[items.length - 1], 'MIGRATE checklist run harness migrate --check');
+
+  // an own hook outside a stub path keeps its harness calls: each is an item; a stub-path hook's are not (T2 edits them)
+  const ownHooks = [
+    { name: 'commit-msg', path: '.githooks/commit-msg', stubPath: false, guardCalls: [{ line: 2, cmd: 'sh .githooks/harness-guard.sh "$1"' }] },
+    { name: 'pre-commit', path: '.githooks/pre-commit', stubPath: true, guardCalls: [{ line: 3, cmd: 'sh .githooks/harness-guard.sh' }] },
+  ];
+  const hooks = checklist({ plan: { files: { ownHooks } }, top, snapshotDir: tmpDir('snap'), runtimeDir: SKILL })
+    .filter(l => l.startsWith('MIGRATE checklist .githooks/'));
+  assert.deepStrictEqual(hooks, [
+    'MIGRATE checklist .githooks/commit-msg:2 runs sh .githooks/harness-guard.sh "$1", a harness file migrate deleted: drop the line; the stubs run the guard now',
+  ]);
 
   put(top, 'AGENTS.md', agentsText(...['rules', 'pointer', 'earned'].map(block)));
   const kept = checklist({ plan: {}, top, snapshotDir: tmpDir('snap'), runtimeDir: SKILL });

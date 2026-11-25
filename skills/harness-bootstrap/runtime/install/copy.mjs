@@ -37,9 +37,12 @@ function walk(root, skipInstalled) {
   return out.sort(byteOrder);
 }
 
-/** Every regular file under skillDir, relative with `/`, in byte order; no tests, node_modules or .DS_Store. */
+/**
+ * Every regular file under skillDir, relative with `/`, in byte order; no tests, node_modules or .DS_Store,
+ * and no top-level INSTALLED.json, so an installed runtime used as the source copies to its own name.
+ */
 export function listRuntimeFiles(skillDir) {
-  return walk(skillDir, false);
+  return walk(skillDir, true);
 }
 
 /** The integer `version:` of SKILL.md's frontmatter. */

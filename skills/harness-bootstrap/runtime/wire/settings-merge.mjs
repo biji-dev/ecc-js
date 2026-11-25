@@ -7,7 +7,9 @@ import { dirname, basename, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 export const HOOK_NAMES = ['command-guard', 'edit-guard', 'context-budget', 'leftover-processes', 'session-resume'];
-const OURS = /\/bin\/harness"? hook (command-guard|edit-guard|context-budget|leftover-processes|session-resume)$/;
+// Exactly what hookCommand writes (`"<abs>/bin/harness" hook <name>`), or the same unquoted with no
+// whitespace, quote or shell metacharacter in the path; a command that only mentions such a call is the owner's.
+const OURS = /^(?:"\/[^"]*\/bin\/harness"|\/[^\s"'`$;&|<>()]*\/bin\/harness) hook (command-guard|edit-guard|context-budget|leftover-processes|session-resume)$/;
 
 // The one hook table. `matcher: EDIT` takes each host's own edit-tool matcher. `hosts` lists who takes
 // the row: context-budget stays Claude Code's (it reads Claude Code's transcript usage and compaction

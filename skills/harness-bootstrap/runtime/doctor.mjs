@@ -65,7 +65,13 @@ function checkRuntime(harnessHome) {
   const dir = path.join(harnessHome, 'runtime', v);
   if (!lstatOrNull(dir)?.isDirectory()) return [fail('runtime-current', `current points at ${v}, which is not a directory`)];
   const res = verifyRuntime(dir);
-  return [res.ok ? ok('runtime-current') : fail('runtime-current', `${v}: ${res.problems.join('; ')}`)];
+  if (!res.ok) return [fail('runtime-current', `${v}: ${res.problems.join('; ')}`)];
+  // currentVersion reads only the link's basename: the link itself must resolve to runtime/<v>.
+  const link = path.join(harnessHome, 'runtime', 'current');
+  let same = false;
+  try { same = fs.realpathSync(link) === fs.realpathSync(dir); } catch { same = false; }
+  if (!same) return [fail('runtime-current', `current points at ${fs.readlinkSync(link)}, not runtime/${v}`)];
+  return [ok('runtime-current')];
 }
 
 /** The node path baked into a shim's exec line, or null. */

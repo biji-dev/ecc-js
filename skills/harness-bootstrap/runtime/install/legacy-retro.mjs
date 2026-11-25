@@ -5,7 +5,8 @@
  *
  * darwin: the launchd job `local.harness.retro-weekly` (bootout, then its plist moves to
  * <harnessHome>/backup/, outside LaunchAgents so launchd never reloads it). linux: the crontab lines
- * that run retro-weekly.mjs (the old text is backed up to <harnessHome>/backup/ first). Other
+ * that run <copy>/retro-weekly/scripts/retro-weekly.mjs --run (the old text is backed up to
+ * <harnessHome>/backup/ first); a line that only names retro-weekly.mjs stays. Other
  * platforms: SKIP. rollback and uninstall never restore it.
  *
  * `run(cmd, args, {input})` -> {status, stdout, stderr}. Without an injected `run`, the default runner
@@ -21,7 +22,8 @@ import path from 'node:path';
 
 // The same string as scripts/lib/retro-weekly-core.mjs LABEL (that module pulls in the estimate tables).
 export const LABEL = 'local.harness.retro-weekly';
-const CRON_MARK = 'retro-weekly.mjs';
+// The old job's line (retro-weekly-core.mjs scheduleLines): the copy's script path, maybe shell-quoted, then --run.
+const CRON_JOB = /retro-weekly\/scripts\/retro-weekly\.mjs'?"? --run(?:\s|$)/;
 const P = 'INSTALL legacy-retro';
 
 function defaultRun(cmd, args, { input } = {}) {
@@ -82,7 +84,7 @@ function linux({ backupDir, dryRun, now, run }) {
   if (!listed || listed.status !== 0) return [`${P} OK none`];
   const text = String(listed.stdout ?? '');
   const lines = text.split('\n');
-  const drop = (l) => !l.trimStart().startsWith('#') && l.includes(CRON_MARK);
+  const drop = (l) => !l.trimStart().startsWith('#') && CRON_JOB.test(l);
   const n = lines.filter(drop).length;
   if (n === 0) return [`${P} OK none`];
   const dst = freePath(path.join(backupDir, `crontab.${stamp(now)}`));

@@ -61,7 +61,9 @@ export function upgradeRegistry({ harnessHome, host, readHome = readHomeOf, now 
   const repos = [];
   for (const entry of reg.repos) {
     const label = entry && (entry.project || entry.path);
-    const h = entry && typeof entry.path === 'string' ? readHome(entry.path) : null;
+    // A readable harness.json wins; else the home already recorded (an unmounted or another host's path).
+    const read = entry && typeof entry.path === 'string' ? readHome(entry.path) : null;
+    const h = read ?? (entry && typeof entry.home === 'string' && entry.home ? entry.home : null);
     if (typeof h === 'string' && h !== host) {
       lines.push(`REGISTRY DROP ${label} home ${h}`);
       continue;

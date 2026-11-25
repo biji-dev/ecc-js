@@ -454,6 +454,24 @@ test('isOurs: quoted and unquoted shim paths are ours; lookalikes are not', asyn
   for (const [command, want] of table) assert.strictEqual(isOurs(command), want, String(command));
 });
 
+test('an owner command that only mentions a shim hook call is the owner\'s: wire keeps it byte for byte', async () => {
+  const { wireAll, isOurs } = await load('index.mjs');
+  const L = layout(tmpHome());
+  const file = path.join(L.home, '.claude', 'settings.json');
+  const ownerStop = { hooks: [{ type: 'command', command: 'echo /owner/bin/harness hook session-resume' }] };
+  writeJson(file, { hooks: { Stop: [ownerStop] } });
+  const res = wireAll({ ...L, hosts: { claude: true } });
+  assert.ok(res.lines.includes('WIRE claude added 9 removed 0 unchanged 0'), res.lines.join('\n'));
+  const after = readJson(file);
+  assert.strictEqual(JSON.stringify(after.hooks.Stop[0]), JSON.stringify(ownerStop), 'the owner Stop entry changed');
+  assert.ok(fs.readFileSync(file, 'utf8').includes('"command": "echo /owner/bin/harness hook session-resume"'));
+  assert.strictEqual(isOurs('echo /owner/bin/harness hook session-resume'), false);
+  assert.strictEqual(isOurs('cd /tmp && /owner/bin/harness hook session-resume'), false);
+  assert.strictEqual(isOurs('"/owner/x" "/owner/bin/harness" hook session-resume'), false);
+  assert.strictEqual(isOurs(`"${L.shim}" hook session-resume`), true);
+  assert.strictEqual(isOurs(`${L.shim} hook session-resume`), true);
+});
+
 test('hookRows: per-host tables', async () => {
   const { hookRows } = await load('index.mjs');
   assert.strictEqual(hookRows('claude').length, 9);

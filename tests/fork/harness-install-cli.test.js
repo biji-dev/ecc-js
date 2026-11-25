@@ -165,6 +165,29 @@ test('install twice: the same <v>, current set, the old plist kept (legacy-retro
   assert.strictEqual(fs.readlinkSync(path.join(HH, 'runtime', 'current')), V);
 });
 
+test('install again with the installed copy\'s CLI: the same <v> reused, one version dir, INSTALLED <v> current', async () => {
+  const home = tmp('harness-install-cli-repeat-');
+  const hh = path.join(home, '.agents', 'harness');
+  const flags = ['install', '--host', 'mac', '--hosts', 'claude'];
+  const r1 = await harness(home, flags);
+  assert.strictEqual(r1.status, 0, r1.stdout + r1.stderr);
+  const m = last(r1.stdout).match(/^INSTALLED (14-[0-9a-f]{8}) current$/);
+  assert.ok(m, r1.stdout);
+  const v = m[1];
+  const installed = path.join(hh, 'runtime', 'current', 'runtime', 'harness.mjs');
+  const r2 = await harness(home, flags, installed);
+  assert.strictEqual(r2.status, 0, r2.stdout + r2.stderr);
+  assert.ok(linesOf(r2.stdout).includes(`INSTALL runtime ${v} reused`), r2.stdout);
+  assert.ok(!linesOf(r2.stdout).some(l => l.startsWith('INSTALL FAIL')), r2.stdout);
+  for (const out of [r1.stdout, r2.stdout]) {
+    assert.ok(linesOf(out).includes('INSTALL schedule SKIP not built'), out);
+    assert.ok(linesOf(out).some(l => l.startsWith('INSTALL legacy-retro SKIP ')), out);
+  }
+  assert.strictEqual(last(r2.stdout), `INSTALLED ${v} current`);
+  assert.deepStrictEqual(fs.readdirSync(path.join(hh, 'runtime')).sort(), [v, 'current'].sort());
+  assert.strictEqual(fs.readlinkSync(path.join(hh, 'runtime', 'current')), v);
+});
+
 test('version: the source copy and CURRENT <v>; through the shim, the installed copy', async () => {
   const r = await harness(HOME, ['version']);
   assert.strictEqual(r.status, 0, r.stderr);
@@ -344,6 +367,36 @@ test('legacy-retro linux with no crontab, or none of its lines: none, nothing wr
   const other = recorder({ 'crontab -l': { status: 0, stdout: '*/15 * * * * /usr/bin/backup-notes.sh\n# retro-weekly.mjs once\n', stderr: '' } });
   assert.deepStrictEqual(legacy.removeLegacyRetro({ home, harnessHome: hh, platform: 'linux', now: T, run: other.fn }).lines, ['INSTALL legacy-retro OK none']);
   assert.strictEqual(other.calls.length, 1);
+  assert.ok(!fs.existsSync(hh));
+});
+
+const FIND_LINE = '0 0 * * * /usr/bin/find /data -name retro-weekly.mjs -print > /tmp/r';
+
+test('legacy-retro linux: the real scheduleLines cron line goes, a line that only names retro-weekly.mjs stays', () => {
+  const home = tmp('legacy-retro-linux-real-');
+  const hh = path.join(home, '.agents', 'harness');
+  const oldHome = '/var/lib/old harness';
+  const { cron } = core.scheduleLines({
+    programArguments: ['/usr/local/bin/node', path.join(oldHome, 'retro-weekly', 'scripts', 'retro-weekly.mjs'), '--run', '--home', oldHome],
+    logFile: path.join(oldHome, 'retro-weekly', 'logs', 'retro-weekly.log'),
+  });
+  assert.ok(cron.includes("retro-weekly/scripts/retro-weekly.mjs' --run "), cron);
+  const text = `${cron}\n${FIND_LINE}\n`;
+  const rec = recorder({ 'crontab -l': { status: 0, stdout: text, stderr: '' }, 'crontab -': { status: 0, stdout: '', stderr: '' } });
+  const res = legacy.removeLegacyRetro({ home, harnessHome: hh, platform: 'linux', now: T, run: rec.fn });
+  const backup = path.join(hh, 'backup', `crontab.${STAMP}`);
+  assert.deepStrictEqual(res.lines, [`INSTALL legacy-retro OK removed 1 crontab line(s), backup ${backup}`]);
+  assert.deepStrictEqual(rec.calls[1], { cmd: 'crontab', args: ['-'], input: `${FIND_LINE}\n` });
+  assert.strictEqual(fs.readFileSync(backup, 'utf8'), text);
+});
+
+test('legacy-retro linux: a crontab with only a line that names retro-weekly.mjs is none, no crontab - call', () => {
+  const home = tmp('legacy-retro-linux-find-');
+  const hh = path.join(home, '.agents', 'harness');
+  const rec = recorder({ 'crontab -l': { status: 0, stdout: `${FIND_LINE}\n`, stderr: '' } });
+  const res = legacy.removeLegacyRetro({ home, harnessHome: hh, platform: 'linux', now: T, run: rec.fn });
+  assert.deepStrictEqual(res.lines, ['INSTALL legacy-retro OK none']);
+  assert.deepStrictEqual(rec.calls, [{ cmd: 'crontab', args: ['-l'], input: undefined }]);
   assert.ok(!fs.existsSync(hh));
 });
 

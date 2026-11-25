@@ -209,10 +209,10 @@ test('setCurrent, currentVersion, listVersions, previousVersion across two insta
   assert.ok(fs.existsSync(path.join(moved, 'runtime', 'current', 'SKILL.md')));
 });
 
-test('shim text: sh -n, shellcheck, at most 25 lines, NODE_* unset idiom', async () => {
+test('shim text: sh -n, shellcheck, at most 25 lines, NODE_* saved as HARNESS_CALLER_NODE_* then unset', async () => {
   const text = shim.shimText({ node: '/opt/node dir/bin/node', harnessHome: "/tmp/it's home" });
   assert.ok(text.split('\n').filter(Boolean).length <= 25, 'more than 25 lines');
-  assert.ok(text.includes(String.raw`for v in $(env | sed -n 's/^\(NODE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done`));
+  assert.ok(text.includes(String.raw`for v in $(env | sed -n 's/^\(NODE_[A-Za-z0-9_]*\)=.*/\1/p'); do eval "HARNESS_CALLER_$v=\"\${$v}\""; export "HARNESS_CALLER_$v"; unset "$v"; done`));
   assert.ok(text.includes(String.raw`HARNESS_HOME='/tmp/it'\''s home'`));
   assert.ok(text.includes(`exec '/opt/node dir/bin/node' "$HARNESS_RUNTIME/runtime/harness.mjs" "$@"`));
   const plain = shim.shimText({ node: '/usr/local/bin/node', harnessHome: '/home/u/.agents/harness' });
@@ -225,6 +225,11 @@ test('shim text: sh -n, shellcheck, at most 25 lines, NODE_* unset idiom', async
     fs.writeFileSync(p, body);
     const n = await run('/bin/sh', ['-n', p]);
     assert.strictEqual(n.status, 0, `sh -n failed on the ${name} shim: ${n.stderr}`);
+    const dash = which('dash', process.env.PATH);
+    if (dash) {
+      const dn = await run(dash, ['-n', p]);
+      assert.strictEqual(dn.status, 0, `dash -n failed on the ${name} shim: ${dn.stderr}`);
+    }
     if (sc) {
       const r = await run(sc, ['-s', 'sh', p]);
       assert.strictEqual(r.status, 0, `shellcheck failed on the ${name} shim:\n${r.stdout}${r.stderr}`);
@@ -233,7 +238,7 @@ test('shim text: sh -n, shellcheck, at most 25 lines, NODE_* unset idiom', async
   assert.throws(() => shim.shimText({ node: 'node', harnessHome: '/x' }), /absolute/);
 });
 
-test('shim run: NODE_* unset, args passed, HARNESS_RUNTIME exported, the hook fast path', async () => {
+test('shim run: NODE_* unset (kept as HARNESS_CALLER_NODE_*), args passed, HARNESS_RUNTIME exported, the hook fast path', async () => {
   const base = tmp('install-core-shimrun-');
   const harnessHome = path.join(base, "it's home");
   const fakeNode = path.join(base, 'fake node', 'node');
@@ -243,6 +248,7 @@ test('shim run: NODE_* unset, args passed, HARNESS_RUNTIME exported, the hook fa
     'printf \'RUNTIME:%s\\n\' "$HARNESS_RUNTIME"',
     'printf \'HHOME:%s\\n\' "$HARNESS_HOME"',
     String.raw`env | sed -n 's/^\(NODE_[A-Za-z0-9_]*\)=.*/ENV:\1/p'`,
+    String.raw`env | sed -n 's/^\(HARNESS_CALLER_NODE_[A-Za-z0-9_]*=.*\)/CALLER:\1/p'`,
     '',
   ].join('\n'), 0o755);
   const w1 = shim.writeShim({ harnessHome, node: fakeNode });
@@ -266,6 +272,32 @@ test('shim run: NODE_* unset, args passed, HARNESS_RUNTIME exported, the hook fa
   assert.ok(lines.includes(`RUNTIME:${runtime}`), r.stdout);
   assert.ok(lines.includes(`HHOME:${harnessHome}`), r.stdout);
   assert.deepStrictEqual(lines.filter(l => l.startsWith('ENV:')), [], `NODE_* reached node: ${r.stdout}`);
+  assert.deepStrictEqual(lines.filter(l => l.startsWith('CALLER:')).sort(), [
+    `CALLER:HARNESS_CALLER_NODE_OPTIONS=${env.NODE_OPTIONS}`,
+    'CALLER:HARNESS_CALLER_NODE_PATH=/nowhere',
+  ], r.stdout);
+
+  // DEC-34: the caller's NODE_OPTIONS reaches the exec'd process only as HARNESS_CALLER_NODE_OPTIONS, under
+  // /bin/sh (the shebang) and under dash; a nested call (no NODE_* left) keeps the outer value; a NODE_* set
+  // inline for the nested call wins.
+  const callerEnv = { PATH: process.env.PATH, HOME: env.HOME, NODE_OPTIONS: '--max-old-space-size=4096' };
+  const dash = which('dash', process.env.PATH);
+  const callerLines = text => text.trim().split('\n').filter(l => l.startsWith('ENV:') || l.startsWith('CALLER:'));
+  const outer = await run(w1.path, ['status'], { cwd: base, env: callerEnv });
+  assert.strictEqual(outer.status, 0, outer.stderr);
+  assert.deepStrictEqual(callerLines(outer.stdout), ['CALLER:HARNESS_CALLER_NODE_OPTIONS=--max-old-space-size=4096'], outer.stdout);
+  if (dash) {
+    const viaDash = await run(dash, [w1.path, 'status'], { cwd: base, env: callerEnv });
+    assert.strictEqual(viaDash.status, 0, viaDash.stderr);
+    assert.deepStrictEqual(callerLines(viaDash.stdout), ['CALLER:HARNESS_CALLER_NODE_OPTIONS=--max-old-space-size=4096'], viaDash.stdout);
+  }
+  const innerEnv = { PATH: callerEnv.PATH, HOME: callerEnv.HOME, HARNESS_CALLER_NODE_OPTIONS: '--max-old-space-size=4096' };
+  const inner = await run(w1.path, ['run', 'run-counted'], { cwd: base, env: innerEnv });
+  assert.strictEqual(inner.status, 0, inner.stderr);
+  assert.deepStrictEqual(callerLines(inner.stdout), ['CALLER:HARNESS_CALLER_NODE_OPTIONS=--max-old-space-size=4096'], inner.stdout);
+  const inline = await run(w1.path, ['run', 'run-counted'], { cwd: base, env: { ...innerEnv, NODE_OPTIONS: '--no-warnings' } });
+  assert.strictEqual(inline.status, 0, inline.stderr);
+  assert.deepStrictEqual(callerLines(inline.stdout), ['CALLER:HARNESS_CALLER_NODE_OPTIONS=--no-warnings'], inline.stdout);
 
   // hook with no .agents/harness.json from the cwd up to /: exit 0, node not run.
   const bare = path.join(base, 'bare', 'deep');
@@ -410,4 +442,21 @@ test('upgradeRegistry: KEEP, DROP, UNKNOWN on host mac; backup once; second run 
 
   fs.writeFileSync(path.join(hh, 'repos.json'), JSON.stringify({ schema: 3, repos: [] }));
   assert.throws(() => registry.readRegistry(hh), /unknown schema/);
+});
+
+test('upgradeRegistry: an unreadable repo keeps its recorded home (DROP when foreign); no home stays UNKNOWN', () => {
+  const missing = path.join(tmp('install-core-reg-missing-'), 'not-mounted', 'shop');
+  const hh = tmp('install-core-reg-foreign-');
+  fs.writeFileSync(path.join(hh, 'repos.json'), `${JSON.stringify({ schema: 2, repos: [{ path: missing, project: 'shop', home: 'host-b' }] }, null, 2)}\n`);
+  const r1 = registry.upgradeRegistry({ harnessHome: hh, host: 'host-a', now: T1 });
+  assert.deepStrictEqual(r1, { lines: ['REGISTRY DROP shop home host-b'], changed: true });
+  assert.deepStrictEqual(registry.readRegistry(hh).repos, [], 'the foreign entry is still in repos.json');
+  const r2 = registry.upgradeRegistry({ harnessHome: hh, host: 'host-a', now: T2 });
+  assert.deepStrictEqual(r2, { lines: [], changed: false });
+
+  const hh2 = tmp('install-core-reg-nohome-');
+  fs.writeFileSync(path.join(hh2, 'repos.json'), `${JSON.stringify({ schema: 2, repos: [{ path: missing, project: 'shop' }] }, null, 2)}\n`);
+  const r3 = registry.upgradeRegistry({ harnessHome: hh2, host: 'host-a', now: T1 });
+  assert.deepStrictEqual(r3.lines, ['REGISTRY UNKNOWN shop']);
+  assert.deepStrictEqual(registry.readRegistry(hh2).repos, [{ path: missing, project: 'shop', home: null }]);
 });

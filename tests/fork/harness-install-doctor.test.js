@@ -168,6 +168,16 @@ test('a missing current link fails runtime-current', async () => {
   assertOnlyFail(await runDoctor(h), 'runtime-current');
 });
 
+test('a dangling current link fails runtime-current even when runtime/<v> exists', async () => {
+  const h = makeHost();
+  const current = path.join(h.harnessHome, 'runtime', 'current');
+  fs.unlinkSync(current);
+  fs.symlinkSync(`../gone/${h.v}`, current);
+  assert.ok(fs.existsSync(path.join(h.harnessHome, 'runtime', h.v)), 'precondition: runtime/<v> is there');
+  const line = assertOnlyFail(await runDoctor(h), 'runtime-current');
+  assert.strictEqual(line, `DOCTOR FAIL runtime-current current points at ../gone/${h.v}, not runtime/${h.v}`);
+});
+
 test('a changed shim text fails shim', async () => {
   const h = makeHost();
   fs.appendFileSync(h.shim, '# local edit\n');

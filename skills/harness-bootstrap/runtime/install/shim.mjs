@@ -16,7 +16,11 @@ function absolute(value, what) {
   return value;
 }
 
-/** The shim text: unset NODE_*, export HARNESS_HOME and HARNESS_RUNTIME, the hook fast path, exec node. */
+/**
+ * The shim text: move each NODE_<x> to HARNESS_CALLER_NODE_<x> and unset it (DEC-34: the harness's node never
+ * sees the caller's NODE_*; a nested call finds none and leaves the outer HARNESS_CALLER_* alone), export
+ * HARNESS_HOME and HARNESS_RUNTIME, the hook fast path, exec node.
+ */
 export function shimText({ node, harnessHome }) {
   absolute(node, 'node');
   absolute(harnessHome, 'harnessHome');
@@ -27,7 +31,7 @@ export function shimText({ node, harnessHome }) {
     '#!/bin/sh',
     SHIM_HEADER,
     ...quoted,
-    String.raw`for v in $(env | sed -n 's/^\(NODE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done`,
+    String.raw`for v in $(env | sed -n 's/^\(NODE_[A-Za-z0-9_]*\)=.*/\1/p'); do eval "HARNESS_CALLER_$v=\"\${$v}\""; export "HARNESS_CALLER_$v"; unset "$v"; done`,
     `HARNESS_HOME=${shQuote(harnessHome)}`,
     'HARNESS_RUNTIME="$HARNESS_HOME/runtime/current"',
     'export HARNESS_HOME HARNESS_RUNTIME',

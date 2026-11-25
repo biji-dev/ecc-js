@@ -30,8 +30,9 @@ Wave: 0 | 1 | …
 ## Executor
 
 <codex | opus | sonnet> — from the slicing table's Executor cell; `codex` runs through
-`codex-run implement-cold`, the others as `Agent(model: …, effort: "high")`, with the
-step tag first in the description in a harness (`[EP-7 s2 r1] 01 money service`).
+`harness run codex-run implement-cold`, the others as `Agent(model: …, effort:
+"high")` (`ecc:implementer` in a harness), with the step tag first in the
+description in a harness (`[EP-7 s2 r1] 01 money service`).
 
 ## Goal
 One sentence: what this task delivers.
@@ -55,8 +56,9 @@ touches it, with its source (plan row or decision id):
 - Quote the two or three project rules this slice could break.
 
 ## Traps
-- `.agents/skills/drizzle-kit-traps/SKILL.md` — each trap skill whose library or tool
-  this task touches, by path; read it before the first edit. Or `none`.
+Traps: ecc:postgres-traps, ecc:drizzle-traps — each trap skill whose library or tool
+this task touches, a plugin one by name, a project-local one by path; read it
+before the first edit. Or `none`.
 
 ## Tool discipline
 Send independent reads and searches as parallel tool calls in one message. Read a
@@ -82,8 +84,8 @@ a single tool call.
 
 ## Executor
 
-<codex | opus | sonnet> — `codex` runs through `codex-run fix-cold`; a fix on critical
-code is `opus` unless the user's override says otherwise.
+<codex | opus | sonnet> — `codex` runs through `harness run codex-run fix-cold`; a fix
+on critical code is `opus` unless the user's override says otherwise.
 
 ## Symptom
 What goes wrong, as reported (ticket quote or repro steps).
@@ -103,7 +105,8 @@ only — no throw.
 - `src/utils/csv.test.ts` — test style
 
 ## Traps
-`none` — or, by path, each trap skill whose library or tool the fix touches.
+`none` — or, by name (a project-local one by path), each trap skill whose library
+or tool the fix touches.
 
 ## Acceptance
 - Write the regression test; run it on the CURRENT code and see it FAIL first.

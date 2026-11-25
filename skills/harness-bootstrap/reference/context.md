@@ -29,7 +29,7 @@ large file (a lockfile, a bundle, a snapshot, a 260 KB fixture once cost 65K tok
 re-read on every turn): code reading goes to a search agent that returns locations
 and quoted evidence; on a bug it never decides the cause.
 
-`[M]` **Tool discipline — copied verbatim into every generated agent file and every
+`[M]` **Tool discipline — copied verbatim into every plugin agent and every
 brief**, under a `## Tool discipline` heading (it is mechanism, so never reworded):
 
 > Each turn re-reads your whole context, so a turn is the unit of cost. Send
@@ -55,7 +55,7 @@ carries out an approved deploy runs on Sonnet (below).
 
 `[M]` **A switch line before each step**, one line, then continue:
 `Unit · Type/Tier · Step · Model · Effort · Context (figure + continue / to a subagent) · Reason`.
-Model and Effort are the host's, from `harness-host.mjs`'s first line. The main
+Model and Effort are the host's, from `harness run harness-host`'s first line. The main
 session runs at `high`. An `Effort` above `high` with no reason in the line
 is itself a finding: say so and ask the owner to lower it (`/effort high`) — a
 session left at `max` passes it to every subagent (`gate-design.md`).
@@ -164,7 +164,7 @@ settings order: managed settings, then `--settings`, then local, project and use
 `CLAUDE_CODE_AUTO_COMPACT_WINDOW` beats both; a `modelSettings` entry in a settings
 file beats the top-level key in the same file), the hook's warning
 (220K) and its margin under the window (40K; with no window set, a 260K limit), the
-base target, the state file's path. The retro
+base target, the state file's path. The week review
 re-measures them (`learning.md`).
 
 ## The budget hook — opt-in

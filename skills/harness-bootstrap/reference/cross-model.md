@@ -127,7 +127,10 @@ What it does that a bare call does not:
   value is a usage error, never a silent `on`.
 - **A weekly budget guard** — reads the CLI's own session rollouts and reserves
   non-essential kinds past a threshold (default 85%), so quota goes to the checks
-  that matter.
+  that matter. **Past 90% the wrapper switches the family** for every kind (to
+  `claude-run` where the host has it, else the Claude fallback, `degraded`) and
+  says so in one line; never a stop.
+  > Origin, the v13 week: one install's Codex meter stood at 134%.
 - **`--rules-for <files>`** appends the area rule files that apply. Codex reads
   `AGENTS.md` but not path-scoped rule folders. A missing resolver is a usage
   error, never a silent skip.
@@ -135,7 +138,7 @@ What it does that a bare call does not:
   (`commits=`, `uncommitted=`) — look at them before a fallback starts.
 - **A copy of each ok verdict** at `<ledger dir>/verdicts/<run>-<kind>.md`, named
   in the row's `verdictCopy`: `--out` usually sits in a worktree that landing
-  removes, and the retro's *Yield by step* counts the P0/P1 lines in these copies.
+  removes, and the week review's *Yield by step* counts the P0/P1 lines in these copies.
   `.codex-runs/` is ignored, so the copies stay on the machine.
 - **A landing pass reads its range.** An `adversarial` or `adversarial-frontier`
   run with `--base` gets the files of its whole `baseTree → tree` range (up to
@@ -260,7 +263,7 @@ suite, which stubs `claude` and spends nothing. It imports `lib/harness-host-cor
 - **Never inside a sandbox with no network.** It needs the network and `~/.claude`,
   which Codex's `workspace-write` sandbox blocks, so it runs only outside the sandbox,
   on an approval. Codex's approval reviewer refused that twice for a diff (above):
-  the owner approves the first run, or saves a rule for `node scripts/claude-run.mjs`
+  the owner approves the first run, or saves a rule for `harness run claude-run`
   — a machine setting, the owner's. Inside the sandbox it reads
   `CODEX_SANDBOX_NETWORK_DISABLED=1` and exits 3 at once.
   > Origin, measured on one machine: `claude -p` inside that sandbox ran 177 s, then

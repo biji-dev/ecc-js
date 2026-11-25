@@ -180,6 +180,9 @@ process question a rule answers is never asked (`gate-design.md` › Who decides
 > were process and 30% technical; the owner took the recommended option 89% of the
 > time, overrode 2 defaults in total, and answered a 124-item round — about 75 of
 > them technical — with "use your recommendation". 121 hours went to waiting.
+> Then the v13 analysis (2026-11-25): a controller invents no stop, because one
+> refused to start product while a harness unit was open; only the skill's rules
+> and the owner's apply.
 
 **Taste is not a risk tier.** A table keyed on size, blast radius and
 dependencies cannot catch a deliverable that is correct by every check and still
@@ -318,7 +321,11 @@ not something remembered.**
 > Origin: lint failed, and the next commit said *"eslint clean"* because lint and
 > commit were separate commands.
 
-**Harness changes land between runs, never during one.**
+**Harness changes land between runs, never during one.** A harness problem found
+in a run is one line in `docs/harness/upstream-notes.md`, then back to product:
+never a unit or a card (`runner.md` › The harness lane).
+> Origin, the v13 analysis (2026-11-25): in one week about half the spend, $2.0k of
+> $4.1k, went to harness work, and one install landed no product in 6.4 days.
 
 **Never hand the context to the owner: no new session, hand-off, `/compact` or
 `/clear`.** State lives in files; past the budget, update the state file, send
@@ -330,10 +337,16 @@ reading to subagents and keep working. Auto-compaction is the reset (`context.md
 
 **Start the next ready unit; never make the owner say what is next.** After a land,
 the runner announces the next ready unit in one line and starts it (`runner.md` ›
-Shape); it stops only on a command's word.
+Shape); it stops only on a command's word. Queue order: a unit that can land, the
+owner's product asks, the next ready product row, and only then a harness item
+inside its budget. A wait over 15 minutes (an owner card, host admission, a quota,
+a lock) parks the unit and the next ready product row starts (`gate-design.md` ›
+Parking a unit).
 > Origin, the v8 session study: v7 started the next unit only if the owner's
 > instruction covered it. About 12 `/clear`s chained housekeeping units by hand —
-> sweep, hygiene, follow-ups — 0–9 minutes apart.
+> sweep, hygiene, follow-ups — 0–9 minutes apart. Then the v13 analysis: harness
+> units held one install's product slot for 154 h, and a median unit spent 50–80%
+> of its wall time waiting.
 
 **A run's turn ends on a state line that names who is waiting.**
 `RUNNING — <what> (<task id>)` · `WAITING ON OWNER — <the one question>` ·
@@ -426,9 +439,11 @@ fixed or filed and counted under Defects.
 > Origin, twice in the second project: every fix pass produced a minor finding of
 > its own; the table had no arm for that, and the log said *"fix the machinery."*
 
-**A third or fourth round is not the tripwire.** `review-gate.mjs` runs the third
-as the redesign the adversarial pass reads and the fourth as the cut, never a third
-Opus review.
+**A third round is not the tripwire.** `review-gate.mjs` allows two fix rounds and
+runs the third as the cut (`gate-design.md` › Fix rounds), never a third Opus
+review; the one redesign belongs to the tripwire alone.
+> Origin, the v13 analysis (2026-11-25): one install's unit ran 6 fix rounds under
+> the old ladder, and a dependency bump wrote 3,528 record lines.
 
 **Do not ship the thresholds.** *"3× the tier median"* is mechanism; *"90
 minutes"* is a number that project earned. Generate the slot empty. If you carry

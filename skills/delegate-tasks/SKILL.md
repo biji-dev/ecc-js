@@ -38,7 +38,7 @@ What never delegates: understanding, design, **diagnosis**, triage and the commi
 **Opus and Sonnet below are Claude Code's names** for the two models every host has:
 the judgment model and the bounded one. On another host read them as that host's
 pair, and the second family as that host's (`reference/other-harnesses.md` ›
-Dispatch, by host; in a harness, `.agents/harness-models.json`).
+Dispatch, by host; in a harness, the host's `$HARNESS_HOME/host.json`).
 
 ## When to Use
 
@@ -50,7 +50,9 @@ Dispatch, by host; in a harness, `.agents/harness-models.json`).
   can be fixed **before** any executor starts.
 - **Inside a gated harness** (`harness-bootstrap`): the runner hands this skill
   each bounded segment. The run's Gate 1, under its grant, approves the slicing
-  table, which replaces this skill's own spec-index stop.
+  table, which replaces this skill's own spec-index stop. Its commands run from the
+  host's runtime (`harness gates`, `harness run <script>`); an install not yet on
+  v14 runs its own copies (`node scripts/<script>.mjs`, `bash scripts/run-gates.sh`).
 
 Handle directly instead, and say why: a single bug (diagnosis is most of the work);
 design decisions still open; tasks that must edit the same files; judgment-heavy or
@@ -81,10 +83,17 @@ exists (the `harness-bootstrap` skill's gate design), else the project's own jud
 | contract or domain logic | Opus implementer | serial |
 | critical code — never-auto categories, migrations, auth, money, the risk map's critical entries | **Opus implementer only** | **serial, never in parallel** |
 
+In a harness a Claude builder of a Build or Fix slice is the plugin agent
+`ecc:implementer` (Codex: `implementer`), on the model the table names.
+
 The second family's quota is separate from Claude's: a cold slice there costs the
 Claude quota nothing, and its review comes from Claude (a Sonnet reviewer, or the
 unit's one Opus review in a harness). In one measured milestone, cold UI slices ran on
 the Opus implementer while the second family sat at a quarter of its weekly quota.
+**A second-family meter above 90% switches the family** through the wrapper, never
+a stop, and the session says so in one line:
+`second family: codex at 92%, now claude`.
+> Origin: one install's Codex meter stood at 134% while its slices waited.
 
 **An `executor:` cell overrides the table** — `codex | opus | sonnet | auto`, per
 slice or unit-wide; the user's word beats the risk routing, which beats the default.
@@ -123,9 +132,10 @@ State the decision and the model for each role in one line before going on.
    - **Pin and ratchet tests broken by design** are listed in the spec, with the
      new expected value, or the gate reads them as regressions.
    - **Patterns to imitate**, **repo rules** quoted (in a harness:
-     `node scripts/check-agent-docs.mjs --rules-for <files>`), **traps** by path —
-     each vendor-trap skill whose library the task touches, or `none`; `--rules-for`
-     never lists one — and **copy decided, not delegated**.
+     `harness run check-agent-docs --rules-for <files>`), **traps** by name — each
+     trap skill whose library the task touches, a plugin one by its name
+     (`Traps: ecc:postgres-traps, ecc:drizzle-traps`), a project-local one by path,
+     or `none`; `--rules-for` never lists one — and **copy decided, not delegated**.
    - **Fix and control specs:** the test is shown **red on the current code first**.
    - **Check specs** never authorise edits, and their findings are typed.
 4. **Order.** Specs that create a contract or shared copy run first; dependents wait.
@@ -146,8 +156,8 @@ Templates for every kind are in `reference/spec-templates.md`.
 1. **Dispatch.** One Agent call per spec, with **`model` and `effort: "high"`
    passed explicitly** — never inherited. Parallel waves go in **one message**;
    serial slices go one at a time. In a harness the call's `description` starts with
-   the step tag, `[<unit> s<step> r<n>] <slice>` (the `harness-bootstrap` runner's step
-   markers), so the unit's cost splits by step. The executor brief:
+   the step tag, `[<unit> s<step> r<n>] <slice>` (the runner's step markers,
+   `harness run unit-step`), so the unit's cost splits by step. The executor brief:
 
    > Read `<spec path>` and implement it exactly. Read every source file it
    > references before writing code, and follow the patterns it points to. Batch
@@ -155,10 +165,12 @@ Templates for every kind are in `reference/spec-templates.md`.
    > files whole or in 150+ line ranges, never small slices. Run each
    > acceptance command in the spec and fix your work until they pass — never report
    > a check you did not run. Edit only the files in the spec's Files list. Never
-   > modify a test to make it pass. Do not commit. No host-level operations (global
-   > installs, image pulls, restarting shared services). Run the scoped tier only:
-   > `bash scripts/run-gates.sh --since <the slice's base>` where the project has
-   > it, never the FULL verify or a repository-wide suite. A script you write that
+   > modify a test to make it pass. Do not commit. No host-level operations: no
+   > image pulls or builds, no container daemon, volume, network or `system`
+   > commands, no global installs, no restarting shared services; read a Dockerfile
+   > instead of pulling its image. Run the scoped tier only:
+   > `harness gates --since <the slice's base>` where the project has a harness,
+   > never the FULL verify or a repository-wide suite. A script you write that
    > starts a shell or a server gives it its own process group (`detached: true`)
    > and kills the group (`process.kill(-pid)`) on timeout or when done. If the
    > spec contradicts the code or is missing something you need, stop and report it
@@ -180,7 +192,11 @@ Templates for every kind are in `reference/spec-templates.md`.
 3. **Check the fence with git, not the report.** `git status --porcelain -uall`
    against the spec's Files list. Without `-uall`, a new directory shows as one
    `?? src/ui/` line and hides the stray file inside it. A file outside every list
-   is a finding; revert it or fold it into a spec deliberately.
+   is a finding; revert it or fold it into a spec deliberately. Check the commits
+   too: `git log <run base>..HEAD` lists only this run's, and
+   `git diff --name-only <run base>..HEAD` stays inside the Files lists and hub
+   files. A foreign commit hides an executor's files from `git status` and brings
+   its own in unreviewed.
 4. **Gate on commands, in the main session.** Each spec's acceptance commands and the
    combined gate as **separate commands, one result line each** — never one `&&`
    chain. Errors-only output: a 382 KB green log once broke a gate that had passed.
@@ -203,8 +219,9 @@ Templates for every kind are in `reference/spec-templates.md`.
    goes into the spec — into **every** spec that carries the contract it changes, so
    they stay identical — the harness's state file and the commit message, never only
    the chat.
-7. **Fix rounds — at most three standalone.** A red gate gets a Sonnet fixer (Opus on critical
-   code) **fenced to the current slice's listed files, never a folder** — a fixer
+7. **Fix rounds — two per product slice, then the scope is cut.** A red gate gets a
+   Sonnet fixer (Opus on critical code; `ecc:implementer` in a harness)
+   **fenced to the current slice's listed files, never a folder** — a fixer
    once wrote the next wave's strings. **Review findings:** P3s never open a fix
    round — they wait for one Sonnet P3 batch, with no re-review; fix groups
    whose files do not overlap go in one brief per area; the re-review reads the fix
@@ -213,27 +230,32 @@ Templates for every kind are in `reference/spec-templates.md`.
    decides). Give it the tail of **both stdout and
    stderr**: type checkers and build orchestrators print errors to stdout. A finding
    is `verified` only when the gate is green. Count maps come from the spec. Still
-   red after three: stop and report — in a harness, `review-gate.mjs` names round 3
-   the redesign the adversarial pass reads and round 4 the cut, none asked.
+   red after two: cut the scope, none asked — the green part goes on and the unfixed
+   part becomes the next ready row (standalone: a remaining item in the report).
+   One landing-fix loop is extra.
+   > Origin: one unit ran 6 fix rounds in the v13 week.
 8. Executors that share state (one test database, one port) run in sequence, or each
    gets its own resource. **Pin the repository root** in every command.
 9. **Another session may be working in the same clone.** A file outside every list
    may be theirs: look before reverting.
    **Whether a run is still alive comes from commands, never memory:** the host's
    background-task list and each executor's task output; in a harness, the wrapper's
-   `--status` (`codex-run`, `claude-run`) and `machine-sweep --status` where it is
-   installed. A live run is never relaunched; an executor with no report is checked
-   in its task output before a re-dispatch, never two writers on one slice; a dead
-   one's partial writes are looked at first.
+   `--status` (`harness run codex-run --status`, the same for `claude-run`) and
+   `machine-sweep --status`. A live run is never relaunched; an executor with no
+   report is checked in its task output before a re-dispatch, never two writers on
+   one slice; a dead one's partial writes are looked at first.
    **Budgets end stuck runs.** Each dispatch gets a wall-clock budget, twice the
    slice's estimate and at most 45 minutes, matching the wrappers. Past it, an
    executor whose task output has not grown for 15 minutes is stopped (`TaskStop`),
    re-dispatched once with a note in its spec, then cut. A generated agent sets
-   `maxTurns`. The run's state line shows what runs: `running: <slice> <model>
-   <age> · … (quiet <m>)`, so the owner never has to ask. Wait on the host's
-   completion notice or a bounded `timeout`; never a background `until`/`while`
-   loop or `tail -f` (the command guard refuses them).
-   > Origin: 21 "is it still running?" prompts in 3 days, 4 of them real hangs.
+   `maxTurns`. **Never silent:** while a slice runs past 5 minutes the session prints
+   a heartbeat every 5 minutes, `running: <slice> <model> <age> · … (quiet <m>)`,
+   and a done notice as each slice reports; silence over 20 minutes with work in
+   flight makes it check the commands above and say what it found in one line. Wait
+   on the host's completion notice or a bounded `timeout`; never a background
+   `until`/`while` loop or `tail -f` (the command guard refuses them).
+   > Origin: 21 "is it still running?" prompts in 3 days, 4 of them real hangs;
+   > about 18 h of silent stalls in the v13 week.
 10. **The full suite stays with the session.** List it as not yet covered until it
     has run once.
 
@@ -242,19 +264,25 @@ one message, one brief per reviewer, each with its own `.review-work/<name>/`
 directory and, in a harness, the step tag in its description. Findings are typed: severity P0–P3, `file:line`, evidence, why, how to
 reproduce, introduced by this diff or pre-existing, and a proposed scope class. Every
 P0 and P1 is then **verified** — reproduced or refuted — before anyone fixes it; an
-unverifiable one stays blocking. A harness's `review-gate.mjs --tier harness`, over
-its own files only, names one cross-family reviewer and no fan-out. A harness's review workflow
+unverifiable one stays blocking. **Each reviewer reads one fixed range:** a commit,
+or a diff saved to its `.review-work/<name>/` before it starts; fix slices start
+only after every reviewer of that range has reported. A harness's auditors go by
+name: `ecc:claim-auditor`, `ecc:blast-radius-auditor`,
+`ecc:plan-conformance-auditor`, `ecc:crosscheck-auditor`. Its
+`review-gate.mjs --tier harness`, over its own files only, names one cross-family
+reviewer and no fan-out, and its review workflow
 (`.claude/workflows/review.workflow.js`) runs the same fan-out deterministically.
+> Origin: a reviewer's tree "drifted under me"; a fourth audit pass followed.
 
 **Plan specs** dispatch two planners from one brief, blind to each other — Opus and
-the second family (`codex-run plan-blind` in a harness), or Opus and ECC's
+the second family (`harness run codex-run plan-blind` in a harness), or Opus and ECC's
 `planner` when no second family exists (recorded `degraded`). The session writes the
 comparison: agree · differ, with evidence · one side only, each one-sided item
 verified in code.
 
 A Claude Code **Workflow** variant of the build loop is possible only when the user
 explicitly asks for a workflow: load the `workflow-authoring` skill and keep the same
-order, fence check, gates and three-round cap — it cannot run the gates itself, so
+order, fence check, gates and two-round cap — it cannot run the gates itself, so
 they stay in the session. Codex, ZCode and Kimi forms are in
 `reference/other-harnesses.md`.
 
@@ -262,7 +290,9 @@ they stay in the session. Codex, ZCode and Kimi forms are in
 
 - Read the full diff. Check the seams: do parts built from different specs match the
   contracts? Error handling on new paths? Tests asserting behaviour rather than
-  implementation? Nothing outside spec scope?
+  implementation? Nothing outside spec scope? A source file whose
+  `git diff --numstat` counts are `-` and `-` is binary to every reviewer: a
+  finding, fixed before review.
 - **Fix and control specs:** the test asserts the **reported symptom** and was red
   before; the root cause is addressed — no bare try/catch, no symptom-only patch.
 - **Check specs:** re-run every finding a command can decide; sample the rest.

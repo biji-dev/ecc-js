@@ -181,10 +181,10 @@ Worktree: <path, or main>
 Base: <merge-base sha>
 Claimed: <ISO time from the registry row>
 Owner wait: <e.g. 1h20m>
-Grant: <a kickoff's narrowing of the standing grant>
+Grant: <none, or a kickoff's narrowing of the standing grant's four parts>
 Stop: <the kickoff's stop line>
 Landing: <the landing check's PASS line, at step 9>
-Parked: <gate> <ISO time, while the unit is parked>
+Parked: <gate or wait> <ISO time, while the unit is parked>
 Rows: <every plan row a batched unit carries, comma-separated>
 Paths: <planned risk-map paths this unit first gave code>
 

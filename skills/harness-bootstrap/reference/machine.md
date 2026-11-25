@@ -131,6 +131,9 @@ category's directory; any other process.
 `[M]` **Admission holds a FULL verify** until the machine has `MEM_RESERVE_GB`
 available, `DISK_FLOOR_GB` free and a load under `LOAD_PER_CPU` per CPU, for up to
 `WAIT_S`; past it `run-gates.sh` exits 97, `NOT ADMITTED`, no gate run (`context.md`).
+**A refusal is never a stop:** the run re-queues, and a disk refusal first starts the
+approved sweep categories (› The machine sweep), with no owner line.
+> Origin, the v13 week: one install lost 16.5 h to disk stops.
 
 `[M]` **A FULL or snapshot run also holds a host-wide lease:** one of `[B]
 LEASE_SLOTS` slots in `~/.harness/leases/`, per user and shared by every repository on

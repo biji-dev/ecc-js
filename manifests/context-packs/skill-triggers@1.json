@@ -10,7 +10,7 @@
     "id": "hand-seeded",
     "source": "manual-curation-pending-regeneration"
   },
-  "registryDigest": "b4912b1aeb76bd6a6affff4bfff1480cdbdb446029159226004ebeb053d26518",
+  "registryDigest": "14e1891776eb7ef6197e1222c038abf4cf75f06ec9c8ff815d26ba12b0128b0a",
   "schemaVersion": 1,
   "triggers": {
     "skill:api-connector-builder": [

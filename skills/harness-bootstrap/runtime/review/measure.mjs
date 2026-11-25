@@ -486,8 +486,9 @@ function deployedCount({ c, env, run, sinceMs }, mine) {
 
 /**
  * The registry's text as of the scored day: the file at the last first-parent mainline commit at or
- * before `untilMs`, empty or not; '' when the mainline holds the file now but did not that day; the
- * working-tree file when there is no such commit or the mainline never held the file.
+ * before `untilMs`, empty or not; '' when that commit lacks the file but a mainline commit ever touched
+ * it (added later, or removed before); the working-tree file when there is no such commit or the
+ * mainline never held the file.
  */
 function registryText({ read, run, top, c, mainOk, untilMs }) {
   const rel = path.posix.normalize(String(c.registry ?? '').replace(/\\/g, '/'));
@@ -497,7 +498,7 @@ function registryText({ read, run, top, c, mainOk, untilMs }) {
       // run gives '' both for an empty file and for a failure: the size tells them apart
       const holds = (rev) => /^\d+$/.test(run(['cat-file', '-s', `${rev}:./${rel}`]).trim());
       if (holds(sha)) return run(['show', `${sha}:./${rel}`]);
-      if (holds(c.mainline)) return '';
+      if (/^[0-9a-f]{40,64}$/.test(run(['log', '-1', '--format=%H', c.mainline, '--', rel]).trim())) return '';
     }
   }
   return read(path.join(top, c.registry));

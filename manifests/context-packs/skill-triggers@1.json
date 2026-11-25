@@ -1,6 +1,6 @@
 {
   "coverage": {
-    "skills": 144,
+    "skills": 146,
     "withTriggers": 25
   },
   "generatedAt": "2026-09-24T23:51:22.784Z",
@@ -10,7 +10,7 @@
     "id": "hand-seeded",
     "source": "manual-curation-pending-regeneration"
   },
-  "registryDigest": "f554d0c90c6f07bffd6556c089087c48caa5ae730031ddf9a28d2fb5df008d03",
+  "registryDigest": "e2e294bfb24c0485ae3c4a3c9f0c1021f6b6be9328153bb9b78248c54d30fa40",
   "schemaVersion": 1,
   "triggers": {
     "skill:api-connector-builder": [

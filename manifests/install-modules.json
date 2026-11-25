@@ -759,7 +759,9 @@
       "paths": [
         "skills/coordinate-sessions",
         "skills/delegate-tasks",
+        "skills/guard-audit",
         "skills/harness-bootstrap",
+        "skills/iteration-review",
         "skills/skill-advisor"
       ],
       "targets": [

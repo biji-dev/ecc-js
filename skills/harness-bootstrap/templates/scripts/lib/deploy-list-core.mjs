@@ -15,19 +15,20 @@
  * what reviewed it, and the files to give one adversarial pass over the combined diff, before the deploy
  * is approved. A per-unit review never saw how two of these lands interact; the batch pass does.
  */
+import { b } from './bindings.mjs';
 import { LANDING_KINDS } from './review-gate-core.mjs';
 import { neverAutoCategories, neverAutoUnreadable } from './unit-record-core.mjs';
 
 // ---- [B] project bindings
 // [B] The trailer keys of a land commit's message, matched case-insensitively: the categories the unit
 // touches, and the unit id (the subject names the unit when there is none).
-export const NEVER_AUTO_KEY = 'never-auto';
-export const UNIT_KEY = 'unit';
+export const NEVER_AUTO_KEY = b('deploy-list-core', 'NEVER_AUTO_KEY', 'never-auto');
+export const UNIT_KEY = b('deploy-list-core', 'UNIT_KEY', 'unit');
 // [B] The ledger kinds that are a post-merge audit: a run of one of them whose tree is a land commit's
 // or a later commit's read that land. No ledger kind a default runner writes matches it (codex-run and
 // claude-run write the review kinds and `investigate`), so `audit:` reads `none recorded` until the install
 // binds the kind its own post-merge audit is recorded under.
-export const AUDIT_KIND = /audit|post-merge/i;
+export const AUDIT_KIND = b('deploy-list-core', 'AUDIT_KIND', /audit|post-merge/i);
 // ---- end [B]
 
 // The review kinds whose rows count: the landing check's own (review-gate-core's LANDING_KINDS).

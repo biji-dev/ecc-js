@@ -102,7 +102,7 @@ test('the shipped deploy-list suite passes with the pinned test count', () => {
   assert.strictEqual(tapCount(out, 'tests'), EXPECTED_TESTS);
 });
 
-const AUDIT_CORE = ['export const AUDIT_KIND = /audit|post-merge/i;', 'export const AUDIT_KIND = /deep-read/i;'];
+const AUDIT_CORE = ["export const AUDIT_KIND = b('deploy-list-core', 'AUDIT_KIND', /audit|post-merge/i);", "export const AUDIT_KIND = b('deploy-list-core', 'AUDIT_KIND', /deep-read/i);"];
 const AUDIT_TEST = ["const AUDIT_EXAMPLE = 'post-merge-audit';", "const AUDIT_EXAMPLE = 'deep-read';"];
 
 test('the shipped suite passes with the audit kind rebound as an install binds it', () => {
@@ -711,6 +711,36 @@ if (hasSshKeygen) {
 } else {
   console.log('  - skipped the signed-commit cases: ssh-keygen is not installed, so there is no commit to sign (the CLI flag is unpinned on this machine)');
 }
+
+
+/**
+ * `expr` (over the module namespace `m`) evaluated in a fresh node importing `rel` from the shipped scripts,
+ * with HARNESS_BINDINGS a temp file holding `doc`, or, when `doc` is null, no bindings variable at all from
+ * a temp dir outside any repository: the [B] defaults.
+ */
+function boundValue(rel, expr, doc) {
+  const env = { ...process.env };
+  for (const key of ['HARNESS_BINDINGS', 'HARNESS_BINDINGS_REF']) delete env[key];
+  const dir = tmp('bindings-');
+  if (doc !== null) {
+    env.HARNESS_BINDINGS = path.join(dir, 'harness.json');
+    fs.writeFileSync(env.HARNESS_BINDINGS, JSON.stringify(doc));
+  }
+  const url = require('url').pathToFileURL(path.join(SCRIPTS, rel)).href;
+  const code = `import * as m from ${JSON.stringify(url)};\nconst v = ${expr};\nconsole.log(JSON.stringify(v instanceof RegExp ? { re: v.source, flags: v.flags } : v));
+// importing a script runs it; only the value is asked for here
+process.exitCode = 0;`;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: dir, encoding: 'utf8', env });
+  assert.strictEqual(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout);
+}
+
+test('[B] AUDIT_KIND bound in harness.json as {re, flags} is the core\'s; without bindings, the default', () => {
+  const doc = { schema: 1, bindings: { 'deploy-list-core': { AUDIT_KIND: { re: 'deep-read', flags: 'i' } } } };
+  assert.deepStrictEqual(boundValue(CORE_REL, 'm.AUDIT_KIND', doc), { re: 'deep-read', flags: 'i' });
+  assert.strictEqual(boundValue(CORE_REL, "m.AUDIT_KIND.test('DEEP-READ')", doc), true);
+  assert.deepStrictEqual(boundValue(CORE_REL, 'm.AUDIT_KIND', null), { re: 'audit|post-merge', flags: 'i' });
+});
 
 for (const dir of cleanup) fs.rmSync(dir, { recursive: true, force: true });
 

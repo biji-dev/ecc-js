@@ -65,6 +65,51 @@ die() {
   exit 1
 }
 
+# The repository's bindings (harness v14): .agents/harness.json, read through the harness shim. A bound
+# variable replaces the block's value, a bound function name holds the function's body. With no shim (a
+# pre-v14 copy) the block above stands. A shim that reports a problem stops the script: a wrong REGISTRY
+# would hand out claimed slots, so the block's defaults never stand in for a binding that did not read.
+HARNESS_SHIM=${HARNESS_HOME:-$HOME/.agents/harness}/bin/harness
+BOUND_BY_SHIM=0
+if [ -x "$HARNESS_SHIM" ]; then
+  BOUND_BY_SHIM=1
+  bound=$("$HARNESS_SHIM" bindings --sh unit-stack REGISTRY SLOTS MIN_FREE_GB HEALTH_WAIT SLOT_VARS STACK_UP STACK_DOWN \
+    STACK_HEALTHY SLOT_ENV STACK_SERVES) || die "the bindings in .agents/harness.json have problems: run harness bindings --check"
+  eval "$bound"
+  [ -z "${SLOT_VARS+x}" ] || eval "slot_vars() {
+$SLOT_VARS
+}"
+  if [ -n "${STACK_UP+x}" ]; then
+    eval "stack_up() {
+$STACK_UP
+}"
+  else
+    stack_up() {
+      echo "unit-stack: stack_up is not bound - bind STACK_UP in .agents/harness.json (bindings.unit-stack)" >&2
+      return 1
+    }
+  fi
+  if [ -n "${STACK_DOWN+x}" ]; then
+    eval "stack_down() {
+$STACK_DOWN
+}"
+  else
+    stack_down() {
+      echo "unit-stack: stack_down is not bound - bind STACK_DOWN in .agents/harness.json (bindings.unit-stack)" >&2
+      return 1
+    }
+  fi
+  [ -z "${STACK_HEALTHY+x}" ] || eval "stack_healthy() {
+$STACK_HEALTHY
+}"
+  [ -z "${SLOT_ENV+x}" ] || eval "slot_env() {
+$SLOT_ENV
+}"
+  [ -z "${STACK_SERVES+x}" ] || eval "stack_serves() {
+$STACK_SERVES
+}"
+fi
+
 TOP=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git repository"
 cd "$TOP" || die "cannot enter $TOP"
 HERE=$(pwd -P)
@@ -93,6 +138,7 @@ served_by() {
 # A missing registry is a wrong binding, never "nothing held": that would hand out claimed slots. Callers
 # outside a command substitution call it too, so the refusal ends the script (an exit in $(...) would not).
 need_registry() {
+  [ -f "$REG" ] || [ "$BOUND_BY_SHIM" = 0 ] || die "no registry at $REG: bind registry in .agents/harness.json (the commit guard's REGISTRY)"
   [ -f "$REG" ] || die "no registry at $REG: bind REGISTRY in the [B] block of scripts/unit-stack.sh (the commit guard's REGISTRY)"
 }
 

@@ -148,6 +148,35 @@ test('mutant: --strict never exiting 1 makes the suite fail', () => {
   assert.ok(tapCount(res.stdout + res.stderr, 'fail') > 0);
 });
 
+
+/**
+ * `expr` (over the module namespace `m`) evaluated in a fresh node importing `rel` from the shipped scripts,
+ * with HARNESS_BINDINGS a temp file holding `doc`, or, when `doc` is null, no bindings variable at all from
+ * a temp dir outside any repository: the [B] defaults.
+ */
+function boundValue(rel, expr, doc) {
+  const env = { ...process.env };
+  for (const key of ['HARNESS_BINDINGS', 'HARNESS_BINDINGS_REF']) delete env[key];
+  const dir = tmp('bindings-');
+  cleanup.push(dir);
+  if (doc !== null) {
+    env.HARNESS_BINDINGS = path.join(dir, 'harness.json');
+    fs.writeFileSync(env.HARNESS_BINDINGS, JSON.stringify(doc));
+  }
+  const url = require('url').pathToFileURL(path.join(SCRIPTS, rel)).href;
+  const code = `import * as m from ${JSON.stringify(url)};\nconst v = ${expr};\nconsole.log(JSON.stringify(v instanceof RegExp ? { re: v.source, flags: v.flags } : v));
+// importing a script runs it; only the value is asked for here
+process.exitCode = 0;`;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: dir, encoding: 'utf8', env });
+  assert.strictEqual(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout);
+}
+
+test('[B] MIN_IDENT bound in harness.json is the core\'s; without bindings, the default', () => {
+  assert.strictEqual(boundValue(CORE_REL, 'm.MIN_IDENT', { schema: 1, bindings: { 'docs-drift-core': { MIN_IDENT: 7 } } }), 7);
+  assert.strictEqual(boundValue(CORE_REL, 'm.MIN_IDENT', null), 4);
+});
+
 for (const dir of cleanup) fs.rmSync(dir, { recursive: true, force: true });
 
 console.log(`\nPassed: ${passed}`);

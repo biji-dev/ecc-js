@@ -113,6 +113,37 @@ test('CLI smoke: a start and a done land in <dir>/<unit>.steps.jsonl and --list 
   assert.match(list.stdout, /^3 r1 +2026-10-26 02:00 → 02:09 {2}9m$/m);
 });
 
+
+/**
+ * `expr` (over the module namespace `m`) evaluated in a fresh node importing `rel` from the shipped scripts,
+ * with HARNESS_BINDINGS a temp file holding `doc`, or, when `doc` is null, no bindings variable at all from
+ * a temp dir outside any repository: the [B] defaults.
+ */
+function boundValue(rel, expr, doc) {
+  const env = { ...process.env };
+  for (const key of ['HARNESS_BINDINGS', 'HARNESS_BINDINGS_REF']) delete env[key];
+  const dir = tmp('bindings-');
+  cleanup.push(dir);
+  if (doc !== null) {
+    env.HARNESS_BINDINGS = path.join(dir, 'harness.json');
+    fs.writeFileSync(env.HARNESS_BINDINGS, JSON.stringify(doc));
+  }
+  const url = require('url').pathToFileURL(path.join(SCRIPTS, rel)).href;
+  const code = `import * as m from ${JSON.stringify(url)};\nconst v = ${expr};\nconsole.log(JSON.stringify(v instanceof RegExp ? { re: v.source, flags: v.flags } : v));
+// importing a script runs it; only the value is asked for here
+process.exitCode = 0;`;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: dir, encoding: 'utf8', env });
+  assert.strictEqual(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout);
+}
+
+test('[B] STEPS_DIR bound in harness.json (and through its dirs.steps alias) is the core\'s; without bindings, the default', () => {
+  const unit = { 'unit-step-core': { STEPS_DIR: 'harness/steps' } };
+  assert.strictEqual(boundValue(CORE_REL, 'm.STEPS_DIR', { schema: 1, bindings: unit }), 'harness/steps');
+  assert.strictEqual(boundValue(CORE_REL, 'm.STEPS_DIR', { schema: 1, dirs: { steps: 'work/steps' } }), 'work/steps');
+  assert.strictEqual(boundValue(CORE_REL, 'm.STEPS_DIR', null), 'docs/plans');
+});
+
 for (const dir of cleanup) fs.rmSync(dir, { recursive: true, force: true });
 
 console.log(`\nPassed: ${passed}`);

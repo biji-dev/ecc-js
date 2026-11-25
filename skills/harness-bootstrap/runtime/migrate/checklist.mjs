@@ -10,6 +10,15 @@ export const PROCESS = '.agents/skills/task-runner/process.md';
 export const PAGE_MAX_LINES = 80;
 const RUNNER_REF = '$HARNESS_HOME/runtime/current/reference/runner.md';
 const BEGIN = /<!--\s*harness:begin\s+(\S+)\s*-->/;
+// The AGENTS.md blocks v14 keeps (R1); every other `harness:begin` block gives way to the pointer block.
+export const AGENTS_KEEP = ['rules', 'policy', 'risk-map', 'merge', 'pointer', 'earned'];
+// The pointer block (R2, PROPOSED): its markers, and the paths the text between them names.
+export const POINTER_BLOCK = {
+  id: 'pointer',
+  begin: '<!-- harness:begin pointer -->',
+  end: '<!-- harness:end pointer -->',
+  names: [PAGE, 'reference/runner.md'],
+};
 
 const one = (s) => String(s).replace(/\r?\n/g, '\\n');
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -32,7 +41,7 @@ function isFile(file) {
 }
 
 /** The number of lines of a text: a final newline ends the last line, it does not start one. */
-const lineCount = (text) => (text === '' ? 0 : text.replace(/\n$/, '').split('\n').length);
+export const lineCount = (text) => (text === '' ? 0 : text.replace(/\n$/, '').split('\n').length);
 
 /**
  * The checklist lines for the session's judgment half, in DEC-3's order. `plan` is the apply plan
@@ -53,12 +62,16 @@ export function checklist({ plan, top, snapshotDir, runtimeDir } = {}) {
   if (isFile(join(top, PROCESS))) item(`${PROCESS}: fold it into the page`);
 
   const agents = readText(join(top, 'AGENTS.md'));
+  let pointer = false;
   if (agents !== null) {
     agents.split('\n').forEach((l, i) => {
       const m = BEGIN.exec(l);
-      if (m) item(`AGENTS.md:${i + 1} harness:begin ${m[1]}: replace the harness blocks with the one pointer block`);
+      if (!m) return;
+      if (m[1] === POINTER_BLOCK.id) pointer = true;
+      if (!AGENTS_KEEP.includes(m[1])) item(`AGENTS.md:${i + 1} harness:begin ${m[1]}: replace the harness blocks with the one pointer block`);
     });
   }
+  if (!pointer) item(`AGENTS.md: add the pointer block ${POINTER_BLOCK.begin} naming ${PAGE} and ${RUNNER_REF}`);
 
   for (const x of list(b.localFixes)) {
     item(`localfix diff ${old(x.path)} ${join(runtimeDir, ...String(x.template).split('/'))}`);

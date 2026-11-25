@@ -245,7 +245,8 @@ test('apply: READY, every step done, the snapshot outside the repository; restor
   }
   assert.ok(!Object.keys(walk(top)).some(p => p.includes('migrate/fixture')), 'no snapshot inside the repository');
   assert.ok(r.lines.some(l => l.startsWith('MIGRATE checklist page .agents/skills/task-runner/SKILL.md 5 lines')));
-  assert.ok(r.lines.includes('MIGRATE checklist AGENTS.md:3 harness:begin merge: replace the harness blocks with the one pointer block'));
+  assert.ok(!r.lines.some(l => l.startsWith('MIGRATE checklist AGENTS.md:3 ')), 'the merge block stays, the checklist names it not');
+  assert.ok(r.lines.includes('MIGRATE checklist AGENTS.md: add the pointer block <!-- harness:begin pointer --> naming .agents/skills/task-runner/SKILL.md and $HARNESS_HOME/runtime/current/reference/runner.md'));
 
   // restore: the tree byte-equal to before, .git untouched by the restore
   const gitBefore = walk(path.join(top, '.git'), { git: true });

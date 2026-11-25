@@ -1,0 +1,316 @@
+// harness-bootstrap migrate: `harness migrate --check`, the test of a migrated repository (v14). It checks,
+// in order: the bindings, the manifest gone, the four stubs, core.hooksPath, no harness copy left, no hook
+// entry of ours left, the project page, AGENTS.md's blocks, the .gitignore daily line, the upstream notes
+// and the own-agent copies. Each line is `MIGRATE check OK|DIFF|FAIL <what>`; the last is `MIGRATE READY`
+// or `MIGRATE BLOCKED <the first FAIL's what>`. DIFF never blocks. It only reads: its one spawn is git.
+import { spawnSync } from 'node:child_process';
+import { closeSync, lstatSync, openSync, readFileSync, readSync } from 'node:fs';
+import { join } from 'node:path';
+import { validateBindings } from '../lib/bindings.mjs';
+import { stubsState, STUB_NAMES } from '../stubs/index.mjs';
+import { OWN_AGENTS } from '../install/copy.mjs';
+import { AGENTS_KEEP, lineCount, PAGE, PAGE_MAX_LINES, POINTER_BLOCK, PROCESS } from './checklist.mjs';
+import { isHarnessHookCommand, MANIFEST_PATH, SETTINGS_FILES, UPSTREAM_NOTES } from './files-plan.mjs';
+
+export const HARNESS_JSON = '.agents/harness.json';
+const HOOKS_DIR = '.githooks';
+// The page names its three parts by heading (R3, PROPOSED); each regex is tested on one line.
+export const PAGE_HEADINGS = {
+  plan: /^#{1,6}\s+plan\b/i,
+  ids: /^#{1,6}\s+ids\b/i,
+  'product rules': /^#{1,6}\s+product rules\b/i,
+};
+// R4: a harness copy without the header line, found by its path.
+export const COPY_PATHS = [MANIFEST_PATH, '.agents/harness-models.json', 'scripts/lib/review-gate.golden.json'];
+const COPY_EXT = /\.(?:mjs|js|cjs|sh|json)$/;
+const COPY_MARK = 'harness-bootstrap';
+const BEGIN = /<!--\s*harness:begin\s+(\S+)\s*-->/;
+const END = /<!--\s*harness:end\s+(\S+)\s*-->/;
+const DAILY = new Set(['.agents/harness/daily', '.agents/harness/daily/', '/.agents/harness/daily', '/.agents/harness/daily/']);
+
+const one = (s) => String(s).replace(/\r?\n/g, '\\n');
+const abs = (top, rel) => join(top, ...rel.split('/'));
+const byteOrder = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+const norm = (text) => text.replace(/\r\n/g, '\n');
+
+function lstatOf(file) {
+  try {
+    return lstatSync(file);
+  } catch {
+    return null;
+  }
+}
+
+function isFile(file) {
+  const st = lstatOf(file);
+  return Boolean(st && st.isFile());
+}
+
+function readText(file) {
+  try {
+    return readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/** The first `n` lines of a regular file, read from at most its first 64 KiB. */
+function headLines(file, n) {
+  let fd;
+  try {
+    fd = openSync(file, 'r');
+    const buf = Buffer.alloc(65536);
+    const got = readSync(fd, buf, 0, buf.length, 0);
+    return buf.subarray(0, got).toString('utf8').split('\n').slice(0, n).join('\n');
+  } catch {
+    return '';
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** git -C top with the GIT_* environment dropped (as files-plan.mjs runs it). */
+function git(top, args) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!k.startsWith('GIT_') || /^GIT_CONFIG_(GLOBAL|NOSYSTEM|SYSTEM)$/.test(k) || k === 'GIT_CEILING_DIRECTORIES') env[k] = v;
+  }
+  const r = spawnSync('git', ['-C', top, ...args], {
+    env, encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return { status: r.error ? null : r.status, stdout: r.stdout || '', stderr: (r.error && r.error.message) || r.stderr || '' };
+}
+
+/** Every `command` string in a JSON value, at any depth. */
+function commandsOf(value, out = []) {
+  if (Array.isArray(value)) value.forEach((v) => commandsOf(v, out));
+  else if (value && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value)) {
+      if (k === 'command' && typeof v === 'string') out.push(v);
+      else commandsOf(v, out);
+    }
+  }
+  return out;
+}
+
+const parseJson = (text) => JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+
+// ---- the checks: each pushes {status, what} through r() --------------------------------------------
+
+function checkBindings(top, r) {
+  const text = readText(abs(top, HARNESS_JSON));
+  if (text === null) return r('FAIL', `bindings ${HARNESS_JSON} missing`);
+  let obj;
+  try {
+    obj = parseJson(text);
+  } catch (error) {
+    return r('FAIL', `bindings ${HARNESS_JSON} does not parse: ${error.message}`);
+  }
+  const problems = validateBindings(obj, text);
+  if (problems.length) return r('FAIL', `bindings ${problems[0]}`);
+  return r('OK', `bindings ${HARNESS_JSON}`);
+}
+
+/** The mainline harness.json names (a string or an array's first element), else main. */
+function mainlineOf(top) {
+  const text = readText(abs(top, HARNESS_JSON));
+  if (text === null) return 'main';
+  try {
+    const data = parseJson(text);
+    const v = data && typeof data === 'object' && !Array.isArray(data) ? data.mainline : undefined;
+    if (v === undefined) return 'main';
+    return Array.isArray(v) ? v[0] : v;
+  } catch {
+    return 'main';
+  }
+}
+
+function checkStubs(top, r) {
+  const state = stubsState({ top, mainline: mainlineOf(top) });
+  const bad = STUB_NAMES.filter((n) => state[n] !== 'ok');
+  for (const n of bad) {
+    r('FAIL', `stub ${HOOKS_DIR}/${n} ${state[n]}${state[n] === 'stale' ? '; harness migrate --apply rewrites it' : ''}`);
+  }
+  if (!bad.length) r('OK', `stubs ${STUB_NAMES.length} current`);
+  return state;
+}
+
+function checkHooksPath(top, r) {
+  const g = git(top, ['config', '--get', 'core.hooksPath']);
+  if (g.status !== 0 && g.status !== 1) return r('FAIL', `core.hooksPath: git config failed: ${g.stderr.trim()}`);
+  const v = g.status === 0 ? g.stdout.trim() : '';
+  if (v.replace(/\/+$/, '') === HOOKS_DIR) return r('OK', `core.hooksPath ${HOOKS_DIR}`);
+  return r('FAIL', `core.hooksPath is ${v || 'unset'}, not ${HOOKS_DIR}`);
+}
+
+/** R4: the harness copies left, by content and by the named paths. */
+function checkCopies(top, r, stubs) {
+  const g = git(top, ['ls-files', '-co', '--exclude-standard', '-z']);
+  if (g.status !== 0) return r('FAIL', `copies: git ls-files failed: ${g.stderr.trim()}`);
+  const currentStubs = new Set(STUB_NAMES.filter((n) => stubs && stubs[n] === 'ok').map((n) => `${HOOKS_DIR}/${n}`));
+  const left = new Set();
+  for (const p of new Set(g.stdout.split('\0').filter((p) => p && !p.endsWith('/')))) {
+    if (p.startsWith('docs/') || p.endsWith('.md') || currentStubs.has(p)) continue;
+    const hookDir = p.startsWith('.githooks/') || p.startsWith('.husky/');
+    if (hookDir && p.endsWith('.local')) continue;
+    if (!hookDir && !COPY_EXT.test(p)) continue;
+    if (!isFile(abs(top, p))) continue;
+    if (headLines(abs(top, p), 3).includes(COPY_MARK)) left.add(p);
+  }
+  for (const p of COPY_PATHS) if (lstatOf(abs(top, p))) left.add(p);
+  const sorted = [...left].sort(byteOrder);
+  for (const p of sorted) r('FAIL', `copy left ${p}`);
+  if (!sorted.length) r('OK', 'no harness copy left');
+}
+
+function checkHookEntries(top, r) {
+  let n = 0;
+  for (const file of SETTINGS_FILES) {
+    const text = readText(abs(top, file));
+    if (text === null) continue;
+    let obj;
+    try {
+      obj = parseJson(text);
+    } catch {
+      r('FAIL', `invalid JSON ${file}`);
+      n += 1;
+      continue;
+    }
+    for (const command of new Set(commandsOf(obj))) {
+      if (!isHarnessHookCommand(command, top)) continue;
+      r('FAIL', `hook entry left ${file}: ${command}`);
+      n += 1;
+    }
+  }
+  if (!n) r('OK', 'no harness hook entry left');
+}
+
+function checkPage(top, r) {
+  let fails = 0;
+  const fail = (what) => {
+    fails += 1;
+    r('FAIL', what);
+  };
+  const raw = readText(abs(top, PAGE));
+  if (raw === null) fail(`page ${PAGE} missing`);
+  else {
+    const page = norm(raw);
+    const n = lineCount(page);
+    if (n > PAGE_MAX_LINES) fail(`page ${n} lines, at most ${PAGE_MAX_LINES}`);
+    if (!page.includes('reference/runner.md')) fail('page names no runner pointer');
+    const lines = page.split('\n');
+    for (const [name, re] of Object.entries(PAGE_HEADINGS)) {
+      if (!lines.some((l) => re.test(l))) fail(`page has no ${name} heading`);
+    }
+    if (!fails) r('OK', `page ${PAGE} ${n} lines`);
+  }
+  if (lstatOf(abs(top, PROCESS))) fail('process.md left: fold it into the page');
+}
+
+function checkAgents(top, r) {
+  const raw = readText(abs(top, 'AGENTS.md'));
+  if (raw === null) return r('FAIL', 'AGENTS.md missing');
+  const lines = norm(raw).split('\n');
+  const unbalanced = [];
+  const left = [];
+  const blocks = [];
+  const open = new Map();
+  lines.forEach((l, i) => {
+    const b = BEGIN.exec(l);
+    if (b) {
+      const id = b[1];
+      if (open.has(id)) unbalanced.push({ line: open.get(id), what: `begin ${id}` });
+      open.set(id, i + 1);
+      if (!AGENTS_KEEP.includes(id)) left.push({ line: i + 1, id });
+    }
+    const e = END.exec(l);
+    if (e) {
+      const id = e[1];
+      if (!open.has(id)) unbalanced.push({ line: i + 1, what: `end ${id}` });
+      else {
+        blocks.push({ id, from: open.get(id), to: i + 1 });
+        open.delete(id);
+      }
+    }
+  });
+  for (const [id, line] of open) unbalanced.push({ line, what: `begin ${id}` });
+  unbalanced.sort((a, b) => a.line - b.line);
+  let fails = 0;
+  const fail = (what) => {
+    fails += 1;
+    r('FAIL', what);
+  };
+  for (const u of unbalanced) fail(`AGENTS.md:${u.line} unbalanced harness:${u.what}`);
+  for (const x of left) fail(`AGENTS.md:${x.line} harness:begin ${x.id} left`);
+  const pointer = blocks.filter((b) => b.id === POINTER_BLOCK.id).sort((a, b) => a.from - b.from)[0];
+  if (!pointer) fail('AGENTS.md has no pointer block');
+  else {
+    const inner = lines.slice(pointer.from, pointer.to - 1).join('\n');
+    for (const p of POINTER_BLOCK.names) if (!inner.includes(p)) fail(`pointer block names no ${p}`);
+  }
+  if (!fails) r('OK', `AGENTS.md pointer block, blocks kept: ${[...new Set(blocks.map((b) => b.id))].join(', ')}`);
+}
+
+function checkGitignore(top, r) {
+  const text = readText(abs(top, '.gitignore'));
+  if (text !== null && norm(text).split('\n').some((l) => DAILY.has(l.trim()))) return r('OK', 'gitignore .agents/harness/daily/');
+  return r('FAIL', 'gitignore has no .agents/harness/daily/ line');
+}
+
+function checkUpstreamNotes(top, r) {
+  const st = lstatOf(abs(top, UPSTREAM_NOTES));
+  if (st && st.isFile()) return r('OK', `upstream notes ${UPSTREAM_NOTES}`);
+  return r('FAIL', `upstream notes ${UPSTREAM_NOTES} ${st ? 'is not a regular file' : 'missing'}`);
+}
+
+function checkOwnAgents(top, r) {
+  for (const name of OWN_AGENTS) {
+    const rel = `.claude/agents/${name}.md`;
+    if (isFile(abs(top, rel))) r('DIFF', `own agent copy ${rel}: delete it once its facts are in the page; ZCode keeps it`);
+  }
+}
+
+/**
+ * Checks a migrated repository at `top`. harnessHome and runtimeDir are taken for the command's call
+ * and not read. -> {code, lines}: code 0 with a last line `MIGRATE READY`, else 1 and `MIGRATE BLOCKED <what>`.
+ */
+export async function checkMigration({ top, harnessHome = null, runtimeDir = null } = {}) {
+  void harnessHome;
+  void runtimeDir;
+  const lines = [];
+  let firstFail = null;
+  const r = (status, what) => {
+    const w = one(what);
+    lines.push(`MIGRATE check ${status} ${w}`);
+    if (status === 'FAIL' && firstFail === null) firstFail = w;
+  };
+  const run = (name, fn) => {
+    try {
+      return fn();
+    } catch (error) {
+      r('FAIL', `${name} threw: ${error && error.message}`);
+      return null;
+    }
+  };
+
+  run('bindings', () => checkBindings(top, r));
+  run('manifest', () => (lstatOf(abs(top, MANIFEST_PATH))
+    ? r('FAIL', 'manifest still present: run harness migrate --apply')
+    : r('OK', `manifest ${MANIFEST_PATH} gone`)));
+  const stubs = run('stubs', () => checkStubs(top, r));
+  run('hooksPath', () => checkHooksPath(top, r));
+  run('copies', () => checkCopies(top, r, stubs));
+  run('hook entries', () => checkHookEntries(top, r));
+  run('page', () => checkPage(top, r));
+  run('AGENTS.md', () => checkAgents(top, r));
+  run('gitignore', () => checkGitignore(top, r));
+  run('upstream notes', () => checkUpstreamNotes(top, r));
+  run('own agents', () => checkOwnAgents(top, r));
+
+  if (firstFail === null) {
+    lines.push('MIGRATE READY');
+    return { code: 0, lines };
+  }
+  lines.push(`MIGRATE BLOCKED ${firstFail}`);
+  return { code: 1, lines };
+}

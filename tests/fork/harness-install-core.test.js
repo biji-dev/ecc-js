@@ -506,3 +506,74 @@ test('registerRepo (DEC-36): ADD writes only with write; then OK by realpath; ot
   assert.strictEqual(bad.status, 'FAIL');
   assert.ok(bad.why.startsWith(`${file}: invalid JSON`), bad.why);
 });
+
+// A writer that registers one repository; with `hold` it stops inside its repos.json write until <dir>/release exists.
+const RACE_WRITER = `import fs from 'node:fs';
+const [url, hh, top, project, dir, hold] = process.argv.slice(2);
+if (hold === 'hold') {
+  const original = fs.writeFileSync;
+  fs.writeFileSync = function (file, ...rest) {
+    if (String(file).includes('repos.json.tmp-')) {
+      original(dir + '/held', '');
+      while (!fs.existsSync(dir + '/release')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+    return original.call(this, file, ...rest);
+  };
+}
+const { registerRepo } = await import(url);
+process.stdout.write(JSON.stringify(registerRepo({ harnessHome: hh, top, project, host: 'host-a', write: true })));
+`;
+
+test('registerRepo (F-20): two writers at once both land; the second waits for the first and reads its entry', async () => {
+  const hh = tmp('install-core-race-');
+  const dir = tmp('install-core-race-ctl-');
+  const [ta, tb] = ['a', 'b'].map(n => { const t = path.join(tmp(`install-core-race-${n}-`), n); fs.mkdirSync(t); return t; });
+  const other = { path: '/srv/ledger', project: 'ledger', home: 'host-b' };
+  fs.writeFileSync(path.join(hh, 'repos.json'), `${JSON.stringify({ schema: 2, repos: [other] }, null, 2)}\n`);
+  const script = path.join(dir, 'writer.mjs');
+  fs.writeFileSync(script, RACE_WRITER);
+  const url = pathToFileURL(path.join(INSTALL, 'registry.mjs')).href;
+  const pause = ms => new Promise(r => setTimeout(r, ms));
+
+  const a = run(process.execPath, [script, url, hh, ta, 'shop', dir, 'hold']);
+  for (let i = 0; i < 500 && !fs.existsSync(path.join(dir, 'held')); i += 1) await pause(20);
+  assert.ok(fs.existsSync(path.join(dir, 'held')), 'the first writer never reached its write');
+  const b = run(process.execPath, [script, url, hh, tb, 'notes', dir, 'free']);
+  await Promise.race([b, pause(1000)]); // without a lock the second writer is done by now
+  fs.writeFileSync(path.join(dir, 'release'), '');
+  const [ra, rb] = await Promise.all([a, b]);
+  for (const r of [ra, rb]) assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(JSON.parse(ra.stdout).status, 'ADD');
+  assert.strictEqual(JSON.parse(rb.stdout).status, 'ADD');
+  assert.deepStrictEqual(registry.readRegistry(hh).repos, [
+    other,
+    { path: ta, project: 'shop', home: 'host-a' },
+    { path: tb, project: 'notes', home: 'host-a' },
+  ]);
+  assert.ok(!fs.existsSync(path.join(hh, 'repos.json.lock')), 'the lock was left behind');
+});
+
+test('registerRepo, upgradeRegistry (F-20): a lock held past the wait is a FAIL that writes nothing; a plan never waits; a stale lock is taken over', () => {
+  const hh = tmp('install-core-lock-');
+  const top = path.join(tmp('install-core-lock-repo-'), 'shop');
+  fs.mkdirSync(top);
+  const lock = path.join(hh, 'repos.json.lock');
+  const reg = { harnessHome: hh, top, project: 'shop', host: 'host-a', lockWaitMs: 50 };
+  fs.mkdirSync(lock);
+
+  const held = registry.registerRepo({ ...reg, write: true });
+  assert.strictEqual(held.status, 'FAIL');
+  assert.ok(held.why.startsWith(`${lock}: held by another run`), held.why);
+  assert.ok(!fs.existsSync(path.join(hh, 'repos.json')));
+  assert.strictEqual(registry.registerRepo({ ...reg, write: false }).status, 'ADD');
+  fs.writeFileSync(path.join(hh, 'repos.json'), `${JSON.stringify({ schema: 1, repos: [{ path: top, project: 'shop' }] })}\n`);
+  assert.throws(() => registry.upgradeRegistry({ harnessHome: hh, host: 'host-a', now: T1, lockWaitMs: 50 }), /held by another run/);
+  assert.strictEqual(registry.readRegistry(hh).schema, 1);
+
+  // a lock left by a run that died long ago
+  const old = new Date(Date.now() - 10 * 60 * 1000);
+  fs.utimesSync(lock, old, old);
+  assert.deepStrictEqual(registry.upgradeRegistry({ harnessHome: hh, host: 'host-a', now: T1, lockWaitMs: 50 }).changed, true);
+  assert.strictEqual(registry.registerRepo({ ...reg, write: true }).status, 'OK');
+  assert.ok(!fs.existsSync(lock), 'the lock was left behind');
+});

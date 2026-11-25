@@ -34,6 +34,51 @@ const realOf = (p) => {
   try { return fs.realpathSync(p); } catch { return null; }
 };
 
+export const LOCK_WAIT_MS = 5000;
+export const LOCK_STALE_MS = 60 * 1000;
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * F-20: every read-modify-write of repos.json runs under <harnessHome>/repos.json.lock (a directory: mkdir is
+ * atomic), so two harness runs at once (two migrate --apply, an install) never drop each other's entry. A lock
+ * older than LOCK_STALE_MS is from a run that died and is taken over; one held past `waitMs` throws.
+ */
+function withRegistryLock(harnessHome, waitMs, fn) {
+  fs.mkdirSync(harnessHome, { recursive: true });
+  const lock = path.join(harnessHome, `${REGISTRY_FILE}.lock`);
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      fs.mkdirSync(lock);
+      break;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+    let age = null;
+    try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; } // released meanwhile
+    if (age > LOCK_STALE_MS) {
+      try { fs.rmdirSync(lock); } catch { /* another run took it over first */ }
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`${lock}: held by another run; retry when it ends, or remove the directory if no harness command runs`);
+    }
+    sleep(20);
+  }
+  try {
+    return fn();
+  } finally {
+    try { fs.rmdirSync(lock); } catch { /* already gone */ }
+  }
+}
+
+function writeRegistry(harnessHome, doc) {
+  const p = path.join(harnessHome, REGISTRY_FILE);
+  const tmp = `${p}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify(doc, null, 2)}\n`);
+  fs.renameSync(tmp, p);
+}
+
 /** The entry of `repos` whose path is `top`, compared by realpath (by the path itself when either is missing), or null. */
 export function findRepoEntry(repos, top) {
   const real = realOf(top);
@@ -48,29 +93,37 @@ export function findRepoEntry(repos, top) {
 /**
  * DEC-36: this repository's entry in a schema 2 repos.json. A repository homed on another host is never
  * registered here (SKIP); an entry already present stays as it is (OK); else ADD {path: top, project, home},
- * written (tmp and rename) only when `write` is set. Every other entry and key is kept. A schema 1 or
- * unreadable repos.json is a FAIL and is not touched. `home` is harness.json's, else this host.
+ * written (tmp and rename, read again under the registry lock) only when `write` is set; a plan takes no
+ * lock. Every other entry and key is kept. A schema 1 or unreadable repos.json, or a lock held past
+ * `lockWaitMs`, is a FAIL and nothing is written. `home` is harness.json's, else this host.
  * -> {status: 'OK'} | {status: 'ADD', entry} | {status: 'SKIP' | 'FAIL', why}
  */
-export function registerRepo({ harnessHome, top, project, home, host, write = false } = {}) {
+export function registerRepo({ harnessHome, top, project, home, host, write = false, lockWaitMs = LOCK_WAIT_MS } = {}) {
   if (!harnessHome || !top || !project) throw new Error('registerRepo needs harnessHome, top and project');
   if (typeof host !== 'string' || !host) throw new Error('registerRepo needs host');
   const h = typeof home === 'string' && home ? home : host;
   if (h !== host) return { status: 'SKIP', why: `home ${h} is not this host ${host}` };
-  let reg;
-  try { reg = readRegistry(harnessHome); } catch (err) { return { status: 'FAIL', why: err.message }; }
-  if (reg && reg.schema !== 2) return { status: 'FAIL', why: `${REGISTRY_FILE} is schema ${reg.schema}, not 2; run harness install` };
-  if (reg && findRepoEntry(reg.repos, top)) return { status: 'OK' };
-  const entry = { path: top, project, home: h };
-  if (write) {
-    const next = reg ? { ...reg, repos: [...reg.repos, entry] } : { schema: 2, repos: [entry] };
-    const p = path.join(harnessHome, REGISTRY_FILE);
-    fs.mkdirSync(harnessHome, { recursive: true });
-    const tmp = `${p}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
-    fs.renameSync(tmp, p);
+  const decide = () => {
+    let reg;
+    try { reg = readRegistry(harnessHome); } catch (err) { return { status: 'FAIL', why: err.message }; }
+    if (reg && reg.schema !== 2) return { status: 'FAIL', why: `${REGISTRY_FILE} is schema ${reg.schema}, not 2; run harness install` };
+    if (reg && findRepoEntry(reg.repos, top)) return { status: 'OK' };
+    const entry = { path: top, project, home: h };
+    return { status: 'ADD', entry, next: reg ? { ...reg, repos: [...reg.repos, entry] } : { schema: 2, repos: [entry] } };
+  };
+  if (!write) {
+    const { next, ...r } = decide();
+    return r;
   }
-  return { status: 'ADD', entry };
+  try {
+    return withRegistryLock(harnessHome, lockWaitMs, () => {
+      const { next, ...r } = decide();
+      if (r.status === 'ADD') writeRegistry(harnessHome, next);
+      return r;
+    });
+  } catch (err) {
+    return { status: 'FAIL', why: err.message };
+  }
 }
 
 function stamp(now) {
@@ -94,11 +147,17 @@ function backup(p, now) {
 
 /**
  * Bring repos.json to schema 2 on this host: entries homed elsewhere are dropped, the others get `home`
- * (null when unknown). Returns {lines, changed}; a second run changes nothing.
+ * (null when unknown). Returns {lines, changed}; a second run changes nothing. Runs under the registry lock
+ * (F-20); a lock held past `lockWaitMs` throws.
  */
-export function upgradeRegistry({ harnessHome, host, readHome = readHomeOf, now } = {}) {
+export function upgradeRegistry({ harnessHome, host, readHome = readHomeOf, now, lockWaitMs = LOCK_WAIT_MS } = {}) {
   if (!harnessHome) throw new Error('upgradeRegistry needs harnessHome');
   if (typeof host !== 'string' || !host) throw new Error('upgradeRegistry needs host');
+  if (readRegistry(harnessHome) === null) return { lines: ['REGISTRY NONE'], changed: false };
+  return withRegistryLock(harnessHome, lockWaitMs, () => upgradeLocked({ harnessHome, host, readHome, now }));
+}
+
+function upgradeLocked({ harnessHome, host, readHome, now }) {
   const reg = readRegistry(harnessHome);
   if (!reg) return { lines: ['REGISTRY NONE'], changed: false };
   const lines = [];
@@ -122,10 +181,7 @@ export function upgradeRegistry({ harnessHome, host, readHome = readHomeOf, now 
   }
   const next = { ...reg, schema: 2, repos };
   if (JSON.stringify(next) === JSON.stringify(reg)) return { lines, changed: false };
-  const p = path.join(harnessHome, REGISTRY_FILE);
-  backup(p, now);
-  const tmp = `${p}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
-  fs.renameSync(tmp, p);
+  backup(path.join(harnessHome, REGISTRY_FILE), now);
+  writeRegistry(harnessHome, next);
   return { lines, changed: true };
 }

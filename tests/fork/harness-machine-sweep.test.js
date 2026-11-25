@@ -16,7 +16,7 @@ const CORE_REL = path.join('scripts', 'lib', 'machine-sweep-core.mjs');
 const CLI_REL = path.join('scripts', 'machine-sweep.mjs');
 
 // The number of tests in the shipped suite. Adding or removing a test changes this on purpose.
-const EXPECTED_TESTS = 34;
+const EXPECTED_TESTS = 35;
 
 let passed = 0;
 let failed = 0;
@@ -160,6 +160,89 @@ test('CLI --status lists a recorded process while it runs and counts it once it 
   } finally {
     child.kill();
   }
+});
+
+// ---- v14: the harness home and repos.json schema 2 (report runs only: nothing is freed)
+
+/** A repository whose linked worktree .worktrees/done is residue: merged, with a commit of its own, idle 48 h. */
+function residueRepo(env) {
+  const repo = tmp('machine-sweep-v14-repo-');
+  cleanup.push(repo);
+  const date = new Date(Date.now() - 48 * 3_600_000);
+  const git = (args, cwd = repo) => {
+    const r = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { cwd, env: { ...env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_DATE: date.toISOString(), GIT_COMMITTER_DATE: date.toISOString() }, encoding: 'utf8', timeout: 30_000 });
+    assert.strictEqual(r.status, 0, r.stderr);
+  };
+  git(['init', '-q', '-b', 'main']);
+  fs.writeFileSync(path.join(repo, '.gitignore'), '.worktrees/\n');
+  git(['add', '.']);
+  git(['commit', '-q', '-m', 'init']);
+  const dir = path.join(repo, '.worktrees', 'done');
+  git(['worktree', 'add', '-q', '-b', 'task/done', dir, 'main']);
+  fs.writeFileSync(path.join(dir, 'done.txt'), 'done');
+  git(['add', '.'], dir);
+  git(['commit', '-q', '-m', 'done'], dir);
+  git(['merge', '-q', '--no-ff', '-m', 'Merge task/done', 'task/done']);
+  for (const p of [path.join(dir, '.git'), path.join(repo, '.git', 'worktrees', 'done', 'logs', 'HEAD')]) fs.utimesSync(p, date, date);
+  return { repo, worktree: dir };
+}
+
+/** A temp HOME (this run's own home, so not foreign), a temp HARNESS_HOME outside it, and a quiet lsof. */
+function v14Env() {
+  const env = hermeticEnv(cleanup);
+  const harness = tmp('machine-sweep-harness-home-');
+  const bin = tmp('machine-sweep-quiet-');
+  cleanup.push(harness, bin);
+  fs.writeFileSync(path.join(bin, 'lsof'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  return { env: { ...env, HARNESS_HOME: harness, PATH: `${bin}${path.delimiter}${env.PATH}` }, harness };
+}
+
+function worktreesReport(env, extra = []) {
+  const res = spawnSync(process.execPath, [path.join(SKILL, CLI_REL), '--json', '--only', 'worktrees', ...extra], { cwd: env.HOME, encoding: 'utf8', env, timeout: 120_000 });
+  assert.strictEqual(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout).categories.find((c) => c.id === 'worktrees');
+}
+
+test('v14: repos.json schema 2 in $HARNESS_HOME plans only the worktrees of this host (host.json) and writes nothing', () => {
+  const { env, harness } = v14Env();
+  const here = residueRepo(env);
+  const there = residueRepo(env);
+  fs.writeFileSync(path.join(harness, 'host.json'), JSON.stringify({ schema: 1, host: 'host-a', models: {} }));
+  fs.writeFileSync(path.join(harness, 'repos.json'), JSON.stringify({ schema: 2, repos: [{ path: here.repo, project: 'shop', home: 'host-a' }, { path: there.repo, project: 'ledger', home: 'host-b' }] }));
+  const before = fs.readdirSync(harness).sort();
+  const wt = worktreesReport(env);
+  assert.deepStrictEqual(wt.plan, [`git -C ${here.repo} worktree remove ${here.worktree}`], JSON.stringify(wt));
+  assert.match(wt.detail, /^remove \.worktrees\/done; 1 on another host$/);
+  assert.deepStrictEqual(fs.readdirSync(harness).sort(), before, 'a report writes nothing');
+  assert.deepStrictEqual(fs.readdirSync(env.HOME), [], 'nothing under HOME either');
+  assert.ok(fs.existsSync(here.worktree) && fs.existsSync(there.worktree));
+  // no host.json: no entry is skipped
+  fs.rmSync(path.join(harness, 'host.json'));
+  assert.strictEqual(worktreesReport(env).plan.length, 2);
+  // HARNESS_HOME is this machine's: another --home reads its own .agents/harness, here none
+  const other = tmp('machine-sweep-other-home-');
+  cleanup.push(other);
+  assert.match(worktreesReport(env, ['--home', other]).absent, /^no registered repository \(~\/\.agents\/harness\/repos\.json\)$/);
+  // and without the variable, <HOME>/.agents/harness, here none
+  const plain = { ...env };
+  delete plain.HARNESS_HOME;
+  assert.match(worktreesReport(plain).absent, /^no registered repository/);
+});
+
+test('v14: a repos.json schema 1 still plans every entry; an unknown schema plans nothing and names it', () => {
+  const { env, harness } = v14Env();
+  const here = residueRepo(env);
+  fs.writeFileSync(path.join(harness, 'host.json'), JSON.stringify({ schema: 1, host: 'host-a', models: {} }));
+  fs.writeFileSync(path.join(harness, 'repos.json'), JSON.stringify({ schema: 1, repos: [{ path: here.repo, project: 'shop', home: 'host-b' }] }));
+  assert.strictEqual(worktreesReport(env).plan.length, 1, 'schema 1 names no host');
+  fs.writeFileSync(path.join(harness, 'repos.json'), JSON.stringify({ schema: 3, repos: [{ path: here.repo, project: 'shop' }] }));
+  const wt = worktreesReport(env);
+  assert.deepStrictEqual(wt.plan, []);
+  assert.match(wt.absent, /^repos\.json has unknown schema 3 \(.+repos\.json\): no worktree planned$/);
+  const text = spawnSync(process.execPath, [path.join(SKILL, CLI_REL), '--only', 'worktrees'], { cwd: env.HOME, encoding: 'utf8', env, timeout: 120_000 });
+  assert.strictEqual(text.status, 0, text.stderr);
+  assert.match(text.stdout, /^worktrees +- +absent: repos\.json has unknown schema 3 /m);
+  assert.ok(fs.existsSync(here.worktree));
 });
 
 for (const dir of cleanup) fs.rmSync(dir, { recursive: true, force: true });

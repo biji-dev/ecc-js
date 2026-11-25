@@ -420,6 +420,17 @@ test("standingGrant reads the merge block's Grant: and Push deploys: lines, the 
   assert.deepStrictEqual(got[5], { grant: null, pushDeploys: null });
 });
 
+// DEC-16: the v14 standing grant has a fourth part (runtime/migrate/files-plan.mjs V14_GRANT)
+const STANDING_V14 = ['merge when green', 'push after merge', 'recommendation on reversible cards', 'Gate 1 on its recommendation'].join(` ${String.fromCodePoint(0xb7)} `);
+
+test('the four-part v14 grant is echoed whole, under the clip', () => {
+  const { main } = checkout();
+  put(main, 'AGENTS.md', mergeBlock(`Grant: ${STANDING_V14}`, 'Push deploys: yes'));
+  put(main, '.claude/registry.md', registry());
+  assert.ok(STANDING_V14.length < 160, `${STANDING_V14.length} characters`);
+  assert.strictEqual(source(main, 'compact').split('\n')[1], `standing grant (AGENTS.md \u203a merge): ${STANDING_V14}; push deploys: yes`);
+});
+
 test('the standing grant line sits right after the first line, on every source, and with no row on a compaction', () => {
   const { main } = checkout();
   put(main, 'AGENTS.md', mergeBlock(`Grant: ${STANDING}`, 'Push deploys: no'));

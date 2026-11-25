@@ -1,5 +1,5 @@
 /**
- * Tests for the harness-bootstrap weekly retro job (skills/harness-bootstrap/scripts/retro-weekly.mjs):
+ * Tests for the harness-bootstrap retro export, by hand since v14 (skills/harness-bootstrap/scripts/retro-weekly.mjs):
  * runs the shipped node:test suite hermetically, then proves it can fail by mutating the script.
  */
 
@@ -16,7 +16,7 @@ const CORE_REL = path.join('scripts', 'lib', 'retro-weekly-core.mjs');
 const CLI_REL = path.join('scripts', 'retro-weekly.mjs');
 
 // The number of tests in the shipped suite. Adding or removing a test changes this on purpose.
-const EXPECTED_TESTS = 27;
+const EXPECTED_TESTS = 22;
 
 let passed = 0;
 let failed = 0;
@@ -37,12 +37,13 @@ function tmp(prefix) {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
-/** Env with a fresh HOME and no GIT_* variable. */
+/** Env with a fresh HOME and HARNESS_HOME and no GIT_* variable. */
 function hermeticEnv(cleanup) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
   env.HOME = tmp('retro-weekly-suite-home-');
-  cleanup.push(env.HOME);
+  env.HARNESS_HOME = tmp('retro-weekly-suite-hh-');
+  cleanup.push(env.HOME, env.HARNESS_HOME);
   return env;
 }
 
@@ -91,26 +92,15 @@ test('the shipped retro-weekly suite passes with the pinned test count', () => {
   assert.strictEqual(tapCount(out, 'tests'), EXPECTED_TESTS);
 });
 
-mutantFails('running the review without --restricted', "    '--restricted',\n", '');
-mutantFails('a fixed $50 cap', "    String(budget),\n", "    '50',\n");
-mutantFails('reading an error result as proposals', "if (r.is_error || r.subtype !== 'success' || typeof r.result !== 'string'", "if (typeof r.result !== 'string'");
 mutantFails('taking a manifest role outside the repository', "typeof roleValue === 'string' && safe(roleValue)", "typeof roleValue === 'string'");
-mutantFails('dropping the escape of quotes in the notice', "replace(/[\\\\\"]/g, '\\\\$&')", "replace(/^$/g, '')");
-mutantFails('running the review outside retro/', '    cwd: retroDir,\n    encoding', '    cwd: path.dirname(retroDir),\n    encoding', CLI_REL);
-mutantFails('a dry run that exports', '  if (opts.dryRun) return dryRun({ opts, reg, retroDir, week, claude });\n', '', CLI_REL);
-mutantFails('a cron line that redirects into a log directory that may not exist', 'mkdir -p ${shq(path.dirname(logFile))} && ', '');
-mutantFails('a cron line without the Claude Code config directory', "configDir ? `CLAUDE_CONFIG_DIR=${shq(configDir)} ` : ''", "''");
-mutantFails('a Windows task without the Claude Code config directory', "...(configDir ? ['--config-dir', configDir] : [])", '');
-mutantFails('a LaunchAgent without the Codex home', "codexHome ? `<key>CODEX_HOME</key><string>${xml(codexHome)}</string>` : ''", "''");
-mutantFails('a cron line without the Codex home', "codexHome ? `CODEX_HOME=${shq(codexHome)} ` : ''", "''");
-mutantFails('a Windows task without the Codex home', "...(codexHome ? ['--codex-home', codexHome] : [])", '');
+mutantFails('a dry run that exports', '  if (opts.dryRun) return dryRun({ repos, note, retroDir, week });\n', '', CLI_REL);
 mutantFails('--codex-home read and dropped', '  if (opts.codexHome) process.env.CODEX_HOME = path.resolve(opts.codexHome);\n', '', CLI_REL);
-mutantFails('a schedule that ignores CODEX_HOME', 'process.env.CODEX_HOME ? path.resolve(process.env.CODEX_HOME) : null', 'null', CLI_REL);
 mutantFails('--config-dir read and dropped', '  if (opts.configDir) process.env.CLAUDE_CONFIG_DIR = path.resolve(opts.configDir);\n', '', CLI_REL);
 mutantFails('reading the transcripts from ~/.claude whatever CLAUDE_CONFIG_DIR says', "path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects')", "path.join(os.homedir(), '.claude', 'projects')", CLI_REL);
-mutantFails('exiting 0 when the review failed', 'return failed.length || (opts.review && !review.ok && !review.skipped) ? 1 : 0;', 'return failed.length ? 1 : 0;', CLI_REL);
-mutantFails('scheduling the versioned node binary an upgrade removes', 'const node = scheduledNode();', 'const node = process.execPath;', CLI_REL);
-mutantFails('scheduling whatever node is first on PATH', 'fs.realpathSync(onPath) === fs.realpathSync(process.execPath)', 'true', CLI_REL);
+mutantFails('a retired flag accepted', '    if (RETIRED.has(t)) throw new Error(retiredMessage(t));\n', '');
+mutantFails('a schema 2 entry of another host exported', 'reg.repos.filter((x) => x.home === host)', 'reg.repos');
+mutantFails('a schema 2 registry written by --register', '  if (reg.schema === 2) throw new Error(SCHEMA2_WRITE);\n', '');
+mutantFails('the home ignoring HARNESS_HOME', 'env?.HARNESS_HOME || ', '');
 
 test('learning.md\'s Schedule paragraph says the schedule carries CODEX_HOME and --codex-home beside the config directory', () => {
   const text = fs.readFileSync(path.join(SKILL, 'reference', 'learning.md'), 'utf8');
@@ -120,17 +110,28 @@ test('learning.md\'s Schedule paragraph says the schedule carries CODEX_HOME and
   for (const word of ['`CLAUDE_CONFIG_DIR`', '`CODEX_HOME`', '`--config-dir`', '`--codex-home`']) assert.ok(para.includes(word), `the Schedule paragraph does not name ${word}`);
 });
 
-test('CLI smoke: --print-schedule names the installed copy and --list says when nothing is registered', () => {
+test('CLI smoke: --print-schedule is retired, --list says when nothing is registered, --uninstall --dry-run writes nothing, and HARNESS_HOME is the home', () => {
   const home = tmp('retro-weekly-cli-');
   cleanup.push(home);
-  const run = (args) => spawnSync(process.execPath, [path.join(SKILL, CLI_REL), ...args, '--home', home, '--claude', '/usr/bin/true'], { encoding: 'utf8', env: hermeticEnv(cleanup) });
-  const sched = run(['--print-schedule']);
-  assert.strictEqual(sched.status, 0, sched.stderr);
-  assert.ok(sched.stdout.includes(path.join(home, 'retro-weekly', 'scripts', 'retro-weekly.mjs')), sched.stdout);
-  const list = spawnSync(process.execPath, [path.join(SKILL, CLI_REL), '--list', '--home', home], { encoding: 'utf8', env: hermeticEnv(cleanup) });
+  const cli = path.join(SKILL, CLI_REL);
+  const run = (args, env = hermeticEnv(cleanup)) => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env });
+  const sched = run(['--print-schedule', '--home', home]);
+  assert.strictEqual(sched.status, 2, sched.stdout + sched.stderr);
+  assert.strictEqual(sched.stderr.split('\n')[0], 'retro-weekly: --print-schedule is retired in v14: harness install schedules the iteration review (learning.md > Schedule)');
+  const list = run(['--list', '--home', home]);
   assert.strictEqual(list.status, 0, list.stderr);
   assert.strictEqual(list.stdout.trim(), 'no repositories registered');
+  const dry = run(['--uninstall', '--dry-run', '--home', home]);
+  assert.strictEqual(dry.status, 0, dry.stderr);
+  assert.ok(dry.stdout.includes(path.join(home, 'retro-weekly')), dry.stdout);
   assert.deepStrictEqual(fs.readdirSync(home), []);
+  // no --home: HARNESS_HOME is read
+  fs.writeFileSync(path.join(home, 'repos.json'), `${JSON.stringify({ schema: 1, repos: [{ path: path.join(home, 'shop'), project: 'shop' }] })}\n`);
+  const env = hermeticEnv(cleanup);
+  env.HARNESS_HOME = home;
+  const fromEnv = run(['--list'], env);
+  assert.strictEqual(fromEnv.status, 0, fromEnv.stderr);
+  assert.ok(fromEnv.stdout.startsWith(`shop  ${path.join(home, 'shop')}\n`), fromEnv.stdout);
 });
 
 for (const dir of cleanup) fs.rmSync(dir, { recursive: true, force: true });

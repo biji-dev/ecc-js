@@ -13,6 +13,7 @@ import {
   previousVersion, setCurrent, skillVersion, verifyRuntime, versionName,
 } from './copy.mjs';
 import { HOST_FILE, defaultModels, readHost, resolveHost, validateHost, writeHost } from './hostfile.mjs';
+import { removeLegacyRetro } from './legacy-retro.mjs';
 import { REGISTRY_FILE, readRegistry, upgradeRegistry } from './registry.mjs';
 import { SHIM_HEADER, linkOnPath, onPath, shimText, writeShim } from './shim.mjs';
 
@@ -95,7 +96,7 @@ function linesOf(res) {
  */
 export async function install({
   home, harnessHome, skillDir, agentsDir, hostFlag, node = process.execPath, pluginVersion = null, sha = null,
-  from = null, hosts, dryRun = false, now,
+  from = null, hosts, dryRun = false, now, platform, uid, run,
 } = {}) {
   const lines = [];
   let v = null;
@@ -216,6 +217,7 @@ export async function install({
   // 9. schedule: the installed runtime's module; a dry run reads the one it would install.
   const scheduleRoot = !dryRun ? currentDir : (fs.existsSync(rt.dir) ? rt.dir : skillDir);
   const scheduleFile = path.join(scheduleRoot, ...SCHEDULE_REL);
+  let scheduled = false;
   try {
     const mod = await loadSchedule(scheduleFile);
     if (!mod) {
@@ -223,9 +225,21 @@ export async function install({
     } else {
       if (typeof mod.installSchedule !== 'function') throw new Error(`${scheduleFile} exports no installSchedule`);
       lines.push(...linesOf(await mod.installSchedule({ home, harnessHome: hh, host, shim, dryRun })));
+      scheduled = true;
     }
   } catch (err) {
     return fail('schedule', err);
+  }
+
+  // 10. the old retro-weekly schedule (DEC-29), only once the review schedule is in place.
+  if (!scheduled) {
+    lines.push('INSTALL legacy-retro SKIP the review schedule is not installed');
+  } else {
+    try {
+      lines.push(...linesOf(removeLegacyRetro({ home, harnessHome: hh, platform, uid, dryRun, now, run })));
+    } catch (err) {
+      return fail('legacy-retro', err);
+    }
   }
 
   lines.push(`INSTALLED ${v} current${dryRun ? ' (dry run)' : ''}`);

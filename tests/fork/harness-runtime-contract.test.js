@@ -516,7 +516,7 @@ test("harness run gives the script the caller's NODE_* the shim saved, as NODE_*
   assert.deepStrictEqual(JSON.parse(none.out), {});
 });
 
-test('callerNodeEnv: only HARNESS_CALLER_NODE_ names come back, and the input is not changed', async () => {
+test('callerNodeEnv: only HARNESS_CALLER_NODE_ names come back, and the input is not changed', () => {
   const body = `import { callerNodeEnv } from ${JSON.stringify(url(path.join(RUNTIME, 'lib', 'spawn.mjs')))};
 const env = { PATH: '/bin', HARNESS_CALLER_NODE_EXTRA_CA_CERTS: '/ca.pem', HARNESS_CALLER_OTHER: 'x', NODE_PATH: '/keep' };
 const out = callerNodeEnv(env);

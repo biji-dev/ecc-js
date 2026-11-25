@@ -1626,7 +1626,7 @@ budget; test waits over 1 hour per product unit; follow-ups growing two weeks ru
 
 **The five questions** `harness check` asks of an item: Real, Plain, Costs product, Where and
 Small (at most $60, 2 rounds and 1 day). It builds an item that is Real and Small, and Plain or
-Costs product, inside 15% of a project's weekly spend with one Small item in flight, never while a
+Costs product, inside 15% of a project's spend over the last 7 days with one Small item in flight, never while a
 product row is ready. The owner reads a weekly digest, not a card, with anything that loosens a
 check listed first.
 

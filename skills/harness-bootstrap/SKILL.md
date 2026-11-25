@@ -440,7 +440,7 @@ go only to `harness check` (`learning.md` › The iteration review).
 Weekly, in this skill's own repository, with no owner approval: `harness check`
 reads each registered repository's `docs/harness/upstream-notes.md` and the daily
 notes' alarms, and gives each item one verdict, `BUILD`, `KNOWN-LIMIT`, `EXPIRE`
-or `OPEN`. What passes is built, removal first, inside 15% of the weekly spend:
+or `OPEN`. What passes is built, removal first, inside 15% of the spend over the last 7 days:
 mechanism, never one project's thresholds. The owner reads a weekly digest, not a
 card (`learning.md` › Phase F).
 

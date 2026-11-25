@@ -286,7 +286,7 @@ upgrade: an upgrade is a host update plus `harness migrate` (`upgrade.md`). The 
 exception is a guard or gate broken now: it is fixed inside the product unit it
 blocks, as product work. The flip (`foundation.md`) is the foundation stage's own
 step. **A harness problem is one line, then back to product:** the project agent
-appends `- YYYY-MM-DD | <unit id or none> | <what happened, one sentence> | evidence: <path[:line] or transcript:line> | cost: <n>h or $<n> or none | where: template or bindings`
+appends `- YYYY-MM-DD | <unit id or none> | <what happened, one sentence> | evidence: <path[:line] or transcript:<session id or file>:<line>> | cost: <n>h or $<n> or none | where: template or bindings`
 to `docs/harness/upstream-notes.md`, never a unit, never a card. That file is not a
 queue: the weekly harness round runs `harness check` in the skill's own repository,
 which builds what passes. No harness self-test and no records-only unit in a
@@ -294,9 +294,9 @@ product repository.
 > Origin, the v13 week: about half the spend was harness work on the harness.
 
 `[M]` **A fix to the project's own bindings** runs only in idle capacity, inside the
-budget: 15% of the week's spend (`HARNESS_SHARE_MAX`), one Small item in flight,
-never a worker lane, never while a product row is ready; `harness due --claim`'s
-`WAIT` and `BUDGET` check it. An owner's request runs when asked.
+budget: 15% of the spend over the last 7 days' daily notes (`HARNESS_SHARE_MAX`),
+one Small item in flight, never a worker lane, never while a product row is ready;
+`harness due --claim`'s `WAIT` and `BUDGET` check it. An owner's request runs when asked.
 
 ## Batched rows
 

@@ -3,8 +3,9 @@
  *   harness check [--week <YYYY-Www>] [--repos <file>] [--no-model] [--json] [--now <ISO>]
  *
  * The weekly candidate check. It reads, never writes, this host's repositories (repos.json under the
- * harness home, or --repos): each one's docs/harness/upstream-notes.md at its mainline, and the measured
- * alarms of the project's last 7 daily notes. Each line and alarm is an item with five answers (Real,
+ * harness home, or --repos): each one's docs/harness/upstream-notes.md at its mainline (the entry's
+ * `mainline`, else origin/HEAD's branch, else the committed .agents/harness.json's, else main), and the
+ * measured alarms of the project's last 7 daily notes. Each line and alarm is an item with five answers (Real,
  * Plain, Costs product, Where, Small: runtime/check/core.mjs), a model pass for the open ones unless
  * --no-model (runtime/check/model.mjs), and a verdict: BUILD, KNOWN-LIMIT, EXPIRE or OPEN.
  *
@@ -15,6 +16,7 @@
  * repos.json (a missing default one is no repositories).
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { checkFile, hostFile, reposFile } from '../lib/paths.mjs';
 import {
@@ -70,13 +72,13 @@ export async function run(argv, ctx) {
   const names = templateNames(ctx.runtimeDir);
   const items = [];
   for (const repo of repos) {
-    const mainline = mainlineOf(repo.path);
+    const mainline = mainlineOf(repo.path, repo.mainline);
     const notes = notesAt(repo.path, mainline);
     if (notes.text === null && notes.why !== 'no upstream notes at the mainline') {
       process.stderr.write(`harness check: ${repo.project}: ${notes.why}\n`);
     }
-    const resolves = resolverAt(repo.path, mainline);
-    const found = [...notesItems(notes.text ?? ''), ...alarmItems(dailyNotes(home, repo.project, windowDates(end)))];
+    const resolves = resolverAt(repo.path, mainline, { home, userHome: process.env.HOME || os.homedir() });
+    const found = [...notesItems(notes.text ?? ''), ...alarmItems(dailyNotes(home, repo.project, windowDates(end)), repo.project)];
     for (const item of found) {
       item.project = repo.project;
       item.answers = questions(item, { resolves, templateNames: names });

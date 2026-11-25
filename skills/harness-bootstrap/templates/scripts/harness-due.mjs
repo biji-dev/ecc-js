@@ -18,14 +18,16 @@
  *                  is held or parked, `WAIT <unit> — a product row is ready (<ids>)` while the registry's
  *                  ready table holds a product row, and `BUDGET <unit> — harness spend <pct>% of the
  *                  week's spend, over <max>%` while the last 7 daily notes put the harness share over
- *                  HARNESS_SHARE_MAX; `harness-due: nothing due` when nothing does. The rest of the
- *                  report waits for the end of the run (no --claim)
+ *                  HARNESS_SHARE_MAX (harness.usd summed over spend.usd summed; an unknown share, a note
+ *                  with one of the two null or none measured, stops nothing); `harness-due: nothing due`
+ *                  when nothing does. The rest of the report waits for the end of the run (no --claim)
  *   --owner        the owner's word for a harness claim: skip the WAIT and BUDGET checks, nothing else
  *   --json         { due: [{ kind, subject, why, command, blocking }], blocking, held, inbox: [{ unit, gate,
  *                  parked, branch, worktree, cards, command }], owed: [{ id, since, what }], split: [{ unit,
  *                  branch, lines, cap }], ask: { ask, demoted, promoted, ignored }, digest: { unread, lines },
  *                  undeployed: { lands, oldestDays } | null, readyRows: { ready, ids } | null (null with no
- *                  registry), alarms: [{ measure, value, cause, date }] }
+ *                  registry), budget: { share, harness, spend, notes } | null (null when the share is
+ *                  unknown), alarms: [{ measure, value, cause, date }] }
  *                  instead of lines; with --claim it still carries every part
  *   --now <ISO>    the time to check against (default now)
  *   --home <dir>   the directory holding .agents/harness (default the home directory)
@@ -60,8 +62,8 @@
  * line says.
  *
  * exit: 0 nothing blocks | 1 the claimed row opens a phase with no preflight report, or a harness unit is
- * claimed while a product unit is held or parked, a product row is ready or the week's harness share is
- * over HARNESS_SHARE_MAX (and no --owner) | 2 usage.
+ * claimed while a product unit is held or parked, a product row is ready or the harness share of the last
+ * 7 days' daily notes is over HARNESS_SHARE_MAX (and no --owner) | 2 usage.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -452,6 +454,7 @@ function main() {
   let parts;
   const registryText = readRegistry(mainTop);
   const notes = readNotes(harness, boundProject() ?? project, now);
+  const share = weekShare(notes.week);
   try {
     const facts = {
       now,
@@ -471,7 +474,7 @@ function main() {
       splits: readSplits(top, registryText),
       undeployed: readUndeployed(top, liveRef(process.env)),
       note: notes.note,
-      share: weekShare(notes.week),
+      share,
     };
     parts = dueParts(facts);
   } catch (e) {
@@ -481,7 +484,7 @@ function main() {
   const readyRows = registryText === null ? null : readyProductRows(registryText);
   const blocking = items.filter((i) => i.blocking).length;
   const text = args.claim === null ? formatDue({ ...parts, inbox: inboxLines(registryText) }) : formatClaim(parts);
-  process.stdout.write(args.json ? `${JSON.stringify({ due: items, blocking, held, inbox: parkedUnits(registryText), owed, split, ask, digest, undeployed, readyRows, alarms }, null, 2)}\n` : text);
+  process.stdout.write(args.json ? `${JSON.stringify({ due: items, blocking, held, inbox: parkedUnits(registryText), owed, split, ask, digest, undeployed, readyRows, budget: share, alarms }, null, 2)}\n` : text);
   if (blocking) process.exitCode = 1;
 }
 

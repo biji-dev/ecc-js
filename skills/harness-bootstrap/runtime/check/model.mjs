@@ -1,24 +1,25 @@
 // harness check model pass (harness v14, slice S5, W6). [M] mechanism (ships as-is).
 /**
- * One bounded model call per item, for the answers a script cannot give (Plain, and Costs product, Where
- * and Small when the line leaves them open). The command is $HARNESS_CHECK_MODEL_CMD, else `claude`, run
+ * One bounded model call per item, for Plain, Costs product and Small (DEC-35): each one the script did not
+ * fail. Real and Where are never asked. The command is $HARNESS_CHECK_MODEL_CMD, else `claude`, run
  * without a shell as
  *   <cmd> -p --model <model> --tools "" --strict-mcp-config --no-session-persistence --output-format text
  * with the prompt on stdin. The model is host.json's models.small, else haiku. A call that fails, times
  * out or answers no JSON object leaves the answers unknown. At most MAX_MODEL_CALLS calls a run.
  */
 import { spawnSync } from 'node:child_process';
-import { MAX_MODEL_CALLS, SMALL_HOURS, SMALL_USD, mergeAnswers, modelKeys } from './core.mjs';
+import { MAX_MODEL_CALLS, SMALL_DAYS, SMALL_ROUNDS, SMALL_USD, mergeAnswers, modelKeys } from './core.mjs';
 
 export const DEFAULT_MODEL = 'haiku';
 export const CALL_TIMEOUT_MS = 120_000;
 
 const QUESTION_TEXT = {
-  plain: 'plain: is the problem and its fix plain to a reader of this line alone, with no crafted setup? pass or fail',
+  plain: 'plain: Does an ordinary agent command, one an agent runs in normal work and not one crafted to reach the harness, reach this problem? pass (yes) or fail (no)',
   costsProduct: 'costsProduct: did it cost product work (time or money spent on the product, not on the harness)? pass or fail',
-  where: 'where: is the fix in a shipped template (scripts, hooks) or in the repository bindings? answer pass with value "template" or "bindings", or fail',
-  small: `small: is the fix under $${SMALL_USD} and under ${SMALL_HOURS} hours? pass or fail`,
+  small: `small: size the fix, not the incident: estimate its cost in dollars (usd), its review rounds (rounds) and the days it takes (days); pass when all three are at most $${SMALL_USD}, ${SMALL_ROUNDS} rounds and ${SMALL_DAYS} day, else fail`,
 };
+// The extra fields a question's answer carries.
+const EXTRA = { small: ', "usd": <n>, "rounds": <n>, "days": <n>' };
 
 /** host.json's models.small (a name or {model}), else haiku. */
 export function modelOf(hostData) {
@@ -27,14 +28,15 @@ export function modelOf(hostData) {
   return name && /^[A-Za-z0-9._:/-]+$/.test(name) ? name : DEFAULT_MODEL;
 }
 
-/** The prompt for one item and the questions asked. */
+/** The prompt for one item and the questions asked (only Plain, Costs product and Small are ever asked). */
 export function promptOf(item, keys) {
+  const asked = keys.filter((k) => k in QUESTION_TEXT);
   return [
     'You check one entry of a gated agent harness\'s upstream notes: a problem the harness caused, and whether to fix it in the harness.',
     'Answer only from the entry. Reply with one JSON object and nothing else, of the form',
-    `{${keys.map((k) => `"${k}": {"answer": "pass" | "fail", "why": "<one line>"${k === 'where' ? ', "value": "template" | "bindings"' : ''}}`).join(', ')}}`,
+    `{${asked.map((k) => `"${k}": {"answer": "pass" | "fail", "why": "<one line>"${EXTRA[k] ?? ''}}`).join(', ')}}`,
     'The questions:',
-    ...keys.map((k) => `- ${QUESTION_TEXT[k]}`),
+    ...asked.map((k) => `- ${QUESTION_TEXT[k]}`),
     '',
     'The entry:',
     item.parse && item.alarm ? `a daily-note alarm: ${item.what}` : item.text,

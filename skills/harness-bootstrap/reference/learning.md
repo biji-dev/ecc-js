@@ -14,7 +14,7 @@ projects only when someone carried it by hand.
 | Step | Where it runs | Writes | Cadence |
 |---|---|---|---|
 | the iteration review | each host, `harness review daily`; the macOS host, `harness review week` | `$HARNESS_HOME/daily/<project>/<date>.{json,md}` and the repository's gitignored `.agents/harness/daily/` copy; `$HARNESS_HOME/weekly/<YYYY-Www>-{mon,mid}.md` | daily; Monday and Wednesday (› Schedule) |
-| the retro | by hand, `harness run retro` | a digest on stdout, or its data under `--export <dir>`; never again into retro-core's `REPORTS_DIR` (default `docs/harness/reports/`), which keeps the digests committed up to v13 | by hand, a source |
+| the retro | by hand, `harness run retro --dry-run` | the digest on stdout (`--dry-run`), or its data under `--export <dir>`; never again into retro-core's `REPORTS_DIR` (default `docs/harness/reports/`), which keeps the digests committed up to v13 and which a run with neither flag still writes | by hand, a source |
 | Phase F | this skill's own repository, `harness check` | the next release | weekly |
 
 `[M]` **Nothing here asks the owner a question.** No step writes a tracked file in a
@@ -199,7 +199,7 @@ approval.** `harness check` reads, read-only, each registered repository's
 `docs/harness/upstream-notes.md` at its mainline, one item per line:
 
 ```
-- YYYY-MM-DD | <unit id or none> | <what happened, one sentence> | evidence: <path[:line] or transcript:line> | cost: <n>h or $<n> or none | where: template or bindings
+- YYYY-MM-DD | <unit id or none> | <what happened, one sentence> | evidence: <path[:line] or transcript:<session id or file>:<line>> | cost: <n>h or $<n> or none | where: template or bindings
 ```
 
 and the last 7 days' daily notes, each measured alarm. Five questions: **Real** (a
@@ -217,9 +217,9 @@ first seen) or `OPEN` (an answer still unknown), in
 - **Promote mechanism, never thresholds.** A pattern found in two or more projects,
   or a template logic error found once, becomes a change to this skill. A project's
   `[B]` values stay that project's; a fix to them runs in its idle capacity.
-- **The budget:** at most 15% of a project's weekly spend and one Small item in
-  flight, never while a product row is ready (`harness due --claim` prints `WAIT`
-  or `BUDGET`).
+- **The budget:** at most 15% of a project's spend over the last 7 days and one
+  Small item in flight, never while a product row is ready (`harness due --claim`
+  prints `WAIT` or `BUDGET`).
 - **Cite the evidence.** Each item names the notes and flags it rests on, so the next
   week can measure it.
 - **The owner gets a weekly digest, not a card.** Anything that loosens a check on

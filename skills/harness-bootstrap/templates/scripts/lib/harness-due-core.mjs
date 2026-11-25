@@ -38,8 +38,8 @@
  *
  * WHY V14. Product first, by mechanism. Harness units held the product slot for days with product rows
  * ready (one install 154 h), so a harness claim also waits while the registry's ready table holds a
- * product row (`WAIT`, readyProductRows) and stops when the week's harness spend is over
- * HARNESS_SHARE_MAX of the project's (`BUDGET`, from the daily notes); `--owner` skips both. The
+ * product row (`WAIT`, readyProductRows) and stops when the harness spend over the last 7 days' daily
+ * notes is over HARNESS_SHARE_MAX of the project's (`BUDGET`, a rolling window); `--owner` skips both. The
  * end-of-run report prints the newest daily note's alarms (`ALARM`), never a stop. The committed retro
  * digest is gone (REPORTS.retro is null): the daily note replaces it.
  */
@@ -113,8 +113,8 @@ export const COMMANDS = b('harness-due-core', 'COMMANDS', {
   inbox: 'nothing to run, the run moves on to the next ready unit; the owner\'s answers resume <unit> through the runner (harness-bootstrap\'s reference/runner.md)',
   wait: 'product units come first; a harness unit starts when none is, or on the owner\'s word (--owner)',
 });
-// [B] The most of the week's spend harness work may take: a harness claim over it is a BUDGET stop
-// (the last 7 daily notes, harness.usd over spend.usd).
+// [B] The most of the spend over the last 7 days' daily notes harness work may take: a harness claim
+// over it is a BUDGET stop (harness.usd summed over spend.usd summed; a rolling window, no Monday reset).
 export const HARNESS_SHARE_MAX = b('harness-due-core', 'HARNESS_SHARE_MAX', 0.15);
 // ---- end [B]
 
@@ -249,6 +249,13 @@ export function cadenceDue(kind, { reports = [], landed = [], merged = [], logBo
 // cadences count product landings only: in one install seven of the first eight units were the
 // harness's own, and a sweep and a hygiene unit came due a day in, counted on those.
 export { isHarnessMerge, isHarnessUnit };
+
+/**
+ * Harness or product, for the claim checks (the waits and the budget) and the rows they read: an id whose
+ * first `/` segment is `harness`, in any case, quoted or not (DEC-35). Wider than isHarnessUnit, which wants a
+ * letter or digit after the slash: `harness/_probe` is a valid row id, and a harness one.
+ */
+const isHarnessId = (id) => /^[`'"]?harness(\/|[`'"]?$)/i.test(String(id ?? '').trim());
 
 /**
  * The kinds the foundation stage holds: the cadences wait for the flip, since nothing has landed to
@@ -472,7 +479,7 @@ export function heldBranches(registryText) {
 /**
  * The product units the registry holds or parks, in table order and without repeats: the Unit of each
  * held row of the active table (first cell 1 or more; row 0 is the mainline) and of each parked row,
- * leaving out harness units (isHarnessUnit), a row with no unit and `except` (the claimed id itself).
+ * leaving out harness units (isHarnessId), a row with no unit and `except` (the claimed id itself).
  */
 export function productUnits(registryText, except = null) {
   const table = registryTable(registryText, 'active');
@@ -484,16 +491,16 @@ export function productUnits(registryText, except = null) {
       .filter((row) => /^[1-9]\d*$/.test(String(row[0] ?? '').replace(/\s/g, '')))
       .map((row) => row[unit] ?? '');
   const parked = parkedUnits(registryText).map((p) => p.unit);
-  return [...new Set([...held, ...parked].filter((id) => id !== '' && id !== except && !isHarnessUnit(id)))];
+  return [...new Set([...held, ...parked].filter((id) => id !== '' && id !== except && !isHarnessId(id)))];
 }
 
 /**
- * A harness unit waits for the product units: a claim `isHarnessUnit` accepts, while the registry's
+ * A harness unit waits for the product units: a claim `isHarnessId` accepts, while the registry's
  * active or parked table holds a row it does not accept -> a blocking `wait` item naming up to five of
  * them. A product claim, no registry and `owner` (the owner's word, `--owner`) leave it null.
  */
 export function waitDue({ claim = null, registryText = null, owner = false, command = COMMANDS.wait } = {}) {
-  if (claim === null || owner || !isHarnessUnit(claim)) return null;
+  if (claim === null || owner || !isHarnessId(claim)) return null;
   const ids = productUnits(registryText, claim);
   if (!ids.length) return null;
   const shown = ids.length > 5 ? `${ids.slice(0, 5).join(', ')}, +${ids.length - 5} more` : ids.join(', ');
@@ -501,13 +508,13 @@ export function waitDue({ claim = null, registryText = null, owner = false, comm
 }
 
 // ---- v14: the budget (DEC-27) and the daily note's alarms (W1.1, W5)
-// A harness claim the budget checks: no owner's word, and a harness/<slug> id.
-const budgeted = (claim, owner) => claim !== null && !owner && isHarnessUnit(claim);
+// A harness claim the budget checks: no owner's word, and a harness id (isHarnessId).
+const budgeted = (claim, owner) => claim !== null && !owner && isHarnessId(claim);
 
 /**
  * The product rows ready to claim (DEC-23): the Unit of each row of the registry's ready table
  * (`<!-- harness:ready -->`, the queue the runner keeps beside the active and parked tables), in table
- * order and without repeats, leaving out a harness unit (isHarnessUnit, as productUnits does), a row
+ * order and without repeats, leaving out a harness unit (isHarnessId, as productUnits does), a row
  * with no unit and every unit the active table holds or the parked table parks (productUnits) ->
  * { ready, ids }. No ready table, or one with no Unit column, is { ready: 0, ids: [] }.
  */
@@ -516,12 +523,12 @@ export function readyProductRows(registryText) {
   const unit = table ? table.head.indexOf('unit') : -1;
   if (unit === -1) return { ready: 0, ids: [] };
   const taken = new Set(productUnits(registryText));
-  const ids = [...new Set(table.lines.map((row) => cellsOf(row)[unit] ?? ''))].filter((id) => id !== '' && !taken.has(id) && !isHarnessUnit(id));
+  const ids = [...new Set(table.lines.map((row) => cellsOf(row)[unit] ?? ''))].filter((id) => id !== '' && !taken.has(id) && !isHarnessId(id));
   return { ready: ids.length, ids };
 }
 
 /**
- * A harness unit waits while a product row is ready: a claim `isHarnessUnit` accepts, with no `owner`,
+ * A harness unit waits while a product row is ready: a claim `isHarnessId` accepts, with no `owner`,
  * while readyProductRows finds one -> a blocking `wait` item naming up to three of them.
  */
 export function readyWaitDue({ claim = null, registryText = null, owner = false, command = COMMANDS.wait } = {}) {
@@ -570,23 +577,31 @@ export function alarmLine(a) {
 }
 
 /**
- * The week's harness share from its daily notes (the last 7): harness.usd over spend.usd, summed over
- * the notes that give both; when that spend is $0 or unknown (unpriced models), the mean of the notes'
- * harness.share (by hours) -> { share, by: 'usd' | 'share', notes }, or null when no note gives either.
+ * The harness share of the spend over the last 7 days' daily notes (a rolling window, no Monday reset), in
+ * dollars only (DEC-35): harness.usd summed over spend.usd summed -> { share, harness, spend, notes }. A
+ * note with both null (or none, or unreadable) measured nothing and is skipped; a note with exactly one of
+ * the two null makes the share unknown, as do no measured note and a $0 spend: null. Never harness.share
+ * or the hours: a share the dollars do not give is unknown, and an unknown share stops nothing.
  */
 export function weekShare(notes = []) {
-  const valid = (notes ?? []).filter(isObject);
-  const priced = valid.filter((n) => finite(n.harness?.usd) && finite(n.spend?.usd));
-  const spend = priced.reduce((a, n) => a + n.spend.usd, 0);
-  if (spend > 0) return { share: priced.reduce((a, n) => a + n.harness.usd, 0) / spend, by: 'usd', notes: priced.length };
-  const shares = valid.map((n) => n.harness?.share).filter(finite);
-  if (!shares.length) return null;
-  return { share: shares.reduce((a, s) => a + s, 0) / shares.length, by: 'share', notes: shares.length };
+  let harness = 0;
+  let spend = 0;
+  let measured = 0;
+  for (const n of (notes ?? []).filter(isObject)) {
+    const [h, s] = [n.harness?.usd, n.spend?.usd].map((v) => (finite(v) ? v : null));
+    if (h === null && s === null) continue;
+    if (h === null || s === null) return null;
+    harness += h;
+    spend += s;
+    measured += 1;
+  }
+  if (measured === 0 || spend <= 0) return null;
+  return { share: harness / spend, harness, spend, notes: measured };
 }
 
 /**
- * The budget (DEC-27): a harness claim with no `owner` while the week's harness share (weekShare) is
- * over `max` -> a blocking `budget` item. An unknown share stops nothing.
+ * The budget (DEC-27, DEC-35): a harness claim with no `owner` while the harness share of the spend over the
+ * last 7 days' daily notes (weekShare) is over `max` -> a blocking `budget` item. An unknown share stops nothing.
  */
 export function budgetDue({ claim = null, owner = false, share = null, max = HARNESS_SHARE_MAX } = {}) {
   if (!budgeted(claim, owner) || !finite(share?.share) || share.share <= max) return null;
@@ -599,8 +614,8 @@ export function budgetDue({ claim = null, owner = false, share = null, max = HAR
  * (line -> commit ms) or null; `reports` by kind as [{ rel, time }]; `merges` the mainline's
  * merges as [{ t, subject }]; `disk` { free, approved, last }; `worktrees` measured; `registry`
  * { text, root, real } (the registry's text, the main checkout and a path's real path, the identity
- * when absent) or null; `owner`, the owner's word for a harness claim (waitDue); `share`, the week's
- * harness share (weekShare) or null; `stage`, the manifest's (heldKinds). For a harness claim the
+ * when absent) or null; `owner`, the owner's word for a harness claim (waitDue); `share`, the harness
+ * share of the last 7 days' daily notes (weekShare) or null; `stage`, the manifest's (heldKinds). For a harness claim the
  * `wait` items (held or parked, then a ready product row) and the `budget` item come first; they are
  * no KINDS entries. Nothing here reads a file.
  */

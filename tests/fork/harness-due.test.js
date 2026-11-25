@@ -18,7 +18,7 @@ const CLI_REL = 'harness-due.mjs';
 const GATHER_REL = path.join('lib', 'retro-gather.mjs');
 
 // The number of tests in the shipped suite. Adding or removing a test changes this on purpose.
-const EXPECTED_TESTS = 74;
+const EXPECTED_TESTS = 76;
 
 let passed = 0;
 let failed = 0;
@@ -349,11 +349,11 @@ mutantFails('printing the inbox after the due lines', LINES_BLOCK(DUE_CORE_TEXT)
 mutantFails('printing the inbox before the owed lines', '    ...owed.map((o) => `OWED ${o.id} since ${o.since} — ${o.what}`),\n    ...inbox,\n', '    ...inbox,\n    ...owed.map((o) => `OWED ${o.id} since ${o.since} — ${o.what}`),\n');
 mutantFails('owing a row at OWED_DAYS, not past it', 'now - r.at > days * DAY', 'now - r.at >= days * DAY');
 mutantFails('counting a housekeeping line as unread', 'const n = items.length;', 'const n = items.length + housekeeping.length;');
-mutantFails('making a product claim wait for the product units', 'if (claim === null || owner || !isHarnessUnit(claim)) return null;', 'if (claim === null || owner) return null;');
-mutantFails('making a harness claim wait past the owner\'s word', 'if (claim === null || owner || !isHarnessUnit(claim)) return null;', 'if (claim === null || !isHarnessUnit(claim)) return null;');
+mutantFails('making a product claim wait for the product units', 'if (claim === null || owner || !isHarnessId(claim)) return null;', 'if (claim === null || owner) return null;');
+mutantFails('making a harness claim wait past the owner\'s word', 'if (claim === null || owner || !isHarnessId(claim)) return null;', 'if (claim === null || !isHarnessId(claim)) return null;');
 mutantFails('waiting for a product unit that is only parked', 'const parked = parkedUnits(registryText).map((p) => p.unit);', 'const parked = [];');
 mutantFails('waiting for the mainline row of the active table', "      .filter((row) => /^[1-9]\\d*$/.test(String(row[0] ?? '').replace(/\\s/g, '')))\n      .map((row) => row[unit] ?? '');", "      .map((row) => row[unit] ?? '');");
-mutantFails('waiting for a harness unit', " && !isHarnessUnit(id)", '');
+mutantFails('waiting for a harness unit', " && !isHarnessId(id)", '');
 mutantFails('printing a line that does not block with a claim', 'items.filter((i) => i.blocking).map(dueLine)', 'items.map(dueLine)');
 mutantFails('printing the whole report with a claim', 'args.claim === null ? formatDue(', 'true ? formatDue(', CLI_REL);
 mutantFails('dropping the owner\'s word from the facts', 'owner: args.owner,', 'owner: false,', CLI_REL);
@@ -373,7 +373,13 @@ mutantFails('comparing the worktrees a row names as written, not as real paths',
 // v14: the ready-row wait and the budget (DEC-23, DEC-27), the daily note's alarms (W1.1) and the harness directory.
 mutantFails('letting a harness claim start while a product row is ready', 'if (ready === 0) return null;', 'return null;');
 mutantFails('counting a held or parked unit as ready', '!taken.has(id) && ', '');
-mutantFails('making a harness claim wait for a ready row or the budget past the owner\'s word', 'claim !== null && !owner && isHarnessUnit(claim)', 'claim !== null && isHarnessUnit(claim)');
+mutantFails('making a harness claim wait for a ready row or the budget past the owner\'s word', 'claim !== null && !owner && isHarnessId(claim)', 'claim !== null && isHarnessId(claim)');
+// DEC-35 (F-1, F-3, F-4): a harness id is any id whose first segment is harness; the share is in dollars only, and unknown when a
+// note gives one of the two.
+mutantFails('reading harness/_probe as a product id (a letter or digit wanted after the slash)', 'const isHarnessId = (id) =>', 'const isHarnessId = isHarnessUnit; const wider = (id) =>');
+mutantFails('falling back to the hours\' harness.share when no note gives dollars', '  if (measured === 0 || spend <= 0) return null;', "  if (measured === 0 || spend <= 0) { const s = (notes ?? []).filter(isObject).map((n) => n.harness?.share).filter(finite); return s.length ? { share: s.reduce((a, v) => a + v, 0) / s.length, notes: s.length } : null; }");
+mutantFails('skipping a note with one of the two null', '    if (h === null || s === null) return null;', '    if (h === null || s === null) continue;');
+mutantFails('leaving the budget out of --json', 'readyRows, budget: share, alarms }', 'readyRows, alarms }', CLI_REL);
 mutantFails('stopping a harness claim at the cap, not over it', 'share.share <= max', 'share.share < max');
 mutantFails('reading a baseline flag of the daily note as an alarm', "f.kind === 'alarm' && ", '');
 mutantFails('reading the harness directory past --home', "if (home) return path.join(path.resolve(home), '.agents', 'harness');", '');
@@ -666,18 +672,36 @@ test('CLI: no REPORT retro line by default (DEC-28); an install that binds REPOR
   assert.match(bound.stdout, /^REPORT retro — /m);
 });
 
-test('harness due runs the script at the repository top with --harness-home <HARNESS_HOME>, unless the caller gives one; --help exits 0', () => {
+test('harness due runs the script at the repository top with --harness-home <HARNESS_HOME>, unless the caller gives --home or --harness-home; --help exits 0', () => {
   const { repo } = cliRepo({ 'docs/harness/log.md': SMOKE_LOG }, '2026-10-20T10:00:00Z');
   const project = path.basename(repo);
   const home = harnessDir([[project, '2026-10-21', { flags: [ALARM_FLAG] }]]);
   const other = harnessDir([[project, '2026-10-21', { flags: [{ ...ALARM_FLAG, measure: 'other.alarm' }] }]]);
-  // --home alone would put the harness directory under a fresh home: only the --harness-home the command adds reads HARNESS_HOME's
-  const fresh = tmp('harness-due-runtime-home-');
-  cleanup.push(fresh);
   fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
-  const added = spawnSync(process.execPath, [HARNESS, 'due', '--now', CLI_NOW, '--home', fresh], { cwd: path.join(repo, 'src'), encoding: 'utf8', env: hermeticEnv(cleanup, { HARNESS_HOME: home }) });
+  const added = spawnSync(process.execPath, [HARNESS, 'due', '--now', CLI_NOW], { cwd: path.join(repo, 'src'), encoding: 'utf8', env: hermeticEnv(cleanup, { HARNESS_HOME: home }) });
   assert.strictEqual(added.status, 0, added.stdout + added.stderr);
-  assert.match(added.stdout, ALARM_OUT);
+  assert.match(added.stdout, ALARM_OUT, 'the --harness-home the command adds reads HARNESS_HOME\'s notes');
+  // an explicit --home wins: the script reads <home>/.agents/harness, not HARNESS_HOME
+  const chosen = tmp('harness-due-runtime-home-');
+  cleanup.push(chosen);
+  const chosenDaily = path.join(chosen, '.agents', 'harness', 'daily', project);
+  fs.mkdirSync(chosenDaily, { recursive: true });
+  fs.writeFileSync(path.join(chosenDaily, '2026-10-21.json'), JSON.stringify({ schema: 1, date: '2026-10-21', flags: [{ ...ALARM_FLAG, measure: 'chosen.alarm' }], harness: { share: null, usd: 30, hours: null, opened: null, closed: null }, spend: { usd: 100, perUnit: null, meters: {} } }));
+  const byHome = runIn(repo, ['--home', chosen], { HARNESS_HOME: home }, true);
+  assert.strictEqual(byHome.status, 0, byHome.stdout + byHome.stderr);
+  assert.match(byHome.stdout, /^ALARM chosen\.alarm 30/m);
+  assert.doesNotMatch(byHome.stdout, ALARM_OUT);
+  const budget = runIn(repo, ['--home', chosen, '--claim', 'harness/x'], { HARNESS_HOME: home }, true);
+  assert.strictEqual(budget.status, 1, 'the chosen home\'s 30% harness spend stops the claim through harness due');
+  assert.strictEqual(budget.stdout, "BUDGET harness/x — harness spend 30% of the week's spend, over 15%\n");
+  // the wrapper's argv: nothing added when either flag is there, in the `--x v` or the `--x=v` form
+  const code = `import { dueArgs } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'skills', 'harness-bootstrap', 'runtime', 'commands', 'due.mjs')).href)};
+console.log(JSON.stringify([[], ['--claim', 'harness/x'], ['--home', '/c'], ['--home=/c'], ['--harness-home', '/o'], ['--harness-home=/o', '--json']].map((a) => dueArgs(a, '/h')).concat([dueArgs(['--json'], null)])));`;
+  const argv = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env: hermeticEnv(cleanup) });
+  assert.strictEqual(argv.status, 0, argv.stderr);
+  assert.deepStrictEqual(JSON.parse(argv.stdout), [
+    ['--harness-home', '/h'], ['--claim', 'harness/x', '--harness-home', '/h'], ['--home', '/c'], ['--home=/c'], ['--harness-home', '/o'], ['--harness-home=/o', '--json'], ['--json'],
+  ]);
   const kept = runIn(repo, ['--harness-home', other], { HARNESS_HOME: home }, true);
   assert.strictEqual(kept.status, 0, kept.stdout + kept.stderr);
   assert.match(kept.stdout, /^ALARM other\.alarm 30/m);

@@ -13,7 +13,8 @@ const { spawnSync } = require('child_process');
 const { pathToFileURL } = require('url');
 
 const ROOT = path.join(__dirname, '..', '..');
-const RUNTIME = path.join(ROOT, 'skills', 'harness-bootstrap', 'runtime');
+const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
+const RUNTIME = path.join(SKILL, 'runtime');
 const HARNESS = path.join(RUNTIME, 'harness.mjs');
 const NOW = '2026-11-26T10:00:00Z';
 
@@ -48,32 +49,39 @@ function hermeticEnv(home, extra = {}) {
   return { ...env, HOME: tmp('harness-check-home-'), HARNESS_HOME: home, HARNESS_BINDINGS: 'off', GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', ...extra };
 }
 
+/** git in `repo`, a fixed identity and date; asserts it worked. */
+function gitIn(repo, ...args) {
+  const r = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], {
+    cwd: repo,
+    encoding: 'utf8',
+    env: { ...hermeticEnv(''), GIT_AUTHOR_DATE: '2026-11-20T10:00:00Z', GIT_COMMITTER_DATE: '2026-11-20T10:00:00Z' },
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  return r.stdout;
+}
+
+/** Each file of `all` written under `dir`. */
+function writeAll(dir, all) {
+  for (const [rel, text] of Object.entries(all)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  }
+}
+
 /** A temp repository on `branch` with `files` committed, then `dirty` written and left uncommitted. */
 function repoWith(branch, files, dirty = {}) {
   const repo = tmp('harness-check-repo-');
-  const git = (...args) => {
-    const r = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], {
-      cwd: repo,
-      encoding: 'utf8',
-      env: { ...hermeticEnv(''), GIT_AUTHOR_DATE: '2026-11-20T10:00:00Z', GIT_COMMITTER_DATE: '2026-11-20T10:00:00Z' },
-    });
-    assert.strictEqual(r.status, 0, r.stderr);
-  };
-  const write = (all) => {
-    for (const [rel, text] of Object.entries(all)) {
-      fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
-      fs.writeFileSync(path.join(repo, rel), text);
-    }
-  };
-  git('init', '-q', '-b', branch);
-  write(files);
-  git('add', '.');
-  git('commit', '-q', '-m', 'start');
-  write(dirty);
+  gitIn(repo, 'init', '-q', '-b', branch);
+  writeAll(repo, files);
+  gitIn(repo, 'add', '.');
+  gitIn(repo, 'commit', '-q', '-m', 'start');
+  writeAll(repo, dirty);
   return repo;
 }
 
 const notes = (lines) => ['# Upstream notes', '', 'Lines the weekly check reads.', '', ...lines, ''].join('\n');
+// 20 lines: a `:12` or `:3-5` reference is in it, a `:21` is not
+const GUARD = Array.from({ length: 20 }, (_, i) => `// line ${i + 1}`).join('\n') + '\n';
 const L = {
   build: '- 2026-11-20 | T-4 | the guard blocked a plain rename | evidence: scripts/guard.mjs:12 | cost: 2h | where: template',
   crafted: '- 2026-11-20 | none | a crafted rebase confused the lease | evidence: scripts/guard.mjs | cost: none | where: template',
@@ -94,7 +102,7 @@ function fixture() {
   const home = tmp('harness-check-hh-');
   const shop = repoWith(
     'main',
-    { 'scripts/guard.mjs': 'export {};\n', '.githooks/pre-commit': '#!/bin/sh\n', 'docs/harness/upstream-notes.md': notes([L.build, L.crafted, L.gone, L.loosens, L.junk, L.stalled]) },
+    { 'scripts/guard.mjs': GUARD, '.githooks/pre-commit': '#!/bin/sh\n', 'docs/harness/upstream-notes.md': notes([L.build, L.crafted, L.gone, L.loosens, L.junk, L.stalled]) },
     { 'docs/harness/upstream-notes.md': notes([L.build, L.crafted, L.gone, L.loosens, L.junk, L.stalled, L.dirty]) },
   );
   const ledger = repoWith('trunk', { '.agents/harness.json': JSON.stringify({ schema: 1, project: 'ledger', mainline: 'trunk' }), 'docs/harness/upstream-notes.md': notes([L.bound, L.named]) });
@@ -112,7 +120,10 @@ function fixture() {
   return { home, shop, ledger };
 }
 
-/** A fake model command: logs its argv, fails on one item, answers no JSON on another, a crafted item is not plain. */
+/**
+ * A fake model command: logs its argv, fails on one item, answers no JSON on another; a crafted item and the
+ * lint one are not plain, the lint one costs no product work, and Small is sized at the limits exactly.
+ */
 function fakeModel() {
   const dir = tmp('harness-check-model-');
   const file = path.join(dir, 'fake-model');
@@ -123,63 +134,71 @@ const input = prompt.slice(prompt.indexOf('The entry:'));
 fs.appendFileSync(process.env.FAKE_MODEL_LOG, JSON.stringify(process.argv.slice(2)) + '\\n');
 if (input.includes('plain rename')) process.exit(1);
 if (input.includes('stalled')) { process.stdout.write('I cannot tell.\\n'); process.exit(0); }
+const lint = input.includes('missed lint');
 const reply = {};
-if (prompt.includes('- plain:')) reply.plain = input.includes('crafted') ? { answer: 'fail', why: 'it needs a crafted setup' } : { answer: 'pass', why: 'plain' };
-if (prompt.includes('- costsProduct:')) reply.costsProduct = { answer: 'pass', why: 'product time' };
-if (prompt.includes('- where:')) reply.where = { answer: 'pass', why: 'a hook', value: 'template' };
-if (prompt.includes('- small:')) reply.small = { answer: 'pass', why: 'an hour' };
+if (prompt.includes('- plain:')) reply.plain = input.includes('crafted') || lint ? { answer: 'fail', why: 'it needs a crafted setup' } : { answer: 'pass', why: 'plain' };
+if (prompt.includes('- costsProduct:')) reply.costsProduct = lint ? { answer: 'fail', why: 'no product work was lost' } : { answer: 'pass', why: 'product time' };
+if (prompt.includes('- small:')) reply.small = { answer: 'pass', why: 'one hook line', usd: 60, rounds: 2, days: 1 };
+reply.real = { answer: 'pass', why: 'the model may not answer Real' };
+reply.where = { answer: 'pass', why: 'nor Where', value: 'bindings' };
 process.stdout.write('Here it is: ' + JSON.stringify(reply) + '\\nDone.\\n');
 `);
   fs.chmodSync(file, 0o755);
   return { cmd: file, log: path.join(dir, 'calls.jsonl') };
 }
 
-function check(home, args, extra = {}) {
-  return spawnSync(process.execPath, [HARNESS, 'check', ...args], { cwd: os.tmpdir(), encoding: 'utf8', env: hermeticEnv(home, extra) });
+function check(home, args, extra = {}, bin = HARNESS) {
+  return spawnSync(process.execPath, [bin, 'check', ...args], { cwd: os.tmpdir(), encoding: 'utf8', env: hermeticEnv(home, extra) });
 }
 
 const lastLine = (out) => out.trimEnd().split('\n').at(-1);
 const reportOf = (home, week = '2026-W48') => JSON.parse(fs.readFileSync(path.join(home, 'check', `${week}.json`), 'utf8'));
 const byText = (report, line) => report.items.find((i) => i.text === line.replace(/^- /, ''));
+const answerOf = (report, line, q) => byText(report, line).answers[q].answer;
+
+/** Runs an ES module snippet with this env and returns its JSON output. */
+function esm(code, env) {
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env });
+  assert.strictEqual(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+const href = (file) => JSON.stringify(pathToFileURL(file).href);
 
 console.log('\nharness check (runtime/commands/check.mjs)');
 
-test('--no-model: the verdicts from the script\'s answers; the last line is CHECK b/k/e/o <path>; exit 0', () => {
+test('--no-model: every unknown stays unknown and its item OPEN; Real and Costs product from the script; the last line is CHECK b/k/e/o <path>; exit 0', () => {
   const { home } = fixture();
   const r = check(home, ['--no-model', '--now', NOW]);
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
   const md = path.join(home, 'check', '2026-W48.md');
-  assert.strictEqual(lastLine(r.stdout), `CHECK 3/0/0/6 ${md}`);
+  assert.strictEqual(lastLine(r.stdout), `CHECK 0/0/0/9 ${md}`, 'no BUILD without the model: Small is the model\'s');
   const report = reportOf(home);
   assert.strictEqual(report.model, null);
   assert.strictEqual(report.calls, 0);
-  const verdict = (line) => byText(report, line)?.verdict;
-  assert.strictEqual(verdict(L.build), 'BUILD', 'Real, Small and Costs product pass');
-  assert.strictEqual(verdict(L.bound), 'BUILD', 'the mainline from .agents/harness.json: trunk');
-  assert.strictEqual(verdict(L.loosens), 'BUILD');
-  assert.strictEqual(verdict(L.crafted), 'OPEN', 'Costs product fails, Plain unknown, first seen today');
-  assert.strictEqual(verdict(L.gone), 'OPEN', 'Real fails, young');
-  assert.strictEqual(verdict(L.stalled), 'OPEN', 'Small fails ($80), young');
-  const answers = (line) => byText(report, line).answers;
-  assert.deepStrictEqual(answers(L.build).real.answer, 'pass');
-  assert.deepStrictEqual(answers(L.gone).real.answer, 'fail', 'a path not at the mainline');
-  assert.deepStrictEqual(answers(L.stalled).real.answer, 'pass', 'a transcript reference');
-  assert.deepStrictEqual([answers(L.stalled).small.answer, answers(L.stalled).costsProduct.answer], ['fail', 'pass']);
-  assert.deepStrictEqual([answers(L.crafted).costsProduct.answer, answers(L.crafted).plain.answer], ['fail', 'unknown']);
-  assert.strictEqual(answers(L.named).where.value, 'template', 'a template\'s file name is template');
-  assert.strictEqual(answers(L.bound).where.value, 'bindings');
+  assert.ok(report.items.every((i) => i.verdict === 'OPEN'));
+  const row = (line) => ['real', 'plain', 'costsProduct', 'small'].map((q) => answerOf(report, line, q));
+  assert.deepStrictEqual(row(L.build), ['pass', 'unknown', 'pass', 'unknown'], 'line 12 of a 20-line file at the mainline');
+  assert.deepStrictEqual(row(L.bound), ['pass', 'unknown', 'pass', 'unknown'], 'the mainline from the committed .agents/harness.json: trunk');
+  assert.deepStrictEqual(row(L.loosens), ['pass', 'unknown', 'pass', 'unknown']);
+  assert.deepStrictEqual(row(L.crafted), ['pass', 'unknown', 'fail', 'unknown'], 'unit none: no product cost');
+  assert.deepStrictEqual(row(L.gone), ['fail', 'unknown', 'pass', 'unknown'], 'a path not at the mainline');
+  assert.deepStrictEqual(row(L.stalled), ['unknown', 'unknown', 'pass', 'unknown'], 'a bare transcript:<n> names no file');
+  assert.strictEqual(byText(report, L.stalled).answers.real.why, 'the transcript reference names no file');
+  assert.strictEqual(byText(report, L.build).answers.small.why, 'the model sizes the fix');
+  assert.strictEqual(byText(report, L.named).answers.where.value, 'template', 'a template\'s file name is template');
+  assert.strictEqual(byText(report, L.bound).answers.where.value, 'bindings');
   const junk = report.items.find((i) => !i.parse);
   assert.strictEqual(junk.text, 'this line has no fields');
-  assert.strictEqual(junk.verdict, 'OPEN');
   assert.ok(Object.values(junk.answers).every((a) => a.answer === 'unknown'), 'every answer of an unparsed line is unknown');
   const alarms = report.items.filter((i) => i.alarm);
-  assert.deepStrictEqual(alarms.map((i) => [i.project, i.text, i.date, i.answers.real.answer, i.answers.costsProduct.answer, i.verdict]), [['shop', 'alarm product.claim', '2026-11-25', 'pass', 'pass', 'OPEN']], 'only measured alarms of the last 7 days');
+  assert.deepStrictEqual(alarms.map((i) => [i.project, i.text, i.date, i.answers.real.answer, i.answers.costsProduct.answer, i.verdict]), [['shop', 'alarm product.claim', '2026-11-25', 'pass', 'pass', 'OPEN']], 'only measured alarms of the last 7 days; the note that holds one resolves under the harness home');
+  assert.match(alarms[0].answers.real.why, /^daily\/shop\/2026-11-25\.json resolves$/);
   assert.ok(!report.items.some((i) => i.text.includes('uncommitted')), 'the working tree\'s edit is never read');
   assert.ok(!report.items.some((i) => i.project === 'other'), 'a repository of another host is not read');
   assert.strictEqual(r.stderr, '');
   const text = fs.readFileSync(md, 'utf8');
   assert.ok(text.split('\n').length <= 81, 'at most 80 lines');
-  assert.match(text, /^BUILD 3 · KNOWN-LIMIT 0 · EXPIRE 0 · OPEN 6 \(9 items\)$/m);
+  assert.match(text, /^BUILD 0 · KNOWN-LIMIT 0 · EXPIRE 0 · OPEN 9 \(9 items\)$/m);
 });
 
 test('LOOSENS items come first and are marked; then template, then bindings', () => {
@@ -193,29 +212,38 @@ test('LOOSENS items come first and are marked; then template, then bindings', ()
   const rank = { template: 0, bindings: 1, none: 2 };
   assert.deepStrictEqual(where, [...where].sort((a, b) => rank[a] - rank[b]), `template before bindings: ${where.join(', ')}`);
   const lines = fs.readFileSync(path.join(home, 'check', '2026-W48.md'), 'utf8').split('\n').filter((l) => l.startsWith('- '));
-  assert.match(lines[0], /^- LOOSENS BUILD shop 2026-11-22 T-6 · allow --no-verify on deploy commits/);
+  assert.match(lines[0], /^- LOOSENS OPEN shop 2026-11-22 T-6 · allow --no-verify on deploy commits/);
 });
 
-test('the model pass: one call per item with an open answer, models.small, no tools; a failed or unparsable call stays unknown', () => {
+test('the model pass (DEC-35): Plain, Costs product and Small asked; a script fail is final, a model fail beats a script pass, an unknown takes the model\'s; Real and Where never the model\'s', () => {
   const { home } = fixture();
   const model = fakeModel();
   const r = check(home, ['--now', NOW], { HARNESS_CHECK_MODEL_CMD: model.cmd, FAKE_MODEL_LOG: model.log });
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-  assert.strictEqual(lastLine(r.stdout), `CHECK 4/1/0/4 ${path.join(home, 'check', '2026-W48.md')}`);
+  assert.strictEqual(lastLine(r.stdout), `CHECK 2/2/0/5 ${path.join(home, 'check', '2026-W48.md')}`);
   const calls = fs.readFileSync(model.log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.strictEqual(calls.length, 8, 'every parsed item asks Plain; the unparsed line is not asked');
+  assert.strictEqual(calls.length, 8, 'every parsed item asks Plain and Small; the unparsed line is not asked');
   assert.deepStrictEqual(calls[0], ['-p', '--model', 'tiny-model', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--output-format', 'text']);
   const report = reportOf(home);
   assert.strictEqual(report.model, 'tiny-model');
   assert.strictEqual(report.calls, 8);
-  assert.strictEqual(byText(report, L.crafted).verdict, 'KNOWN-LIMIT', 'Real passes, Plain and Costs product fail');
+  assert.strictEqual(byText(report, L.crafted).verdict, 'KNOWN-LIMIT', 'Real passes, Plain fails, Costs product fails');
+  assert.strictEqual(answerOf(report, L.crafted, 'costsProduct'), 'fail', 'the model\'s pass never lifts a script fail');
   assert.match(byText(report, L.crafted).answers.plain.why, /^model: it needs a crafted setup$/);
-  assert.strictEqual(byText(report, L.build).answers.plain.answer, 'unknown', 'a failed call');
-  assert.strictEqual(byText(report, L.stalled).answers.plain.answer, 'unknown', 'a reply with no JSON');
+  assert.deepStrictEqual([answerOf(report, L.bound, 'costsProduct'), byText(report, L.bound).answers.costsProduct.why], ['fail', 'model: no product work was lost'], 'a model fail beats the script\'s pass');
+  assert.strictEqual(byText(report, L.bound).verdict, 'KNOWN-LIMIT');
+  assert.strictEqual(byText(report, L.loosens).verdict, 'BUILD', 'Real, Small at the limits exactly, Plain and Costs product');
+  assert.strictEqual(byText(report, L.loosens).answers.costsProduct.why, 'cost 1h', 'a model pass keeps the script\'s pass and its why');
+  assert.strictEqual(answerOf(report, L.loosens, 'small'), 'pass', '$60, 2 rounds, 1 day is at most the limits');
+  assert.strictEqual(answerOf(report, L.build, 'plain'), 'unknown', 'a failed call');
+  assert.strictEqual(byText(report, L.build).verdict, 'OPEN');
+  assert.strictEqual(answerOf(report, L.stalled, 'plain'), 'unknown', 'a reply with no JSON');
+  assert.strictEqual(answerOf(report, L.stalled, 'real'), 'unknown', 'the model never answers Real');
   assert.strictEqual(byText(report, L.gone).verdict, 'OPEN', 'Real fails: never BUILD');
+  assert.strictEqual(answerOf(report, L.gone, 'real'), 'fail');
   const a = report.items.find((i) => i.alarm);
-  assert.deepStrictEqual([a.answers.plain.answer, a.answers.where.value, a.answers.small.answer, a.verdict], ['pass', 'template', 'pass', 'BUILD']);
-  assert.strictEqual(byText(report, L.build).answers.costsProduct.why, 'cost 2h', 'a model answer never replaces a script\'s');
+  assert.deepStrictEqual([a.answers.plain.answer, a.answers.where.answer, a.answers.small.answer, a.verdict], ['pass', 'unknown', 'pass', 'BUILD'], 'Where stays the script\'s unknown');
+  assert.strictEqual(byText(report, L.named).answers.where.value, 'template', 'the model\'s bindings never replaces the script\'s where');
   assert.match(r.stderr, /2 of 8 model calls failed or answered no JSON/);
 });
 
@@ -243,12 +271,13 @@ test('the 14-day expiry: a failing item is OPEN at 13 days after first seen and 
   const { home } = fixture();
   check(home, ['--no-model', '--now', NOW]);
   const at13 = check(home, ['--no-model', '--now', '2026-12-09T10:00:00Z']);
-  assert.strictEqual(lastLine(at13.stdout), `CHECK 3/0/0/5 ${path.join(home, 'check', '2026-W50.md')}`, 'the alarm of 11-25 is out of the 7 days');
+  assert.strictEqual(lastLine(at13.stdout), `CHECK 0/0/0/8 ${path.join(home, 'check', '2026-W50.md')}`, 'the alarm of 11-25 is out of the 7 days');
   const at14 = check(home, ['--no-model', '--now', '2026-12-10T10:00:00Z']);
   assert.strictEqual(at14.status, 0, at14.stderr);
-  assert.strictEqual(lastLine(at14.stdout), `CHECK 3/0/4/1 ${path.join(home, 'check', '2026-W50.md')}`);
+  assert.strictEqual(lastLine(at14.stdout), `CHECK 0/0/3/5 ${path.join(home, 'check', '2026-W50.md')}`);
   const report = reportOf(home, '2026-W50');
-  for (const line of [L.crafted, L.gone, L.stalled, L.named]) assert.strictEqual(byText(report, line).verdict, 'EXPIRE', line);
+  for (const line of [L.crafted, L.gone, L.named]) assert.strictEqual(byText(report, line).verdict, 'EXPIRE', line);
+  for (const line of [L.build, L.stalled, L.loosens, L.bound]) assert.strictEqual(byText(report, line).verdict, 'OPEN', line);
   assert.strictEqual(report.items.find((i) => !i.parse).verdict, 'OPEN');
   assert.strictEqual(byText(report, L.gone).firstSeen, '2026-11-26');
 });
@@ -275,8 +304,8 @@ test('--json prints the report on one line before CHECK; --week names the file a
   const [json, last] = r.stdout.trimEnd().split('\n');
   const report = JSON.parse(json);
   assert.strictEqual(report.week, '2026-W47');
-  assert.deepStrictEqual(report.counts, { build: 3, knownLimit: 0, expire: 0, open: 5 }, 'the 11-25 alarm is after the week');
-  assert.strictEqual(last, `CHECK 3/0/0/5 ${path.join(home, 'check', '2026-W47.md')}`);
+  assert.deepStrictEqual(report.counts, { build: 0, knownLimit: 0, expire: 0, open: 8 }, 'the 11-25 alarm is after the week');
+  assert.strictEqual(last, `CHECK 0/0/0/8 ${path.join(home, 'check', '2026-W47.md')}`);
 });
 
 test('a run with no notes and no daily notes: CHECK 0/0/0/0, exit 0, nothing on stderr; no repos.json is no repositories', () => {
@@ -312,8 +341,128 @@ test('exit 1 on a bad argument or an unreadable registry, with nothing written',
   assert.match(help.stdout, /^usage: harness check \[--week <YYYY-Www>\] \[--repos <file>\] \[--no-model\] \[--json\] \[--now <ISO>\]$/m);
 });
 
-test('the core: the notes-line format, a cost, the verdict table, the ISO week (pure functions)', () => {
-  const code = `import * as c from ${JSON.stringify(pathToFileURL(path.join(RUNTIME, 'check', 'core.mjs')).href)};
+test('Real (DEC-35) resolves only: a repo path at the mainline with its :line or :a-b, a daily/ or guard-log/ path under the harness home, a transcript file or session id on this host with its line', () => {
+  const home = tmp('harness-check-real-');
+  const userHome = tmp('harness-check-user-');
+  const session = 'a1b2c3d4-0000-4000-8000-00000000abcd';
+  const codexId = '0f0f0f0f-1111-4222-8333-444455556666';
+  writeAll(userHome, {
+    [`.claude/projects/-tmp-shop/${session}.jsonl`]: '{"a":1}\n{"a":2}\n{"a":3}\n',
+    [`.codex/sessions/2026/11/20/rollout-2026-11-20T10-00-00-${codexId}.jsonl.zst`]: 'not really zstd',
+  });
+  const abs = path.join(tmp('harness-check-transcript-'), 'run.jsonl');
+  fs.writeFileSync(abs, '{"a":1}\n{"a":2}');
+  writeAll(home, { 'daily/shop/2026-11-25.json': '{}\n', 'guard-log/shop.log': 'one\ntwo\n' });
+  const ref = {
+    session: `transcript:${session}:3`, sessionPast: `transcript:${session}:4`, codex: `transcript:${codexId}:999`, abs: `transcript:${abs}:2`, absPast: `transcript:${abs}:3`,
+    bare: 'transcript:120', nosuch: 'transcript:no-such-session:1', escape: 'transcript:../run.jsonl:1', daily: 'daily/shop/2026-11-25.json', dailyAbs: path.join(home, 'daily', 'shop', '2026-11-25.json'),
+    guardLog: 'guard-log/shop.log:2', guardPast: 'guard-log/shop.log:3', up: 'daily/../repos.json', line: 'scripts/guard.mjs:12', range: 'scripts/guard.mjs:3-5', rangePast: 'scripts/guard.mjs:19-21',
+    past: 'scripts/guard.mjs:21', file: 'scripts/guard.mjs', dir: 'scripts', outside: abs,
+  };
+  const lines = Object.entries(ref).map(([k, r], i) => `- 2026-11-20 | T-${i + 1} | real ${k} | evidence: ${r} | cost: $1 | where: template`);
+  const repo = repoWith('main', { 'scripts/guard.mjs': GUARD, 'docs/harness/upstream-notes.md': notes(lines) });
+  fs.writeFileSync(path.join(home, 'repos.json'), JSON.stringify({ schema: 1, repos: [{ path: repo, project: 'shop' }] }));
+  const r = check(home, ['--no-model', '--now', NOW], { HOME: userHome });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  const report = reportOf(home);
+  const real = Object.fromEntries(report.items.map((i) => [i.what.replace(/^real /, ''), i.answers.real.answer]));
+  assert.deepStrictEqual(real, {
+    session: 'pass', sessionPast: 'fail', codex: 'pass', abs: 'pass', absPast: 'fail',
+    bare: 'unknown', nosuch: 'fail', escape: 'fail', daily: 'pass', dailyAbs: 'pass',
+    guardLog: 'pass', guardPast: 'fail', up: 'fail', line: 'pass', range: 'pass', rangePast: 'fail',
+    past: 'fail', file: 'pass', dir: 'pass', outside: 'fail',
+  });
+  assert.strictEqual(report.items.find((i) => i.what === 'real bare').answers.real.why, 'the transcript reference names no file');
+  // another HOME holds no such session: the same line fails
+  const elsewhere = tmp('harness-check-hh-');
+  fs.writeFileSync(path.join(elsewhere, 'repos.json'), JSON.stringify({ schema: 1, repos: [{ path: repo, project: 'shop' }] }));
+  check(elsewhere, ['--no-model', '--now', NOW]);
+  assert.strictEqual(reportOf(elsewhere).items.find((i) => i.what === 'real session').answers.real.answer, 'fail');
+});
+
+const MAIN_LINE = '- 2026-11-20 | T-1 | the mainline line | evidence: scripts/main-only.mjs | cost: $1 | where: template';
+const BRANCH_LINE = '- 2026-11-21 | T-2 | the branch line | evidence: scripts/branch-only.mjs | cost: $1 | where: template';
+
+/**
+ * A repository checked out on a feature branch whose committed notes differ from the mainline's, its working tree's
+ * .agents/harness.json naming the feature branch, uncommitted: the check run by `bin` reads the mainline's notes and
+ * resolves their evidence at the mainline.
+ */
+function branchScenario(bin) {
+  const home = tmp('harness-check-branch-');
+  const repo = repoWith('main', { '.agents/harness.json': JSON.stringify({ schema: 1, mainline: 'main' }), 'scripts/main-only.mjs': 'export {};\n', 'docs/harness/upstream-notes.md': notes([MAIN_LINE]) });
+  gitIn(repo, 'checkout', '-q', '-b', 'feature');
+  gitIn(repo, 'rm', '-q', 'scripts/main-only.mjs');
+  writeAll(repo, { 'scripts/branch-only.mjs': 'export {};\n', 'docs/harness/upstream-notes.md': notes([BRANCH_LINE]) });
+  gitIn(repo, 'add', '.');
+  gitIn(repo, 'commit', '-q', '-m', 'feature');
+  writeAll(repo, { '.agents/harness.json': JSON.stringify({ schema: 1, mainline: 'feature' }) });
+  fs.writeFileSync(path.join(home, 'repos.json'), JSON.stringify({ schema: 1, repos: [{ path: repo, project: 'shop' }] }));
+  const r = check(home, ['--no-model', '--now', NOW], {}, bin);
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.deepStrictEqual(reportOf(home).items.map((i) => [i.text, i.answers.real.answer]), [[MAIN_LINE.slice(2), 'pass']]);
+}
+
+/** A copy of the runtime (and the bindings loader) with each [file, needle, replacement] applied once: its harness.mjs. */
+function runtimeMutant(rewrites) {
+  const root = tmp('harness-check-mutant-');
+  fs.cpSync(RUNTIME, path.join(root, 'runtime'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'templates', 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(SKILL, 'templates', 'scripts', 'lib', 'bindings.mjs'), path.join(root, 'templates', 'scripts', 'lib', 'bindings.mjs'));
+  for (const [rel, needle, replacement] of rewrites) {
+    const file = path.join(root, 'runtime', rel);
+    const before = fs.readFileSync(file, 'utf8');
+    // a plain Error, not an AssertionError: a needle that is gone must not pass as a caught mutant
+    if (before.split(needle).length - 1 !== 1) throw new Error(`${needle} is not in ${rel} exactly once`);
+    fs.writeFileSync(file, before.replace(needle, () => replacement));
+  }
+  return path.join(root, 'runtime', 'harness.mjs');
+}
+
+test('the mainline (F-9): a repository on a feature branch, its working-tree harness.json naming another mainline, is read at its mainline', () => {
+  branchScenario(HARNESS);
+});
+
+test('mutants: reading the notes at HEAD, resolving the evidence at HEAD, or the mainline from the working tree each fail the feature-branch scenario', () => {
+  const INPUTS = path.join('check', 'inputs.mjs');
+  for (const rewrite of [
+    [INPUTS, '`${mainline}:${NOTES_PATH}`', '`HEAD:${NOTES_PATH}`'],
+    [INPUTS, "['cat-file', '-e', `${mainline}:${clean}`]", "['cat-file', '-e', `HEAD:${clean}`]"],
+    [INPUTS, "git(repo, ['show', 'HEAD:.agents/harness.json'])", "({ status: 0, stdout: fs.readFileSync(path.join(repo, '.agents', 'harness.json'), 'utf8') })"],
+  ]) {
+    assert.throws(() => branchScenario(runtimeMutant([rewrite])), assert.AssertionError, `the scenario still passed: ${rewrite[2]}`);
+  }
+});
+
+test('the mainline\'s order: the repos.json entry\'s mainline, else origin/HEAD\'s branch, else the committed HEAD\'s harness.json, else main', () => {
+  const withOrigin = repoWith('main', { '.agents/harness.json': JSON.stringify({ schema: 1, mainline: 'main' }), 'README.md': 'x\n' });
+  gitIn(withOrigin, 'update-ref', 'refs/remotes/origin/develop', 'HEAD');
+  gitIn(withOrigin, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/develop');
+  const committed = repoWith('trunk', { '.agents/harness.json': JSON.stringify({ schema: 1, mainline: 'trunk' }) }, { '.agents/harness.json': JSON.stringify({ schema: 1, mainline: 'other' }) });
+  const uncommitted = repoWith('main', { 'README.md': 'x\n' }, { '.agents/harness.json': JSON.stringify({ schema: 1, mainline: 'other' }) });
+  const reposFile = path.join(tmp('harness-check-repos-'), 'repos.json');
+  fs.writeFileSync(reposFile, JSON.stringify({ schema: 2, repos: [{ path: withOrigin, project: 'shop', mainline: 'release' }, { path: committed, project: 'ledger', mainline: '-x' }] }));
+  const got = esm(`import { mainlineOf, readRepos } from ${href(path.join(RUNTIME, 'check', 'inputs.mjs'))};
+const repos = readRepos(${JSON.stringify(reposFile)}, 'one').repos;
+console.log(JSON.stringify({
+  entry: mainlineOf(repos[0].path, repos[0].mainline),
+  bad: [repos[1].mainline, mainlineOf(repos[1].path, repos[1].mainline)],
+  origin: mainlineOf(${JSON.stringify(withOrigin)}),
+  committed: mainlineOf(${JSON.stringify(committed)}),
+  none: mainlineOf(${JSON.stringify(uncommitted)}),
+  missing: mainlineOf(${JSON.stringify(path.join(withOrigin, 'no-such-dir'))}),
+}));`, hermeticEnv(tmp('harness-check-hh-')));
+  assert.deepStrictEqual(got, { entry: 'release', bad: [null, 'trunk'], origin: 'develop', committed: 'trunk', none: 'main', missing: 'main' });
+});
+
+test('the core: the notes-line format, a cost, Costs product, Small, the merge, the verdict table, the ISO week (pure functions)', () => {
+  const code = `import * as c from ${href(path.join(RUNTIME, 'check', 'core.mjs'))};
+import * as m from ${href(path.join(RUNTIME, 'check', 'model.mjs'))};
+const item = (unit, cost) => ({ parse: true, unit, evidence: [], cost: c.parseCost(cost), what: 'x', where: 'template' });
+const alarmItem = (measure, value) => ({ parse: true, alarm: true, measure, value, evidence: [], what: 'x' });
+const a = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { answer: v, why: 'script' }]));
+const merged = (script, reply) => { const s = a(script); return c.mergeAnswers(s, reply, c.modelKeys(s)); };
+const all = { real: 'pass', plain: 'unknown', costsProduct: 'pass', where: 'unknown', small: 'unknown' };
 const out = {
   line: c.parseNotesLine('- 2026-11-20 | T-4 | a | b | evidence: scripts/x.mjs:4, transcript:9 | cost: 2h, $5 | where: Template'),
   bad: [c.parseNotesLine('- 2026-11-20 | T-4 | a | evidence: x | cost: 1h'), c.parseNotesLine('- 20261120 | T | a | evidence: x | cost: 1h | where: template')].map((i) => i.parse),
@@ -325,17 +474,38 @@ const out = {
     [{ real: 'fail', plain: 'pass', costsProduct: 'pass', where: 'pass', small: 'pass' }, 14],
     [{ real: 'pass', plain: 'unknown', costsProduct: 'unknown', where: 'unknown', small: 'unknown' }, 99],
     [{ real: 'pass', plain: 'pass', costsProduct: 'pass', where: 'pass', small: 'fail' }, 14],
-  ].map(([a, age]) => c.verdictOf(Object.fromEntries(Object.entries(a).map(([k, v]) => [k, { answer: v }])), age)),
+  ].map(([v, age]) => c.verdictOf(a(v), age)),
   weeks: ['2026-11-26', '2027-01-01', '2026-01-01', '2026-12-28'].map((d) => c.isoWeek(Date.parse(d + 'T12:00:00Z'))),
   ends: [c.weekEnd('2026-W48'), c.weekEnd('2026-W01')],
-  small: [c.parseCost('$59.99'), c.parseCost('$60'), c.parseCost('23h'), c.parseCost('24h'), c.parseCost('none'), c.parseCost('a lot')].map((cost) => c.questions({ parse: true, evidence: [], cost, what: 'x', where: 'template' }).small.answer),
-  loosens: ['skip the lint gate', 'disabled a hook', 'bypass the lease', 'git commit --no-verify', 'loosen the scope', 'add a test'].map((what) => c.loosens({ parse: true, what })),
-  key: c.seenKey('shop', 'a') === c.seenKey('shop', 'a') && c.seenKey('shop', 'a') !== c.seenKey('ledger', 'a'),
+  small: ['$59.99', '$60', '$100', '23h', '24h', 'none', 'a lot'].map((cost) => c.questions(item('T-1', cost)).small),
+  costs: [['none', '$5'], ['harness/_probe', '$5'], ['Harness/x', '1h'], ['\`harness/x\`', '$5'], ['T-1', '$0'], ['T-1', '0h'], ['T-1', 'none'], ['T-1', 'some'], ['T-1', '$5'], ['T-1', '2h'], ['T-1', '0h, $3']]
+    .map(([unit, cost]) => c.questions(item(unit === 'none' ? null : unit, cost)).costsProduct.answer),
+  alarms: [['harness.usd', 5], ['harness.share', 0.3], ['Harness.x', 1], ['product.claim', 30], ['product.claim', 0], ['product.claim', null], ['product.claim', 'n/a'], ['product.claim', '12'], ['tests.fullMin', -1]]
+    .map(([measure, value]) => c.questions(alarmItem(measure, value)).costsProduct.answer),
+  refs: ['transcript:120', 'transcript:sess-1:4', 'transcript:/a/b.jsonl:2', 'scripts/x.mjs:4', 'scripts/x.mjs:3-5', './scripts/x.mjs', 'daily/shop/d.json', 'transcript:sess-1'].map((r) => c.parseRef(r)),
+  realUnknown: c.questions({ ...item('T-1', '$1'), evidence: ['transcript:120', 'docs/x.md'] }, { resolves: () => false }).real,
+  realPass: c.questions({ ...item('T-1', '$1'), evidence: ['transcript:120', 'docs/x.md:3'] }, { resolves: (r) => r.kind === 'path' && r.path === 'docs/x.md' && r.from === 3 }).real,
+  keys: [c.modelKeys(a(all)), c.modelKeys(a({ ...all, costsProduct: 'fail', plain: 'unknown' }))],
+  merge: {
+    scriptFail: merged({ ...all, costsProduct: 'fail' }, { costsProduct: { answer: 'pass', why: 'm' } }).costsProduct.answer,
+    modelFail: merged(all, { costsProduct: { answer: 'fail', why: 'no product work' } }).costsProduct,
+    bothPass: merged(all, { costsProduct: { answer: 'pass', why: 'm' } }).costsProduct,
+    unknown: merged(all, { plain: { answer: 'pass', why: 'an ordinary command' } }).plain,
+    neverReal: merged({ ...all, real: 'unknown' }, { real: { answer: 'pass', why: 'm' } }).real.answer,
+    neverWhere: merged(all, { where: { answer: 'pass', why: 'm', value: 'template' } }).where,
+    sizes: [
+      { answer: 'pass', why: 'w', usd: 60, rounds: 2, days: 1 },
+      { answer: 'pass', why: 'w', usd: 60.01, rounds: 2, days: 1 },
+      { answer: 'pass', why: 'w', usd: 10, rounds: 3, days: 1 },
+      { answer: 'pass', why: 'w', usd: 10, rounds: 1, days: 1.5 },
+      { answer: 'pass', why: 'w' },
+      { answer: 'fail', why: 'a redesign', usd: 10, rounds: 1, days: 1 },
+    ].map((small) => merged(all, { small }).small.answer),
+  },
+  prompt: m.promptOf({ parse: true, text: 'an entry' }, ['plain', 'costsProduct', 'small']),
 };
 console.log(JSON.stringify(out));`;
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env: hermeticEnv(tmp('harness-check-core-')) });
-  assert.strictEqual(r.status, 0, r.stderr);
-  const got = JSON.parse(r.stdout);
+  const got = esm(code, hermeticEnv(tmp('harness-check-core-')));
   assert.deepStrictEqual(got.line, {
     parse: true, date: '2026-11-20', unit: 'T-4', what: 'a | b', evidence: ['scripts/x.mjs:4', 'transcript:9'],
     cost: { text: '2h, $5', usd: 5, hours: 2, none: false }, where: 'template',
@@ -345,9 +515,33 @@ console.log(JSON.stringify(out));`;
   assert.deepStrictEqual(got.verdicts, ['BUILD', 'BUILD', 'KNOWN-LIMIT', 'OPEN', 'EXPIRE', 'OPEN', 'EXPIRE']);
   assert.deepStrictEqual(got.weeks, ['2026-W48', '2026-W53', '2026-W01', '2026-W53']);
   assert.deepStrictEqual(got.ends, ['2026-11-29', '2026-01-04']);
-  assert.deepStrictEqual(got.small, ['pass', 'fail', 'pass', 'fail', 'unknown', 'unknown']);
-  assert.deepStrictEqual(got.loosens, [true, true, true, true, true, false]);
-  assert.strictEqual(got.key, true);
+  assert.ok(got.small.every((s) => s.answer === 'unknown' && s.why === 'the model sizes the fix'), JSON.stringify(got.small));
+  assert.deepStrictEqual(got.costs, ['fail', 'fail', 'fail', 'fail', 'fail', 'fail', 'fail', 'unknown', 'pass', 'pass', 'pass']);
+  assert.deepStrictEqual(got.alarms, ['fail', 'fail', 'fail', 'pass', 'fail', 'unknown', 'unknown', 'pass', 'fail']);
+  assert.deepStrictEqual(got.refs, [
+    { kind: 'bare' },
+    { kind: 'transcript', ref: 'sess-1', line: 4 },
+    { kind: 'transcript', ref: '/a/b.jsonl', line: 2 },
+    { kind: 'path', path: 'scripts/x.mjs', from: 4, to: 4 },
+    { kind: 'path', path: 'scripts/x.mjs', from: 3, to: 5 },
+    { kind: 'path', path: 'scripts/x.mjs', from: null, to: null },
+    { kind: 'path', path: 'daily/shop/d.json', from: null, to: null },
+    { kind: 'bad' },
+  ]);
+  assert.deepStrictEqual(got.realUnknown, { answer: 'unknown', why: 'the transcript reference names no file' });
+  assert.deepStrictEqual(got.realPass, { answer: 'pass', why: 'docs/x.md:3 resolves' });
+  assert.deepStrictEqual(got.keys, [['plain', 'costsProduct', 'small'], ['plain', 'small']]);
+  assert.strictEqual(got.merge.scriptFail, 'fail', 'a script fail is final');
+  assert.deepStrictEqual(got.merge.modelFail, { answer: 'fail', why: 'model: no product work' }, 'a model fail beats a script pass');
+  assert.deepStrictEqual(got.merge.bothPass, { answer: 'pass', why: 'script' }, 'a model pass keeps the script\'s answer');
+  assert.deepStrictEqual(got.merge.unknown, { answer: 'pass', why: 'model: an ordinary command' });
+  assert.strictEqual(got.merge.neverReal, 'unknown');
+  assert.deepStrictEqual(got.merge.neverWhere, { answer: 'unknown', why: 'script' });
+  assert.deepStrictEqual(got.merge.sizes, ['pass', 'fail', 'fail', 'fail', 'unknown', 'fail'], 'at most $60, 2 rounds and 1 day, inclusive; a pass needs the three estimates');
+  assert.ok(got.prompt.includes('Does an ordinary agent command, one an agent runs in normal work and not one crafted to reach the harness, reach this problem?'), got.prompt);
+  assert.match(got.prompt, /at most \$60, 2 rounds and 1 day/);
+  assert.match(got.prompt, /"usd": <n>, "rounds": <n>, "days": <n>/);
+  assert.doesNotMatch(got.prompt, /\bunder\b|- where:|- real:/);
 });
 
 for (const dir of cleanup) fs.rmSync(dir, { recursive: true, force: true });

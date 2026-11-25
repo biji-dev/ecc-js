@@ -570,10 +570,38 @@ test('registerRepo, upgradeRegistry (F-20): a lock held past the wait is a FAIL 
   assert.throws(() => registry.upgradeRegistry({ harnessHome: hh, host: 'host-a', now: T1, lockWaitMs: 50 }), /held by another run/);
   assert.strictEqual(registry.readRegistry(hh).schema, 1);
 
-  // a lock left by a run that died long ago
+  // a lock with no owner pid, left long ago by a run that died before it wrote one
   const old = new Date(Date.now() - 10 * 60 * 1000);
   fs.utimesSync(lock, old, old);
   assert.deepStrictEqual(registry.upgradeRegistry({ harnessHome: hh, host: 'host-a', now: T1, lockWaitMs: 50 }).changed, true);
   assert.strictEqual(registry.registerRepo({ ...reg, write: true }).status, 'OK');
   assert.ok(!fs.existsSync(lock), 'the lock was left behind');
+});
+
+test('registerRepo (F-21): an old lock whose owner still runs (a stopped run) is never taken over; a dead owner\'s lock is, at once', () => {
+  const hh = tmp('install-core-owner-');
+  const top = path.join(tmp('install-core-owner-repo-'), 'shop');
+  fs.mkdirSync(top);
+  const lock = path.join(hh, 'repos.json.lock');
+  const reg = { harnessHome: hh, top, project: 'shop', host: 'host-a', lockWaitMs: 50, write: true };
+  const old = new Date(Date.now() - 10 * 60 * 1000);
+
+  // the owner is alive (this test process stands in for a run stopped with Ctrl-Z): wait, then FAIL
+  fs.mkdirSync(lock);
+  fs.writeFileSync(path.join(lock, 'pid'), `${process.pid}\n`);
+  fs.utimesSync(lock, old, old);
+  const held = registry.registerRepo(reg);
+  assert.strictEqual(held.status, 'FAIL', JSON.stringify(held));
+  assert.ok(held.why.startsWith(`${lock}: held by another run`), held.why);
+  assert.ok(fs.existsSync(path.join(lock, 'pid')), 'a live run\'s lock was removed');
+  assert.ok(!fs.existsSync(path.join(hh, 'repos.json')));
+
+  // the owner is gone: taken over at once, even when the lock is fresh
+  const dead = require('child_process').spawnSync(process.execPath, ['-e', '']);
+  assert.strictEqual(dead.status, 0);
+  fs.writeFileSync(path.join(lock, 'pid'), `${dead.pid}\n`);
+  fs.utimesSync(lock, new Date(), new Date());
+  assert.strictEqual(registry.registerRepo(reg).status, 'ADD');
+  assert.ok(!fs.existsSync(lock), 'the lock was left behind');
+  assert.deepStrictEqual(registry.readRegistry(hh).repos, [{ path: top, project: 'shop', home: 'host-a' }]);
 });

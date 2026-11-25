@@ -39,36 +39,67 @@ export const LOCK_STALE_MS = 60 * 1000;
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /**
+ * The lock's owner: true when its pid runs (a stopped run too), false when that process is gone, null when the
+ * lock names no pid (a run between its mkdir and its pid write, or one that died there).
+ */
+function ownerAlive(lock) {
+  let pid;
+  try { pid = Number(fs.readFileSync(path.join(lock, 'pid'), 'utf8').trim()); } catch { return null; }
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+/**
  * F-20: every read-modify-write of repos.json runs under <harnessHome>/repos.json.lock (a directory: mkdir is
- * atomic), so two harness runs at once (two migrate --apply, an install) never drop each other's entry. A lock
- * older than LOCK_STALE_MS is from a run that died and is taken over; one held past `waitMs` throws.
+ * atomic; it holds the owner's pid), so two harness runs at once (two migrate --apply, an install) never drop
+ * each other's entry. F-21: a lock is taken over only when its owner is gone, or when it names no pid and is
+ * older than LOCK_STALE_MS; a live owner (a run stopped with Ctrl-Z too) is waited for. Held past `waitMs`:
+ * throws, and nothing is written.
  */
 function withRegistryLock(harnessHome, waitMs, fn) {
   fs.mkdirSync(harnessHome, { recursive: true });
   const lock = path.join(harnessHome, `${REGISTRY_FILE}.lock`);
   const deadline = Date.now() + waitMs;
   for (;;) {
+    let made = false;
     try {
       fs.mkdirSync(lock);
-      break;
+      made = true;
     } catch (err) {
       if (err.code !== 'EEXIST') throw err;
     }
-    let age = null;
-    try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { continue; } // released meanwhile
-    if (age > LOCK_STALE_MS) {
-      try { fs.rmdirSync(lock); } catch { /* another run took it over first */ }
+    if (made) {
+      try {
+        fs.writeFileSync(path.join(lock, 'pid'), `${process.pid}\n`);
+      } catch (err) {
+        fs.rmSync(lock, { recursive: true, force: true });
+        throw err;
+      }
+      break;
+    }
+    const alive = ownerAlive(lock);
+    let age = 0;
+    try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { /* released meanwhile: try again */ }
+    if (alive === false || (alive === null && age > LOCK_STALE_MS)) {
+      fs.rmSync(lock, { recursive: true, force: true });
       continue;
     }
     if (Date.now() >= deadline) {
-      throw new Error(`${lock}: held by another run; retry when it ends, or remove the directory if no harness command runs`);
+      let owner = null;
+      try { owner = fs.readFileSync(path.join(lock, 'pid'), 'utf8').trim(); } catch { /* none written */ }
+      throw new Error(`${lock}: held by another run${owner ? ` (pid ${owner})` : ''}; retry when it ends, or remove the directory if no harness command runs`);
     }
     sleep(20);
   }
   try {
     return fn();
   } finally {
-    try { fs.rmdirSync(lock); } catch { /* already gone */ }
+    fs.rmSync(lock, { recursive: true, force: true });
   }
 }
 

@@ -231,8 +231,84 @@ test('planFiles: the exact plan of a fixture install, and nothing written', asyn
     ],
     gitignore: { file: '.gitignore', hasDaily: false },
     upstreamNotes: { file: 'docs/harness/upstream-notes.md', exists: false },
+    deletedTests: [],
+    selfTests: [],
     blocked: [],
   });
+});
+
+test('planFiles (DEC-38): a kept file that imports a copy migrate deletes: a listed test goes with it, any other blocks', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const { formatPlan } = await load('report.mjs');
+  const top = tmpDir('imports');
+  git(top, ['init', '-q', '-b', 'main']);
+  const manifest = {
+    schema: 1,
+    skillVersion: 13,
+    entries: [
+      { path: 'scripts/lib/run-counted-core.mjs', kind: 'generated', template: 'templates/scripts/lib/run-counted-core.mjs' },
+      { path: 'scripts/lib/retro-core.mjs', kind: 'generated', template: 'templates/scripts/lib/retro-core.mjs' },
+      { path: 'scripts/lib/run-counted-project.test.mjs', kind: 'reviewed' },
+      { path: 'scripts/lib/retro-project.test.mjs', kind: 'reviewed' },
+      { path: 'scripts/lib/helper.test.mjs', kind: 'generated' },
+      { path: 'scripts/lib/gate-floors.test.mjs', kind: 'reviewed' },
+      { path: 'scripts/codex-run.mjs', kind: 'reviewed' },
+    ],
+  };
+  put(top, '.agents/harness-manifest.json', manifest);
+  put(top, 'scripts/lib/run-counted-core.mjs', lines('export const x = 1;'));
+  put(top, 'scripts/lib/retro-core.mjs', lines('export const y = 1;'));
+  // listed tests of a deleted copy: by import, by an extensionless require, and through another such test
+  put(top, 'scripts/lib/run-counted-project.test.mjs', lines("import { x } from './run-counted-core.mjs';"));
+  put(top, 'scripts/lib/retro-project.test.mjs', lines("const { y } = require('./retro-core');"));
+  put(top, 'scripts/lib/helper.test.mjs', lines("import './run-counted-project.test.mjs';"));
+  // a listed test of nothing deleted stays (a self-test for the gates all the same)
+  put(top, 'scripts/lib/gate-floors.test.mjs', lines("import { test } from 'node:test';", "import { f } from './gate-floors.mjs';"));
+  put(top, 'scripts/lib/gate-floors.mjs', lines('export const f = 1;'));
+  // anything else that imports a deleted copy blocks: a listed script, an unlisted test, product code
+  put(top, 'scripts/codex-run.mjs', lines("const m = await import('./lib/retro-core.mjs');"));
+  put(top, 'scripts/lib/cli-args.test.mjs', lines('import { x } from "../lib/run-counted-core.mjs";'));
+  put(top, 'src/app.ts', lines("import { x } from '../scripts/lib/run-counted-core';"));
+  put(top, 'src/ok.ts', lines("import { z } from './z';", "import { w } from '../../outside.mjs';"));
+  // ignored build output is never read
+  put(top, '.gitignore', lines('dist/'));
+  put(top, 'dist/bundle.js', lines("import '../scripts/lib/run-counted-core.mjs';"));
+  const before = snapshot(top);
+  const plan = planFiles({ top, manifest, history: null });
+  assert.deepStrictEqual(snapshot(top), before, 'planFiles wrote nothing');
+  assert.deepStrictEqual(plan.deletedTests, [
+    { path: 'scripts/lib/helper.test.mjs', copy: 'scripts/lib/run-counted-project.test.mjs' },
+    { path: 'scripts/lib/retro-project.test.mjs', copy: 'scripts/lib/retro-core.mjs' },
+    { path: 'scripts/lib/run-counted-project.test.mjs', copy: 'scripts/lib/run-counted-core.mjs' },
+  ]);
+  assert.deepStrictEqual(plan.blocked, [
+    'kept scripts/codex-run.mjs imports scripts/lib/retro-core.mjs, a harness file migrate deletes',
+    'kept scripts/lib/cli-args.test.mjs imports scripts/lib/run-counted-core.mjs, a harness file migrate deletes',
+    'kept src/app.ts imports scripts/lib/run-counted-core.mjs, a harness file migrate deletes',
+  ]);
+  for (const d of plan.deletedTests) assert.ok(!plan.kept.includes(d.path), d.path);
+  assert.ok(plan.kept.includes('scripts/lib/gate-floors.test.mjs'));
+  assert.ok(plan.kept.includes('dist/bundle.js'));
+  assert.deepStrictEqual(plan.selfTests, [
+    'scripts/lib/gate-floors.test.mjs', 'scripts/lib/helper.test.mjs', 'scripts/lib/retro-project.test.mjs', 'scripts/lib/run-counted-project.test.mjs',
+  ]);
+  const r = formatPlan({ manifest, bindings: {}, files: plan });
+  assert.ok(r.lines.includes(`MIGRATE files OK delete 5 keep ${plan.kept.length}`), r.lines.join('\n'));
+  const dels = r.lines.filter((l) => l.startsWith('MIGRATE files DELETE '));
+  assert.deepStrictEqual(dels, [
+    'MIGRATE files DELETE scripts/lib/helper.test.mjs (tests a deleted copy scripts/lib/run-counted-project.test.mjs)',
+    'MIGRATE files DELETE scripts/lib/retro-project.test.mjs (tests a deleted copy scripts/lib/retro-core.mjs)',
+    'MIGRATE files DELETE scripts/lib/run-counted-project.test.mjs (tests a deleted copy scripts/lib/run-counted-core.mjs)',
+  ]);
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE BLOCKED kept scripts/codex-run.mjs imports scripts/lib/retro-core.mjs, a harness file migrate deletes');
+
+  // outside a git repository (no file list from git): every kept file is read
+  const bare = tmpDir('imports-bare');
+  put(bare, 'scripts/lib/run-counted-core.mjs', lines('export const x = 1;'));
+  put(bare, 'scripts/lib/run-counted-project.test.mjs', lines("import { x } from './run-counted-core.mjs';"));
+  const b = planFiles({ top: bare, manifest: { schema: 1, entries: manifest.entries.slice(0, 3) }, history: null });
+  assert.deepStrictEqual(b.deletedTests, [{ path: 'scripts/lib/run-counted-project.test.mjs', copy: 'scripts/lib/run-counted-core.mjs' }]);
+  assert.deepStrictEqual(b.blocked, []);
 });
 
 test('planFiles: core.hooksPath names the hooks dir; a guard run through $(dirname "$0"); the daily line', async () => {

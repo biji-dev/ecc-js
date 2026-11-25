@@ -76,7 +76,9 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
   if (!f) {
     lines.push('MIGRATE files SKIP not built');
   } else {
-    lines.push(`MIGRATE files OK delete ${list(f.provided).length} keep ${list(f.kept).length}`);
+    lines.push(`MIGRATE files OK delete ${list(f.provided).length + list(f.deletedTests).length} keep ${list(f.kept).length}`);
+    // DEC-38: a listed test of a deleted copy goes with it
+    for (const d of list(f.deletedTests)) lines.push(`MIGRATE files DELETE ${one(d.path)} (tests a deleted copy ${one(d.copy)})`);
     for (const h of list(f.ownHooks)) {
       lines.push(h.movesTo ? `MIGRATE hooks OK ${h.name} moves ${h.path} -> ${h.movesTo}` : `MIGRATE hooks OK ${h.name} stays at ${h.path}`);
       for (const t of list(h.fullSuite)) lines.push(`MIGRATE hooks OK ${h.name} full suite at line ${t.line}: ${one(t.cmd)}`);

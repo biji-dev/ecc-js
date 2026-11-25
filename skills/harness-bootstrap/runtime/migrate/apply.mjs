@@ -172,11 +172,12 @@ export async function applyMigration({
     }
   }
   // F-2 (DEC-33): a carried gate that runs a copy this apply deletes runs the runtime's script instead;
-  // DEC-37: a harness self-test gate (or part) is dropped. run.mjs rewrites the plan already, so this is a
-  // no-op there; a plan built without it is fixed here.
+  // DEC-37: a harness self-test gate (or part) is dropped (DEC-38: the plan's selfTests). run.mjs rewrites
+  // the plan already, so this is a no-op there; a plan built without it is fixed here.
   let harnessJson = bindings.harnessJson;
   if (Array.isArray(harnessJson.gates)) {
-    const g = planGates(harnessJson.gates, list(files.provided), runtimeDir || join(harnessHome, 'runtime', 'current'), top);
+    const selfTests = Array.isArray(files.selfTests) ? files.selfTests : null;
+    const g = planGates(harnessJson.gates, list(files.provided), runtimeDir || join(harnessHome, 'runtime', 'current'), top, selfTests);
     if (g.blocked.length) return blocked(g.blocked[0]);
     if (g.rewrites.length || g.drops.length) {
       harnessJson = { ...harnessJson, gates: g.gates };
@@ -195,8 +196,10 @@ export async function applyMigration({
     grantFiles.get(g.file).push({ line: g.line, text: g.text });
   }
   const provided = list(files.provided);
+  // DEC-38: the listed tests of a deleted copy go with it
+  const deletedTests = list(files.deletedTests).map((d) => d.path);
   const snapPaths = [
-    MANIFEST_PATH, ...provided, ...ownHooks.map((h) => h.path), ...ownHooks.filter((h) => h.movesTo).map((h) => h.movesTo),
+    MANIFEST_PATH, ...provided, ...deletedTests, ...ownHooks.map((h) => h.path), ...ownHooks.filter((h) => h.movesTo).map((h) => h.movesTo),
     ...removeFiles, '.gitignore', ...grantFiles.keys(), HARNESS_JSON,
   ];
   let snap;
@@ -297,7 +300,9 @@ export async function applyMigration({
       if (keepStub.has(p)) continue;
       if (removeFile(top, p)) deleted += 1;
     }
+    for (const p of deletedTests) if (removeFile(top, p)) deleted += 1;
     for (const p of provided) if (!keepStub.has(p)) pruneEmpty(top, p);
+    for (const p of deletedTests) pruneEmpty(top, p);
     lines.push(`MIGRATE files OK deleted ${deleted}`);
 
     // 9. the manifest

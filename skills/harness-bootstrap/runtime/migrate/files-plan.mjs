@@ -1,11 +1,12 @@
 // harness-bootstrap migrate: the files half of the dry-run plan. It says which copied harness files the
 // runtime now provides, which files stay, the project's own git hooks (N8, T2), the project-level hook
 // entries in settings files (N7), the Grant: lines (DEC-16), the registry rows in flight and the
-// .gitignore daily line and the upstream notes file. It only reads: its one spawn is
-// `git -C <top> config --get core.hooksPath`.
+// .gitignore daily line and the upstream notes file, and (DEC-38) the kept files that import a copy it
+// deletes. It only reads: its two spawns are `git -C <top> config --get core.hooksPath` and
+// `git -C <top> ls-files -z --cached --others --exclude-standard`.
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { isAbsolute, join, posix, relative, sep } from 'node:path';
 import { grantOf, grantsPresentIn, normalizeGrant } from './history.mjs';
 
 export const MANIFEST_PATH = '.agents/harness-manifest.json';
@@ -597,41 +598,58 @@ const NODE_SCRIPT_START = /^(\s*(?:(?:if|then|else|elif|do|while|until|!|\{)\s+|
 
 // DEC-37 (T7): a test file a command names: a path-like word ending .test.<ext> or .spec.<ext>, a glob too
 const TEST_WORD = /(?:^|[\s"'=<>])((?:\.\/)?[^\s"'`;&|()<>$]+\.(?:test|spec)\.[cm]?[jt]sx?)(?=$|[\s"';&|<>])/g;
+// DEC-38: a test file by its name
+export const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
 const globRe = (pat) => new RegExp(`^${pat.split('').map((c) => (c === '*' ? '[^/]*' : c === '?' ? '[^/]' : escapeRe(c))).join('')}$`);
+// a run-counted floor: `--min N` or `--min=N`
+const MIN_FLOOR = /(?:^|\s)--min(?:=|\s+)(\d+)(?=\s|$)/g;
 
 /**
- * What a test-file word runs: 'self' (a provided copy, or a glob, `*` or `?` in its last part, that matches a
- * provided copy and no other file in that directory of `top`), 'mixed' (such a glob that also matches files
- * migrate keeps: `others`) or 'product' (anything else).
+ * What a test-file word runs, given the harness self-tests `self` (DEC-38: every test file the manifest lists,
+ * the provided copies among them): 'self' (one of them, or a glob, `*` or `?` in its last part, that matches
+ * one and no other file in that directory of `top`), 'mixed' (such a glob that also matches files the
+ * manifest does not list: `others`) or 'product' (anything else; a plain name is its own `others`).
+ * `files`: the self-tests it runs.
  */
-function testWordKind(word, prov, top) {
+function testWordKind(word, self, top) {
   const w = word.replace(/^\.\//, '');
-  if (!/[*?[]/.test(w)) return { kind: prov.includes(w) ? 'self' : 'product', others: [] };
+  if (!/[*?[]/.test(w)) return self.has(w) ? { kind: 'self', files: [w], others: [] } : { kind: 'product', files: [], others: [w] };
   const cut = w.lastIndexOf('/');
   const dir = cut < 0 ? '' : w.slice(0, cut);
-  if (/[*?[]/.test(dir) || w.includes('[')) return { kind: 'product', others: [] };
+  const product = { kind: 'product', files: [], others: [] };
+  if (/[*?[]/.test(dir) || w.includes('[')) return product;
   const re = globRe(w.slice(cut + 1));
   const inDir = (p) => (cut < 0 ? !p.includes('/') : p.startsWith(`${dir}/`) && !p.slice(dir.length + 1).includes('/'));
-  if (!prov.some((p) => inDir(p) && re.test(p.slice(cut + 1)))) return { kind: 'product', others: [] };
+  const listed = [...self].filter((p) => inDir(p) && re.test(p.slice(cut + 1)));
+  if (!listed.length) return product;
+  if (!top) return { kind: 'self', files: listed, others: [] };
   let names = [];
-  if (top) {
-    try { names = readdirSync(join(top, dir)); } catch { names = []; }
-  }
-  const others = names.filter((n) => re.test(n)).map((n) => (dir ? `${dir}/${n}` : n)).filter((p) => !prov.includes(p)).sort(byteOrder);
-  return { kind: others.length ? 'mixed' : 'self', others };
+  try { names = readdirSync(join(top, dir)); } catch { names = []; }
+  const hits = names.filter((n) => re.test(n)).map((n) => (dir ? `${dir}/${n}` : n));
+  const others = hits.filter((p) => !self.has(p)).sort(byteOrder);
+  return { kind: others.length ? 'mixed' : 'self', files: hits.filter((p) => self.has(p)), others };
 }
 
 // a command that only sets up the shell for the next one: left alone it runs no test
 const SETUP_ONLY = /^\s*(?:(?:cd|pushd|popd|export|unset|set|source|\.|umask|ulimit|alias|shopt|true|:)(?=\s|$)|(?:[A-Za-z_]\w*=\S*\s*)+$)/;
+const PRODUCT_GATE = 'move those to a product gate with a recounted --min, then run harness migrate again (T7)';
+
+// what dropped pipelines ran: their self-test files and the sum of their run-counted floors (null: none)
+function counted(els) {
+  const files = new Set(els.flatMap((e) => e.files));
+  const mins = els.flatMap((e) => [...e.text.matchAll(MIN_FLOOR)].map((m) => Number(m[1])));
+  return { files: files.size, tests: mins.length ? mins.reduce((a, b) => a + b, 0) : null };
+}
 
 /**
  * DEC-37 (T7): a gate's harness self-tests. Its pipelines (simple commands joined by `|`) split on `&&`,
  * `||`, `;` and `&`; a pipeline is a self-test when every test file it names is one (and it names one).
- * -> null (no self-test named) | {drop: true} (only self-tests) | {keep, parts} (the product pipelines,
- * joined by ` && `, and the dropped ones) | {block: why} (mixed: a glob that also runs files migrate keeps,
- * one command that names both, not a plain && list, or nothing left but shell setup).
+ * -> null (no self-test named) | {drop: {files, tests}} (only self-tests) | {keep, parts: [{text, files,
+ * tests}]} (the product pipelines, joined by ` && `, and the dropped ones) | {block: why} (mixed: one glob or
+ * one command that also runs test files the manifest does not list, not a plain && list, or nothing left
+ * but shell setup).
  */
-function selfTests(cmd, prov, top) {
+function selfTests(cmd, self, top) {
   const segs = simpleCommands(cmd);
   if (!segs.length) return null;
   const els = [];
@@ -641,35 +659,45 @@ function selfTests(cmd, prov, top) {
     else els.push({ start: segs[i].start, end: segs[i].end, sep });
   }
   let named = false;
-  const globs = [];
+  let glob = null;
+  let one = null;
   for (const e of els) {
     e.text = cmd.slice(e.start, e.end).trim();
-    const kinds = [...e.text.matchAll(TEST_WORD)].map((m) => ({ word: m[1], ...testWordKind(m[1], prov, top) }));
-    for (const k of kinds) if (k.kind === 'mixed') globs.push(k);
+    const kinds = [...e.text.matchAll(TEST_WORD)].map((m) => ({ word: m[1], ...testWordKind(m[1], self, top) }));
+    e.files = kinds.flatMap((k) => k.files);
     e.self = kinds.length > 0 && kinds.every((k) => k.kind === 'self');
-    e.mixed = kinds.some((k) => k.kind === 'mixed') || (!e.self && kinds.some((k) => k.kind === 'self'));
+    const g = kinds.find((k) => k.kind === 'mixed');
+    if (g && !glob) glob = g;
+    e.mixed = Boolean(g) || (!e.self && kinds.some((k) => k.kind === 'self'));
+    if (e.mixed && !g && !one) one = kinds.filter((k) => k.kind === 'product').flatMap((k) => k.others);
     named = named || kinds.some((k) => k.kind !== 'product');
   }
   if (!named) return null;
-  if (els.every((e) => e.self)) return { drop: true };
-  if (globs.length) {
-    const g = globs[0];
-    const shown = g.others.slice(0, 3).join(', ') + (g.others.length > 3 ? `, +${g.others.length - 3} more` : '');
-    return { block: `${g.word} runs harness self-tests and files migrate keeps (${shown})` };
+  if (els.every((e) => e.self)) return { drop: counted(els) };
+  if (glob) {
+    return { block: `runs harness self-tests and test files the manifest does not list through one glob ${glob.word} (${glob.others.join(', ')}): ${PRODUCT_GATE}` };
+  }
+  if (one && one.length) {
+    return { block: `runs harness self-tests and test files the manifest does not list in one command (${sortPaths(one).join(', ')}): ${PRODUCT_GATE}` };
   }
   const kept = els.filter((e) => !e.self);
   const plain = !/[()`\n]/.test(cmd) && els.slice(1).every((e) => e.sep === '&&')
     && cmd.slice(0, els[0].start).trim() === '' && cmd.slice(els[els.length - 1].end).trim() === '';
   if (!plain || els.some((e) => e.mixed) || kept.every((e) => SETUP_ONLY.test(e.text))) {
-    return { block: 'runs harness self-tests beside other commands and does not split on &&' };
+    return { block: 'runs harness self-tests beside other commands and does not split on &&: split it by hand (T7)' };
   }
-  return { keep: kept.map((e) => e.text).join(' && '), parts: els.filter((e) => e.self).map((e) => e.text) };
+  return { keep: kept.map((e) => e.text).join(' && '), parts: els.filter((e) => e.self).map((e) => ({ text: e.text, ...counted([e]) })) };
 }
 
-/** DEC-37: the report line of one drop: `MIGRATE gates DROP <name> [part <text>] (harness self-test, T7)`. */
+/**
+ * DEC-37, DEC-38: the report line of one drop: `MIGRATE gates DROP <name> [part <text>] (harness self-test,
+ * T7): <k> test file(s), <N> tests`, N the run-counted --min it ran, or `tests not counted` without one.
+ */
 export function dropLine(d) {
   const one = (s) => String(s).replace(/\r?\n/g, '\\n');
-  return `MIGRATE gates DROP ${one(d.gate)}${d.part === null ? '' : ` part ${one(d.part)}`} (harness self-test, T7)`;
+  const head = `MIGRATE gates DROP ${one(d.gate)}${d.part === null ? '' : ` part ${one(d.part)}`} (harness self-test, T7)`;
+  if (!Number.isInteger(d.files)) return head;
+  return `${head}: ${d.files} test file${d.files === 1 ? '' : 's'}, ${d.tests === null ? 'tests not counted' : `${d.tests} tests`}`;
 }
 
 /**
@@ -678,16 +706,19 @@ export function dropLine(d) {
  * (`<runtimeDir>/templates/scripts/<x>.mjs`), rewritten to `harness run <x>` (F-16: never the same text as
  * an argument or inside quotes). Any other provided path a gate still names, the repository's absolute path
  * `top` included, blocks: migrate deletes it.
- * DEC-37 (T7): first, a gate that runs only harness self-tests (provided test copies, or a glob only they
- * match) is dropped; a mixed gate that is a plain && list keeps its product part; any other mixed gate blocks.
- * -> {gates, rewrites: [{gate, from, to}], blocked, drops: [{gate, part: null | text}]}. The input is not changed.
+ * DEC-37 (T7): first, a gate that runs only harness self-tests is dropped; a mixed gate that is a plain &&
+ * list keeps its product part; any other mixed gate blocks. DEC-38: the self-tests are `selfTestList` (the
+ * files plan's selfTests: every test file the manifest lists), else the provided test copies.
+ * -> {gates, rewrites: [{gate, from, to}], blocked, drops: [{gate, part: null | text, files, tests}]}. The
+ * input is not changed.
  */
-export function planGates(gates, provided, runtimeDir, top = null) {
+export function planGates(gates, provided, runtimeDir, top = null, selfTestList = null) {
   const rewrites = [];
   const blocked = [];
   const drops = [];
   if (!Array.isArray(gates)) return { gates, rewrites, blocked, drops };
   const prov = sortPaths(Array.isArray(provided) ? provided : []);
+  const self = new Set(Array.isArray(selfTestList) ? selfTestList : prov.filter((p) => TEST_FILE.test(p)));
   const scripts = [];
   for (const p of prov) {
     const m = /^scripts\/([^/]+)\.mjs$/.exec(p);
@@ -699,17 +730,17 @@ export function planGates(gates, provided, runtimeDir, top = null) {
   const out = gates.map((g0) => {
     if (!g0 || typeof g0 !== 'object' || typeof g0.cmd !== 'string') return g0;
     let g = g0;
-    const t7 = selfTests(g.cmd, prov, top);
+    const t7 = selfTests(g.cmd, self, top);
     if (t7?.drop) {
-      drops.push({ gate: g.name, part: null });
+      drops.push({ gate: g.name, part: null, ...t7.drop });
       return DROPPED;
     }
     if (t7?.block) {
-      blocked.push(`gate ${g.name} ${t7.block}: split it by hand (T7)`);
+      blocked.push(`gate ${g.name} ${t7.block}`);
       return g;
     }
     if (t7) {
-      for (const part of t7.parts) drops.push({ gate: g.name, part });
+      for (const part of t7.parts) drops.push({ gate: g.name, part: part.text, files: part.files, tests: part.tests });
       g = { ...g, cmd: t7.keep };
     }
     const hits = [];
@@ -850,17 +881,95 @@ export function stateGrant(text) {
 
 // ---- the plan ------------------------------------------------------------------------------------
 
-function gitHooksPath(top) {
+// git's environment for a read of `top`: no GIT_DIR, GIT_INDEX_FILE or other repository override
+function gitEnv() {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (!k.startsWith('GIT_') || /^GIT_CONFIG_(GLOBAL|NOSYSTEM|SYSTEM)$/.test(k) || k === 'GIT_CEILING_DIRECTORIES') env[k] = v;
   }
+  return env;
+}
+
+function gitHooksPath(top) {
   const r = spawnSync('git', ['-C', top, 'config', '--get', 'core.hooksPath'], {
-    env, encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'],
+    env: gitEnv(), encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'],
   });
   if (r.error || r.status !== 0) return null;
   const v = r.stdout.trim();
   return v || null;
+}
+
+/** The files git would commit or does track (ignored files left out), or null outside a repository. */
+function gitListed(top) {
+  const r = spawnSync('git', ['-C', top, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+    env: gitEnv(), encoding: 'utf8', timeout: 30000, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (r.error || r.status !== 0) return null;
+  return new Set(r.stdout.split('\0').filter(Boolean));
+}
+
+// DEC-38 (T7): what a kept module imports by a relative path
+const MODULE_FILE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/;
+const MAX_MODULE_BYTES = 2 * 1024 * 1024;
+const IMPORT_SPEC = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)(['"])(\.\.?\/[^'"\n]*)\1/g;
+const RESOLVE_TAILS = ['', '.mjs', '.js', '.cjs', '.ts', '.mts', '.cts', '/index.mjs', '/index.js'];
+
+/** The repository paths a module's relative imports may name, in order (inside top only). */
+function importTargets(file, text) {
+  const out = [];
+  for (const m of text.matchAll(IMPORT_SPEC)) {
+    const p = posix.normalize(posix.join(posix.dirname(file), m[2]));
+    if (p === '..' || p.startsWith('../') || p === '.') continue;
+    out.push(RESOLVE_TAILS.map((t) => `${p}${t}`));
+  }
+  return out;
+}
+
+/**
+ * DEC-38 (c): the kept files that import a file migrate deletes. A manifest-listed test of such a file goes
+ * with it (to a fixed point: a listed test of a deleted test goes too); any other kept file blocks. Only
+ * files git lists (tracked, or untracked and not ignored) are read, or every kept file outside a repository.
+ * -> {deletedTests: [{path, copy}], blocks: [text]}
+ */
+function deadImports(top, kept, provided, listedTests) {
+  const listed = gitListed(top);
+  const scan = kept.filter((f) => MODULE_FILE.test(f) && (listed === null || listed.has(f)));
+  const targets = new Map();
+  for (const f of scan) {
+    const st = lstatOf(join(top, f));
+    if (!st || !st.isFile() || st.size > MAX_MODULE_BYTES) continue;
+    const text = readText(join(top, f));
+    if (text === null) continue;
+    const t = importTargets(f, text);
+    if (t.length) targets.set(f, t);
+  }
+  const dead = new Set(provided);
+  const hit = (f) => {
+    for (const cands of targets.get(f) ?? []) {
+      const p = cands.find((c) => dead.has(c));
+      if (p !== undefined) return p;
+    }
+    return null;
+  };
+  const deletedTests = [];
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const f of targets.keys()) {
+      if (dead.has(f) || !listedTests.has(f)) continue;
+      const copy = hit(f);
+      if (copy === null) continue;
+      deletedTests.push({ path: f, copy });
+      dead.add(f);
+      changed = true;
+    }
+  }
+  const blocks = [];
+  for (const f of targets.keys()) {
+    if (dead.has(f)) continue;
+    const p = hit(f);
+    if (p !== null) blocks.push(`kept ${f} imports ${p}, a harness file migrate deletes`);
+  }
+  return { deletedTests: deletedTests.sort(cmpBy('path')), blocks };
 }
 
 /** The hooks directory relative to top, from core.hooksPath (or `.githooks` when unset and present). */
@@ -911,7 +1020,9 @@ function mergeBlockLines(lines) {
 
 /**
  * The files plan (see 05b): { hooksPath, provided, missing, kept, ownHooks, settings, grants, heldRows,
- * gitignore, upstreamNotes, blocked }. All paths relative to top, lists sorted in byte order. Reads only.
+ * gitignore, upstreamNotes, deletedTests, selfTests, blocked }. All paths relative to top, lists sorted in
+ * byte order. Reads only. DEC-38: selfTests, every test file the manifest lists (the harness self-tests a
+ * gate may run); deletedTests, the listed tests of a deleted copy, deleted with it.
  */
 export function planFiles({ top, manifest, history, gates = [], registry = '.claude/registry.md', stateDir = null }) {
   const blocked = [];
@@ -934,10 +1045,15 @@ export function planFiles({ top, manifest, history, gates = [], registry = '.cla
     else missing.push(rel);
   }
   const providedSet = new Set(provided);
+  const selfTests = sortPaths([...new Set(entries.map((e) => (e && typeof e.path === 'string' ? safeRel(e.path) : null))
+    .filter((p) => p !== null && TEST_FILE.test(p)))]);
 
-  // kept
+  // kept, less the listed tests of a deleted copy (DEC-38)
   const all = walkFiles(top);
   const notKept = new Set([...providedSet, MANIFEST_PATH, ZCODE_CONFIG]);
+  const dead = deadImports(top, all.filter((f) => !notKept.has(f)), provided, new Set(selfTests));
+  blocked.push(...dead.blocks);
+  for (const d of dead.deletedTests) notKept.add(d.path);
   const kept = all.filter((f) => !notKept.has(f));
 
   // own git hooks
@@ -1069,6 +1185,8 @@ export function planFiles({ top, manifest, history, gates = [], registry = '.cla
     heldRows,
     gitignore: { file: '.gitignore', hasDaily },
     upstreamNotes: { file: UPSTREAM_NOTES, exists: notesSt !== null },
+    deletedTests: dead.deletedTests,
+    selfTests,
     blocked: [...new Set(blocked)].sort(byteOrder),
   };
 }

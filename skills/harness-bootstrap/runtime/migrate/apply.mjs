@@ -12,7 +12,7 @@ import {
 import { dirname, join } from 'node:path';
 import { checklist } from './checklist.mjs';
 import { addGitignore, editOwnHook, editSettings, rewriteGrants } from './edits.mjs';
-import { MANIFEST_PATH, STUB_HOOKS, UPSTREAM_NOTES, UPSTREAM_NOTES_TEXT } from './files-plan.mjs';
+import { MANIFEST_PATH, STUB_HOOKS, UPSTREAM_NOTES, UPSTREAM_NOTES_TEXT, planGates } from './files-plan.mjs';
 import { recordCreated, restoreSnapshot, takeSnapshot } from './snapshot.mjs';
 
 export const HARNESS_JSON = '.agents/harness.json';
@@ -171,6 +171,17 @@ export async function applyMigration({
       return blocked(`invalid JSON ${f}`);
     }
   }
+  // F-2 (DEC-33): a carried gate that runs a copy this apply deletes runs the runtime's script instead.
+  // run.mjs rewrites the plan already, so this is a no-op there; a plan built without it is fixed here.
+  let harnessJson = bindings.harnessJson;
+  if (Array.isArray(harnessJson.gates)) {
+    const g = planGates(harnessJson.gates, list(files.provided), runtimeDir || join(harnessHome, 'runtime', 'current'));
+    if (g.blocked.length) return blocked(g.blocked[0]);
+    if (g.rewrites.length) {
+      harnessJson = { ...harnessJson, gates: g.gates };
+      for (const r of g.rewrites) lines.push(`MIGRATE gates REWRITE ${one(r.gate)} ${one(r.from)} -> ${one(r.to)}`);
+    }
+  }
 
   // 2. snapshot
   const removeFiles = [...new Set(list(settings.remove).map((e) => e.file))].sort(byteOrder);
@@ -195,7 +206,11 @@ export async function applyMigration({
   const dir = snap.dir;
   const inSnap = new Set(snap.index.files.map((f) => f.path));
   lines.push(`MIGRATE snapshot OK ${dir} ${snap.index.files.length} files`);
-  const created = (paths) => recordCreated(dir, paths);
+  const createdPaths = new Set();
+  const created = (paths) => {
+    for (const p of paths) createdPaths.add(p);
+    return recordCreated(dir, paths);
+  };
   let setHooksPath = false;
 
   const undo = (why) => {
@@ -212,7 +227,7 @@ export async function applyMigration({
     // 3. harness.json
     const hj = abs(top, HARNESS_JSON);
     if (!inSnap.has(HARNESS_JSON)) created([HARNESS_JSON]);
-    writeAtomic(hj, `${JSON.stringify(bindings.harnessJson, null, 2)}\n`, modeOf(hj));
+    writeAtomic(hj, `${JSON.stringify(harnessJson, null, 2)}\n`, modeOf(hj));
     lines.push(`MIGRATE bindings OK wrote ${HARNESS_JSON}`);
 
     // 4. checks: DIFF or FAIL restores
@@ -235,6 +250,8 @@ export async function applyMigration({
       const text = readText(src);
       if (text === null) throw new Error(`own hook ${h.path} is gone`);
       const r = editOwnHook(text, { fullSuite: list(h.fullSuite), guardCalls: list(h.guardCalls), date });
+      // F-1: never over an owner's file (the plan blocks this; a file that appeared since is refused here)
+      if (lstatOf(abs(top, h.movesTo)) && !createdPaths.has(h.movesTo)) throw new Error(`own hook ${h.path}: ${h.movesTo} exists, never overwritten`);
       if (!inSnap.has(h.movesTo)) created([h.movesTo]);
       writeAtomic(abs(top, h.movesTo), r.ok ? r.text : text, modeOf(src, 0o755));
       if (!r.ok) lines.push(`MIGRATE hooks DIFF ${h.path} T2 left for the judgment half: ${one(r.why)}`);

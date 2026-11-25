@@ -1061,7 +1061,10 @@ function registerCases() {
         }
       }
       for (const key of carried.keys()) assert.ok(expectedKeys.has(key), `${key} carried, not expected`);
-      assert.deepStrictEqual(hj.gates, exp.gates);
+      // F-2 (DEC-33): the copy a gate ran is deleted, so a carried gate runs the runtime's script instead
+      const rewritten = exp.gates.map((g) => ({ ...g, cmd: g.cmd.replace(/(^|[\s;&|()])node (?:\.\/)?scripts\/run-counted\.mjs(?=$|[\s;&|)])/g, '$1harness run run-counted') }));
+      assert.deepStrictEqual(hj.gates, rewritten);
+      assert.ok(apply.lines.includes('MIGRATE gates REWRITE test node scripts/run-counted.mjs -> harness run run-counted'), apply.out);
 
       // provided gone, the stubs in
       const isStub = (p) => STUBS.some((n) => p === `.githooks/${n}`);

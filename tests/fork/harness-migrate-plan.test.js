@@ -383,6 +383,71 @@ test('mainline: a one-string array counts as that string; a longer array still s
   assert.deepStrictEqual(find(two.carried, 'command-guard', 'MAINLINE').aliasSplit, { field: 'mainline', value: 'qzx-trunk' });
 });
 
+test('mainline: a command-guard MAINLINE of two branches stays a module binding, its first a mainline carry (F-13)', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { validateBindings } = await loader();
+  const install = (arr) => makeInstall(tpl, {
+    extra: [{ path: '.claude/hooks/command-guard.mjs', template: CMD_GUARD,
+      edit: (t) => once(t, "export const MAINLINE = ['main', 'master'];", `export const MAINLINE = ${JSON.stringify(arr).replace(/"/g, "'")};`) }],
+  });
+  const release = await plan(install(['main', 'release']), { validate: validateBindings });
+  assert.deepStrictEqual(release.blocked, []);
+  assert.deepStrictEqual(release.harnessJson.bindings, { 'command-guard': { MAINLINE: ['main', 'release'] } });
+  assert.strictEqual(release.harnessJson.mainline, undefined, JSON.stringify(release.harnessJson));
+  assert.deepStrictEqual(validateBindings(release.harnessJson), []);
+  const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: release, files: null });
+  assert.ok(r.lines.includes('MIGRATE bindings OK carry command-guard.MAINLINE -> bindings.command-guard.MAINLINE'), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+
+  const trunk = await plan(install(['trunk', 'release']), { validate: validateBindings });
+  assert.deepStrictEqual(trunk.blocked, []);
+  assert.strictEqual(trunk.harnessJson.mainline, 'trunk');
+  assert.deepStrictEqual(trunk.harnessJson.bindings, { 'command-guard': { MAINLINE: ['trunk', 'release'] } });
+  assert.deepStrictEqual(validateBindings(trunk.harnessJson), []);
+  const t = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: trunk, files: null });
+  for (const l of ['MIGRATE bindings OK carry command-guard.MAINLINE -> bindings.command-guard.MAINLINE', 'MIGRATE bindings OK carry command-guard.MAINLINE -> mainline']) {
+    assert.ok(t.lines.includes(l), `${l}\n${t.lines.join('\n')}`);
+  }
+});
+
+test('planGates: a provided runtime script in a gate becomes harness run; any other deleted file in a gate blocks (F-2)', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const provided = ['scripts/lib/run-counted-core.mjs', 'scripts/qzx-old.mjs', 'scripts/run-counted.mjs', 'scripts/unit-stack.sh'];
+  const counted = '^COUNTED node [1-9][0-9]* passed';
+  const gates = [
+    { name: 'test', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind node -- node --test test/sum.test.mjs', counted },
+    { name: 'dot', mode: 'always', cmd: 'node ./scripts/run-counted.mjs --kind bun -- bun test' },
+    { name: 'branch', mode: 'full', cmd: 'if [ -n "$CI" ]; then node scripts/run-counted.mjs --kind bun -- bun test; else node scripts/run-counted.mjs --kind bun -- bun test --bail; fi' },
+    { name: 'stack', mode: 'always', cmd: 'bash scripts/unit-stack.sh up' },
+    { name: 'old', mode: 'always', cmd: 'node scripts/qzx-old.mjs --all' },
+    { name: 'core', mode: 'always', cmd: 'node scripts/lib/run-counted-core.mjs' },
+    { name: 'own', mode: 'always', cmd: 'node scripts/own.mjs' },
+  ];
+  const before = JSON.stringify(gates);
+  const g = planGates(gates, provided, SKILL);
+  assert.strictEqual(JSON.stringify(gates), before, 'the input is not changed');
+  assert.deepStrictEqual(g.gates, [
+    { name: 'test', mode: 'full', cmd: 'harness run run-counted --kind node -- node --test test/sum.test.mjs', counted },
+    { name: 'dot', mode: 'always', cmd: 'harness run run-counted --kind bun -- bun test' },
+    { name: 'branch', mode: 'full', cmd: 'if [ -n "$CI" ]; then harness run run-counted --kind bun -- bun test; else harness run run-counted --kind bun -- bun test --bail; fi' },
+    gates[3], gates[4], gates[5], gates[6],
+  ]);
+  assert.deepStrictEqual(g.rewrites, [
+    { gate: 'test', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' },
+    { gate: 'dot', from: 'node ./scripts/run-counted.mjs', to: 'harness run run-counted' },
+    { gate: 'branch', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' },
+  ]);
+  assert.deepStrictEqual(g.blocked, [
+    'gate stack runs scripts/unit-stack.sh, a harness file migrate deletes',
+    'gate old runs scripts/qzx-old.mjs, a harness file migrate deletes',
+    'gate core runs scripts/lib/run-counted-core.mjs, a harness file migrate deletes',
+  ]);
+  // nothing provided: nothing rewritten, nothing blocked
+  assert.deepStrictEqual(planGates(gates, [], SKILL), { gates, rewrites: [], blocked: [] });
+});
+
 // DEC-28: an install's REPORTS copy of harness-due-core, its retro and sweep lines bound as given.
 const DROP_LINE = 'MIGRATE bindings OK harness-due-core.REPORTS.retro dropped (DEC-28: retro digests are not committed)';
 function dueInstall(tpl, { retro, sweep }) {

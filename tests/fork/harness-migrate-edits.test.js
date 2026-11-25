@@ -147,6 +147,17 @@ test('editSettings: no entry of ours gives the same text object back', async () 
   assert.strictEqual(editSettings(plain, { kind: 'codex' }).text, plain);
 });
 
+test('editSettings: a command that names a harness hook as an argument is the owner\'s and stays (F-5)', async () => {
+  const { editSettings } = await load('edits.mjs');
+  const audit = 'node scripts/owner-audit.mjs --exclude .claude/hooks/command-guard.mjs';
+  const text = `${JSON.stringify({
+    hooks: { PostToolUse: [{ hooks: [handler(audit), handler('node "$CLAUDE_PROJECT_DIR/.claude/hooks/edit-guard.mjs"')] }] },
+  }, null, 2)}\n`;
+  const r = editSettings(text, { kind: 'claude', top: '/repo/top' });
+  assert.deepStrictEqual(r.removed, [{ event: 'PostToolUse', command: 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/edit-guard.mjs"' }]);
+  assert.strictEqual(r.text, `${JSON.stringify({ hooks: { PostToolUse: [{ hooks: [handler(audit)] }] } }, null, 2)}\n`);
+});
+
 test('editSettings: invalid JSON throws with a clear message', async () => {
   const { editSettings } = await load('edits.mjs');
   assert.throws(() => editSettings('{ "hooks": ', { kind: 'claude' }), /invalid JSON in the claude settings file/);

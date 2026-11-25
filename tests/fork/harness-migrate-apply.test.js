@@ -27,8 +27,11 @@ process.env.GIT_CEILING_DIRECTORIES = TMP;
 for (const k of Object.keys(process.env)) {
   if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|PREFIX|OBJECT_DIRECTORY)$/.test(k)) delete process.env[k];
 }
+// A guard: anything that falls back to the process home lands in a temp dir, never the real one.
+process.env.HOME = fs.realpathSync(fs.mkdtempSync(path.join(TMP, 'harness-migrate-apply-guard-')));
+delete process.env.HARNESS_HOME;
 
-const made = [];
+const made = [process.env.HOME];
 process.on('exit', () => {
   for (const d of made) fs.rmSync(d, { recursive: true, force: true });
 });
@@ -384,6 +387,49 @@ test('apply: a failure after the upstream notes step removes the file and the em
   assert.strictEqual(exists(top, 'docs/harness'), false, 'the emptied docs/harness/ is gone');
   assert.strictEqual(read(top, 'docs/guide.md'), lines('# Guide'), 'docs/ stays');
   assert.deepStrictEqual(walk(top), before);
+});
+
+test('apply: an own hook at a stub path whose .local exists blocks the plan; both files stay byte for byte (F-1)', async () => {
+  const { runMigrate } = await load('run.mjs');
+  const { writeHost, defaultModels } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'install', 'hostfile.mjs')).href);
+  const { top, home } = await buildRepo('local-exists');
+  put(top, '.githooks/pre-commit.local', lines('#!/bin/sh', 'echo existing-owner-security-check'), 0o755);
+  git(top, ['add', '-A']);
+  git(top, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'own local hook']);
+  const hh = path.join(home, 'hh');
+  writeHost(hh, { host: 'mac', models: defaultModels(SKILL) });
+  const before = walk(top);
+  const r = await runMigrate({ mode: 'apply', cwd: top, ctx: { home: hh, runtimeDir: SKILL } });
+  assert.notStrictEqual(r.code, 0, r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE BLOCKED own hook .githooks/pre-commit and .githooks/pre-commit.local both exist: fold one into the other by hand (the stub runs only .githooks/pre-commit.local), then run harness migrate again', r.lines.join('\n'));
+  assert.deepStrictEqual(walk(top), before, 'nothing changed');
+  assert.strictEqual(exists(top, '.agents/harness.json'), false);
+  assert.ok(!fs.existsSync(path.join(hh, 'migrate')), 'no snapshot');
+});
+
+test('apply: a .local that appeared after the plan is never overwritten; the apply restores and blocks (F-1)', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('local-late');
+  put(top, '.githooks/pre-commit.local', lines('#!/bin/sh', 'echo existing-owner-security-check'), 0o755);
+  const before = walk(top);
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.match(r.lines[r.lines.length - 1], /^MIGRATE BLOCKED apply failed: .*\.githooks\/pre-commit\.local.*; restored /);
+  assert.deepStrictEqual(walk(top), before);
+  assert.strictEqual(spawnSync('git', ['-C', top, 'config', '--get', 'core.hooksPath']).status, 1, 'core.hooksPath still unset');
+});
+
+test('apply: a carried gate that runs a provided runtime script is written as harness run (F-2)', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('gate-rewrite');
+  assert.ok(plan.files.provided.includes('scripts/run-counted.mjs'));
+  const gate = { name: 'test', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind bun -- bun test', counted: '^COUNTED bun [1-9][0-9]* passed' };
+  const withGate = { ...plan, bindings: { ...plan.bindings, harnessJson: { ...plan.bindings.harnessJson, gates: [gate] } } };
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan: withGate, now: NOW, writeStubs: fakeStubs, runtimeDir: SKILL });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  assert.deepStrictEqual(JSON.parse(read(top, '.agents/harness.json')).gates, [{ ...gate, cmd: 'harness run run-counted --kind bun -- bun test' }]);
+  assert.ok(r.lines.includes('MIGRATE gates REWRITE test node scripts/run-counted.mjs -> harness run run-counted'), r.lines.join('\n'));
+  assert.strictEqual(exists(top, 'scripts/run-counted.mjs'), false);
 });
 
 test('apply: the dry run after apply has nothing to do; an after-check DIFF never restores', async () => {

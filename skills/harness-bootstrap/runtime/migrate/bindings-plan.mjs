@@ -13,6 +13,7 @@ import { fileEntries, moduleOf } from './manifest.mjs';
 
 const MAX_LINES = 150;
 const MAX_GUARD_LINES = 50;
+const DEFAULT_MAINLINE = 'main'; // the runtime's mainline when harness.json names none
 // C3's field order; any other field an existing harness.json holds follows, in its own order.
 const ORDER = ['schema', 'project', 'home', 'runtime', 'mainline', 'registry', 'idPattern', 'gates', 'precommit',
   'budgets', 'paths', 'dirs', 'log', 'guard', 'models', 'bindings'];
@@ -302,6 +303,22 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     }
   }
 
+  // F-13: a `mainline` value that is a list of two or more branches (command-guard MAINLINE, its protected
+  // branches) cannot be the string field. The whole list stays the module binding, which the loader reads
+  // before the alias field; its first branch is an ordinary mainline carry, dropped when it is the
+  // runtime default and resolved against the other mainline carries below.
+  const arrays = [];
+  for (const c of [...out.carried]) {
+    if (c.field !== 'mainline' || !Array.isArray(c.value) || c.value.length < 2 || !c.value.every((v) => typeof v === 'string')) continue;
+    c.field = `bindings.${c.module}.${c.name}`;
+    c.splitArray = true;
+    arrays.push(c);
+    if (c.value[0] === DEFAULT_MAINLINE) continue;
+    const first = { ...c, value: c.value[0], field: 'mainline', fromArray: true };
+    delete first.splitArray;
+    out.carried.push(first);
+  }
+
   // one alias field fed by several modules with different values: the most frequent value takes it
   const byField = new Map();
   for (const c of out.carried) {
@@ -323,9 +340,19 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     const winner = values[0].value;
     for (const c of items) {
       if (eq(asField(field, c.value), winner)) continue;
+      // a list's first branch that loses: the list is already the module binding, so it just goes
+      if (c.fromArray) {
+        out.carried.splice(out.carried.indexOf(c), 1);
+        continue;
+      }
       c.aliasSplit = { field, value: winner };
       c.field = `bindings.${c.module}.${c.name}`;
     }
+  }
+  if (arrays.length) {
+    const taken = out.carried.find((c) => c.field === 'mainline');
+    const value = taken ? asField('mainline', taken.value) : DEFAULT_MAINLINE;
+    for (const c of arrays) c.aliasSplit = { field: 'mainline', value };
   }
 
   // unparsed: resolved by `existing` or by `accept`
@@ -343,7 +370,8 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
   // harness.json: the carried fields, then `existing` wins field by field
   const json = { schema: 1, project, home: host, runtime: 'current' };
   for (const c of [...out.carried].sort((a, b) => byteOrder(a.field, b.field))) {
-    const ev = existingFor(c.module, c.name);
+    // a split list and its first branch (F-13) each meet the existing file at their own field
+    const ev = c.splitArray || c.fromArray ? (existing && typeof existing === 'object' ? getPath(existing, fieldParts(c.field)) : undefined) : existingFor(c.module, c.name);
     if (ev !== undefined) {
       if (!eq(asField(c.field, jsonOf(ev)), asField(c.field, c.value))) {
         c.kept = true;

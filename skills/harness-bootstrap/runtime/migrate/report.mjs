@@ -31,6 +31,8 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
     if (c.kept) continue;
     lines.push(`MIGRATE bindings OK carry ${c.module}.${c.name} -> ${c.field}`);
   }
+  // F-2: a carried gate that ran a copy migrate deletes runs the runtime's script
+  for (const r of list(b.gateRewrites)) lines.push(`MIGRATE gates REWRITE ${one(r.gate)} ${one(r.from)} -> ${one(r.to)}`);
 
   // DIFF lines: what the page must see
   const diff = (step, what) => lines.push(`MIGRATE ${step} DIFF ${one(what)}`);

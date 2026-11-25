@@ -27,7 +27,13 @@ const PMS = new Set(['npm', 'pnpm', 'yarn', 'bun']);
 const RESERVED = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}', '(', ')', 'time', 'exec', 'command']);
 const PLACEHOLDER = /^(?:-|n\/a|none|\u2014)$/i;
 const UNIT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
-const OUR_HOOK = new RegExp(`(?:^|[\\s=;&|(])([^\\s=;&|()]*?)\\.claude/hooks/(?:${HARNESS_HOOKS.join('|')})\\.(?:mjs|cjs|js)(?=$|[\\s;&|)])`);
+const OUR_HOOK = new RegExp(`^(.*?)\\.claude/hooks/(?:${HARNESS_HOOKS.join('|')})\\.(?:mjs|cjs|js)$`);
+// F-4: a command word that runs its first non-option argument as the file
+const INTERPRETERS = new Set(['node', 'bun', 'deno', 'sh', 'bash', 'dash', 'zsh', 'ksh', 'python', 'python3', '.', 'source']);
+// words before the command word that are not the command: reserved words and subshell or group marks
+const LEADERS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', '(']);
+const ASSIGNMENT = /^[A-Za-z_]\w*=/;
+const VAR_LEAD = /^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)\//;
 
 const norm = (text) => String(text).replace(/\r\n?/g, '\n');
 const byteOrder = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
@@ -273,32 +279,268 @@ export function fullSuiteLines(text, fullCmds = []) {
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Lines of a hook that run a provided file: [{line, cmd}], 1-based. A provided path counts at a path
- * edge (`.githooks/harness-guard.sh`, `./scripts/x.mjs`, `"$ROOT/scripts/x.mjs"`); a provided file in the
- * hook's own directory also counts by its base name after `$(dirname "$0")/` or a variable.
+ * The words of a simple command for invokedFile: quotes removed, a `$(...)`, `${...}` or backtick span
+ * kept whole and verbatim, and an unquoted `(` or `)` outside those a word of its own.
  */
-export function guardCallLines(text, provided, hooksDir) {
-  // what may stand before a path: nothing, `./`, a variable (`$ROOT/`, `${ROOT}/`, `"$ROOT"/`) or a
-  // command substitution (`$(git rev-parse --show-toplevel)/`); never another directory name
-  const lead = '(?:^|[\\s"\'=(])(?:\\./|\\$\\{?[A-Za-z_]\\w*\\}?"?/|\\$\\([^)]*\\)"?/)?';
-  const tail = '(?=$|[\\s"\';&|)])';
-  const res = provided.map((p) => {
-    const alts = [`${lead}${escapeRe(p)}${tail}`];
-    if (hooksDir && p.startsWith(`${hooksDir}/`) && !p.slice(hooksDir.length + 1).includes('/')) {
-      const base = escapeRe(p.slice(hooksDir.length + 1));
-      alts.push(`(?:\\$\\([^)]*\\)|\\$\\{?[A-Za-z_]\\w*\\}?|\\$\\{0%/\\*\\})"?/${base}${tail}`);
+function shellWords(text) {
+  const out = [];
+  let w = null;
+  const add = (s) => {
+    w = (w ?? '') + s;
+  };
+  const end = () => {
+    if (w !== null) out.push(w);
+    w = null;
+  };
+  // the index just past the span that opens at i: `$(...)`, `${...}` or a backtick pair
+  const spanEnd = (i) => {
+    if (text[i] === '`') {
+      const j = text.indexOf('`', i + 1);
+      return j < 0 ? text.length : j + 1;
     }
-    return new RegExp(alts.join('|'));
-  });
+    const open = text[i + 1];
+    const close = open === '(' ? ')' : '}';
+    let depth = 0;
+    let k = i + 1;
+    while (k < text.length) {
+      const c = text[k];
+      if (c === "'") {
+        const q = text.indexOf("'", k + 1);
+        k = q < 0 ? text.length : q + 1;
+        continue;
+      }
+      if (c === '"') {
+        k += 1;
+        while (k < text.length && text[k] !== '"') k += text[k] === '\\' ? 2 : 1;
+        k += 1;
+        continue;
+      }
+      if (c === '\\') {
+        k += 2;
+        continue;
+      }
+      if (c === open) depth += 1;
+      else if (c === close) {
+        depth -= 1;
+        if (depth === 0) return k + 1;
+      }
+      k += 1;
+    }
+    return text.length;
+  };
+  const opensSpan = (i) => (text[i] === '$' && (text[i + 1] === '(' || text[i + 1] === '{')) || text[i] === '`';
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (/\s/.test(c)) {
+      end();
+      i += 1;
+    } else if (c === "'") {
+      const j = text.indexOf("'", i + 1);
+      const e = j < 0 ? text.length : j;
+      add(text.slice(i + 1, e));
+      i = e + 1;
+    } else if (c === '"') {
+      i += 1;
+      let s = '';
+      while (i < text.length && text[i] !== '"') {
+        if (opensSpan(i)) {
+          const e = spanEnd(i);
+          s += text.slice(i, e);
+          i = e;
+          continue;
+        }
+        if (text[i] === '\\' && i + 1 < text.length) i += 1;
+        s += text[i];
+        i += 1;
+      }
+      add(s);
+      i += 1;
+    } else if (c === '\\' && i + 1 < text.length) {
+      add(text[i + 1]);
+      i += 2;
+    } else if (opensSpan(i)) {
+      const e = spanEnd(i);
+      add(text.slice(i, e));
+      i = e;
+    } else if (c === '(' || c === ')') {
+      end();
+      out.push(c);
+      i += 1;
+    } else {
+      add(c);
+      i += 1;
+    }
+  }
+  end();
+  return out;
+}
+
+const REDIRECT_ALONE = /^(?:\d*|&)(?:>>?|<<?|>&|<&|&>)$/;
+
+/**
+ * The file one simple command runs, quotes removed, or null (F-4, F-5). Leading reserved words,
+ * assignments and redirections are skipped, then the wrappers exec, command, env (with its own
+ * assignments and options), time and nohup. The file is the command word, or for an interpreter (node,
+ * bun, deno, sh, bash, dash, zsh, ksh, python, python3, `.`, source) its first argument that is not an
+ * option. A file only named as an argument (`--exclude scripts/x.mjs`) is never the one run.
+ */
+export function invokedFile(segmentText) {
+  const ws = shellWords(String(segmentText));
+  let i = 0;
+  const options = (withArg) => {
+    while (i < ws.length && /^-./.test(ws[i]) && ws[i] !== '--') i += withArg.includes(ws[i]) ? 2 : 1;
+    if (ws[i] === '--') i += 1;
+  };
+  for (;;) {
+    if (i >= ws.length) return null;
+    const w = ws[i];
+    if (LEADERS.has(w) || ASSIGNMENT.test(w)) i += 1;
+    else if (isRedirect(w)) i += REDIRECT_ALONE.test(w) ? 2 : 1; // the target is the next word
+    else if (w === 'exec') {
+      i += 1;
+      options(['-a']);
+    } else if (w === 'command') {
+      i += 1;
+      if (ws[i] === '-v' || ws[i] === '-V') return null; // a lookup: nothing runs
+      options([]);
+    } else if (w === 'env') {
+      i += 1;
+      while (i < ws.length && ws[i] !== '--' && (ASSIGNMENT.test(ws[i]) || ws[i].startsWith('-'))) i += ['-u', '-C', '-S'].includes(ws[i]) ? 2 : 1;
+      if (ws[i] === '--') i += 1;
+    } else if (w === 'time') {
+      i += 1;
+      options([]);
+    } else if (w === 'nohup') {
+      i += 1;
+      if (ws[i] === '--') i += 1;
+    } else break;
+  }
+  const word = ws[i];
+  if (word === ')' || word === '}') return null;
+  if (!INTERPRETERS.has(word.split('/').pop())) return word;
+  for (i += 1; i < ws.length; i += 1) {
+    const a = ws[i];
+    if (a === ')' || a === '}') return null;
+    if (isRedirect(a)) {
+      if (REDIRECT_ALONE.test(a)) i += 1;
+      continue;
+    }
+    if (!a.startsWith('-')) return a;
+  }
+  return null;
+}
+
+/** The index just past a `$(...)` that starts `w`, or -1. */
+function substEnd(w) {
+  if (!w.startsWith('$(')) return -1;
+  let depth = 0;
+  for (let k = 1; k < w.length; k += 1) {
+    if (w[k] === '(') depth += 1;
+    else if (w[k] === ')') {
+      depth -= 1;
+      if (depth === 0) return k + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Lines of a hook that run a provided file: [{line, cmd}], 1-based. A line counts only when a provided
+ * path is the file one of its simple commands runs (invokedFile, F-4), at a path edge: bare, `./`, behind
+ * a variable (`$ROOT/`, `${ROOT}/`, `"$ROOT"/`), a command substitution (`$(git rev-parse
+ * --show-toplevel)/`) or the repository's absolute path `top`, as given or its realpath (F-14); never
+ * behind another directory name. A provided file in the hook's own directory also counts by its base name
+ * after `$(dirname "$0")/`, `${0%/*}/` or a variable.
+ */
+export function guardCallLines(text, provided, hooksDir, top = null) {
+  const tops = [];
+  if (top) {
+    tops.push(toPosix(String(top)).replace(/\/+$/, ''));
+    try {
+      tops.push(toPosix(realpathSync(top)).replace(/\/+$/, ''));
+    } catch {
+      // a top that is not there has no realpath
+    }
+  }
+  const set = new Set(provided);
+  const bases = new Set();
+  if (hooksDir) {
+    for (const p of provided) {
+      if (p.startsWith(`${hooksDir}/`) && !p.slice(hooksDir.length + 1).includes('/')) bases.add(p.slice(hooksDir.length + 1));
+    }
+  }
+  const runs = (w) => {
+    if (set.has(w) || (w.startsWith('./') && set.has(w.slice(2)))) return true;
+    const v = VAR_LEAD.exec(w);
+    if (v && set.has(w.slice(v[0].length))) return true;
+    const s = substEnd(w);
+    const afterSubst = s > 0 && w[s] === '/' ? w.slice(s + 1) : null;
+    if (afterSubst !== null && set.has(afterSubst)) return true;
+    for (const t of tops) if (t && w.startsWith(`${t}/`) && set.has(w.slice(t.length + 1))) return true;
+    let base = null;
+    if (v) base = w.slice(v[0].length);
+    else if (afterSubst !== null) base = afterSubst;
+    else if (w.startsWith('${0%/*}/')) base = w.slice('${0%/*}/'.length);
+    return base !== null && bases.has(base);
+  };
   const out = [];
   norm(text).split('\n').forEach((line, i) => {
     if (/^\s*#/.test(line)) return;
     for (const seg of simpleCommands(line)) {
-      const part = line.slice(seg.start, seg.end);
-      if (res.some((re) => re.test(part))) out.push({ line: i + 1, cmd: bare(line, seg).cmd });
+      const w = invokedFile(line.slice(seg.start, seg.end));
+      if (w !== null && runs(w)) out.push({ line: i + 1, cmd: bare(line, seg).cmd });
     }
   });
   return out;
+}
+
+/**
+ * The provided paths `cmd` names anywhere at a path edge (bare, `./`, a variable, `$(...)`), in the order
+ * of `provided`. For gate commands (F-2), where any use of a file that is deleted is a dead reference.
+ */
+export function pathRefs(cmd, provided) {
+  const lead = '(?:^|[\\s"\'=(])(?:\\./|\\$\\{?[A-Za-z_]\\w*\\}?"?/|\\$\\([^)]*\\)"?/)?';
+  const tail = '(?=$|[\\s"\';&|)])';
+  return [...new Set(provided)].filter((p) => new RegExp(`${lead}${escapeRe(p)}${tail}`).test(String(cmd)));
+}
+
+/**
+ * F-2 (DEC-33): the carried gates with each `node scripts/<x>.mjs` or `node ./scripts/<x>.mjs` that runs a
+ * provided copy of a script the runtime ships (`<runtimeDir>/templates/scripts/<x>.mjs`) rewritten to
+ * `harness run <x>`. Any other provided path a gate still names blocks: migrate deletes it.
+ * -> {gates, rewrites: [{gate, from, to}], blocked}. The input is not changed.
+ */
+export function planGates(gates, provided, runtimeDir) {
+  const rewrites = [];
+  const blocked = [];
+  if (!Array.isArray(gates)) return { gates, rewrites, blocked };
+  const prov = sortPaths(Array.isArray(provided) ? provided : []);
+  const scripts = [];
+  for (const p of prov) {
+    const m = /^scripts\/([^/]+)\.mjs$/.exec(p);
+    if (!m || !runtimeDir) continue;
+    const st = lstatOf(join(runtimeDir, 'templates', 'scripts', `${m[1]}.mjs`));
+    if (st && st.isFile()) scripts.push(m[1]);
+  }
+  const out = gates.map((g) => {
+    if (!g || typeof g !== 'object' || typeof g.cmd !== 'string') return g;
+    let cmd = g.cmd;
+    const seen = new Set();
+    for (const x of scripts) {
+      const re = new RegExp(`(^|[\\s;&|()])(node (?:\\./)?scripts/${escapeRe(x)}\\.mjs)(?=$|[\\s;&|)])`, 'g');
+      cmd = cmd.replace(re, (all, lead, from) => {
+        if (!seen.has(from)) {
+          seen.add(from);
+          rewrites.push({ gate: g.name, from, to: `harness run ${x}` });
+        }
+        return `${lead}harness run ${x}`;
+      });
+    }
+    for (const p of pathRefs(cmd, prov)) blocked.push(`gate ${g.name} runs ${p}, a harness file migrate deletes`);
+    return cmd === g.cmd ? g : { ...g, cmd };
+  });
+  return { gates: out, rewrites, blocked };
 }
 
 // ---- settings ----------------------------------------------------------------------------------
@@ -310,10 +552,12 @@ export function guardCallLines(text, provided, hooksDir) {
  * directory (`~/`, `$HOME/`) is the owner's own hook and stays.
  */
 export function isHarnessHookCommand(command, top = null) {
-  const flat = String(command).replace(/["']/g, '');
-  const re = new RegExp(OUR_HOOK.source, 'g');
-  let m;
-  while ((m = re.exec(flat)) !== null) {
+  const text = String(command);
+  for (const seg of simpleCommands(text)) {
+    // F-5: only the file a simple command runs counts; a hook path named as an argument is the owner's
+    const w = invokedFile(text.slice(seg.start, seg.end));
+    const m = w === null ? null : OUR_HOOK.exec(w);
+    if (!m) continue;
     const prefix = m[1];
     if (prefix === '' || prefix === './') return true;
     if (/^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)\/$/.test(prefix) && !/^\$\{?HOME\}?\/$/.test(prefix)) return true;
@@ -508,6 +752,7 @@ export function planFiles({ top, manifest, history, gates = [], registry = '.cla
   // own git hooks
   const hooksPath = gitHooksPath(top);
   const hooksDir = hooksDirOf(top, hooksPath, blocked);
+  // the ORIGINAL carried gate commands, before planGates rewrites them (F-2): an own hook still holds the old text
   const fullCmds = (gates || []).filter((g) => g && g.mode === 'full' && typeof g.cmd === 'string').map((g) => g.cmd);
   const ownHooks = [];
   if (hooksDir !== null) {
@@ -518,10 +763,15 @@ export function planFiles({ top, manifest, history, gates = [], registry = '.cla
       if (providedSet.has(path)) continue;
       const text = readText(join(top, path)) ?? '';
       const stub = STUB_HOOKS.includes(ent.name);
+      const movesTo = stub ? `.githooks/${ent.name}.local` : null;
+      // F-1: the move never writes over the owner's file; any entry there blocks
+      if (movesTo && lstatOf(join(top, movesTo))) {
+        blocked.push(`own hook ${path} and ${movesTo} both exist: fold one into the other by hand (the stub runs only ${movesTo}), then run harness migrate again`);
+      }
       ownHooks.push({
-        name: ent.name, path, stubPath: stub, movesTo: stub ? `.githooks/${ent.name}.local` : null,
+        name: ent.name, path, stubPath: stub, movesTo,
         fullSuite: fullSuiteLines(text, fullCmds),
-        guardCalls: guardCallLines(text, sorted, hooksDir),
+        guardCalls: guardCallLines(text, sorted, hooksDir, top),
       });
     }
     ownHooks.sort(cmpBy('path'));

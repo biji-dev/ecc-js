@@ -10,7 +10,7 @@ import { validateBindings } from '../lib/bindings.mjs';
 import { stubsState, STUB_NAMES } from '../stubs/index.mjs';
 import { OWN_AGENTS } from '../install/copy.mjs';
 import { AGENTS_KEEP, lineCount, PAGE, PAGE_MAX_LINES, POINTER_BLOCK, PROCESS } from './checklist.mjs';
-import { guardCallLines, isHarnessHookCommand, MANIFEST_PATH, SETTINGS_FILES, UPSTREAM_NOTES } from './files-plan.mjs';
+import { guardCallLines, isHarnessHookCommand, MANIFEST_PATH, pathRefs, SETTINGS_FILES, UPSTREAM_NOTES } from './files-plan.mjs';
 import { loadHistory } from './history.mjs';
 
 export const HARNESS_JSON = '.agents/harness.json';
@@ -238,12 +238,35 @@ function checkOwnHookCalls(top, r, stubs, runtimeDir) {
     const path = `${HOOKS_DIR}/${name}`;
     const text = readText(abs(top, path));
     if (text === null) continue;
-    for (const g of guardCallLines(text, gone, HOOKS_DIR)) {
+    for (const g of guardCallLines(text, gone, HOOKS_DIR, top)) {
       r('FAIL', `hook ${path}:${g.line} runs ${g.cmd}, a harness file that is gone`);
       n += 1;
     }
   }
   if (!n) r('OK', 'no own hook runs a harness file that is gone');
+}
+
+/** A harness.json gate that still names a harness file that is gone (F-2). No line when harness.json does not parse: the bindings check says so. */
+function checkGateCalls(top, r, runtimeDir) {
+  const text = readText(abs(top, HARNESS_JSON));
+  if (text === null) return;
+  let obj;
+  try {
+    obj = parseJson(text);
+  } catch {
+    return;
+  }
+  const gates = obj && typeof obj === 'object' && Array.isArray(obj.gates) ? obj.gates : [];
+  const gone = gonePaths(top, runtimeDir);
+  let n = 0;
+  for (const g of gates) {
+    if (!g || typeof g !== 'object' || typeof g.cmd !== 'string') continue;
+    for (const p of pathRefs(g.cmd, gone)) {
+      r('FAIL', `gate ${g.name} runs ${p}, a harness file that is gone`);
+      n += 1;
+    }
+  }
+  if (!n) r('OK', 'no gate runs a harness file that is gone');
 }
 
 function checkPage(top, r) {
@@ -362,6 +385,7 @@ export async function checkMigration({ top, harnessHome = null, runtimeDir = nul
   run('copies', () => checkCopies(top, r, stubs));
   run('hook entries', () => checkHookEntries(top, r));
   run('own hooks', () => checkOwnHookCalls(top, r, stubs, runtimeDir));
+  run('gates', () => checkGateCalls(top, r, runtimeDir));
   run('page', () => checkPage(top, r));
   run('AGENTS.md', () => checkAgents(top, r));
   run('gitignore', () => checkGitignore(top, r));

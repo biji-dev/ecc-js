@@ -13,7 +13,7 @@ import { stubsState, writeStubs } from '../stubs/index.mjs';
 import { ALIASES, FILE, validateBindings } from '../lib/bindings.mjs';
 import { applyMigration } from './apply.mjs';
 import { planBindings } from './bindings-plan.mjs';
-import { planFiles } from './files-plan.mjs';
+import { planFiles, planGates } from './files-plan.mjs';
 import { loadHistory } from './history.mjs';
 import { readManifest } from './manifest.mjs';
 import { formatPlan } from './report.mjs';
@@ -221,6 +221,14 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
       registry: bindings.harnessJson?.registry ?? '.claude/registry.md',
       stateDir: bindings.harnessJson?.dirs?.state ?? null,
     });
+    // F-2 (DEC-33): a carried gate that runs a provided copy runs the runtime's script instead; any
+    // other deleted file a gate names blocks. planFiles above read the original gate commands.
+    const g = planGates(bindings.harnessJson?.gates, files.provided, ctx.runtimeDir);
+    if (Array.isArray(g.gates)) bindings.harnessJson.gates = g.gates;
+    bindings.gateRewrites = g.rewrites;
+    if (g.blocked.length) {
+      files.blocked = [...new Set([...files.blocked, ...g.blocked])].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+    }
     report = formatPlan({ manifest: m, bindings, files, harnessJson: existing });
   } catch (error) {
     return blocked(`plan failed: ${firstLine(error)}`);

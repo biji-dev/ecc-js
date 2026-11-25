@@ -331,3 +331,69 @@ test('isHarnessHookCommand: the five hooks under the project .claude/hooks/ only
   ];
   for (const c of theirs) assert.strictEqual(isHarnessHookCommand(c, '/repo/top'), false, c);
 });
+
+test('isHarnessHookCommand: ours only when a simple command runs the hook, never when it names one as an argument (F-5)', async () => {
+  const { isHarnessHookCommand } = await load('files-plan.mjs');
+  assert.strictEqual(isHarnessHookCommand('node scripts/owner-audit.mjs --exclude .claude/hooks/command-guard.mjs', '/repo/top'), false);
+  assert.strictEqual(isHarnessHookCommand('node scripts/owner-audit.mjs .claude/hooks/command-guard.mjs', '/repo/top'), false);
+  for (const c of [
+    'node "$CLAUDE_PROJECT_DIR/.claude/hooks/command-guard.mjs"',
+    '"$CLAUDE_PROJECT_DIR"/.claude/hooks/session-resume.mjs',
+    'node .claude/hooks/edit-guard.mjs',
+  ]) assert.strictEqual(isHarnessHookCommand(c, '/repo/top'), true, c);
+  assert.strictEqual(isHarnessHookCommand('node ~/.claude/hooks/command-guard.mjs', '/repo/top'), false);
+});
+
+test('guardCallLines: a line counts only when the provided file is the one its simple command runs (F-4)', async () => {
+  const { guardCallLines } = await load('files-plan.mjs');
+  const provided = ['.githooks/harness-guard.sh', 'scripts/run-counted.mjs', 'scripts/run-gates.sh', 'scripts/x.mjs'];
+  const calls = (text) => guardCallLines(text, provided, '.githooks');
+  assert.deepStrictEqual(calls(lines('#!/bin/sh', 'node scripts/owner-audit.mjs --exclude scripts/run-counted.mjs')), []);
+  assert.deepStrictEqual(calls(lines('#!/bin/sh', 'node scripts/x.mjs --exclude y')), [{ line: 2, cmd: 'node scripts/x.mjs --exclude y' }]);
+  assert.deepStrictEqual(calls(lines(
+    '#!/bin/sh',
+    'sh .githooks/harness-guard.sh "$1" || exit 1',
+    'bash "$ROOT/scripts/run-gates.sh"',
+    '"$(dirname "$0")/harness-guard.sh" "$@"',
+    'exec node ./scripts/x.mjs',
+    'FOO=1 node scripts/x.mjs',
+  )), [
+    { line: 2, cmd: 'sh .githooks/harness-guard.sh "$1"' },
+    { line: 3, cmd: 'bash "$ROOT/scripts/run-gates.sh"' },
+    { line: 4, cmd: '"$(dirname "$0")/harness-guard.sh" "$@"' },
+    { line: 5, cmd: 'node ./scripts/x.mjs' },
+    { line: 6, cmd: 'FOO=1 node scripts/x.mjs' },
+  ]);
+});
+
+test('guardCallLines: a call through the repository absolute path, as given or its realpath, counts (F-14)', async () => {
+  const { guardCallLines } = await load('files-plan.mjs');
+  const real = tmpDir('abs-top');
+  const link = path.join(tmpDir('abs-link'), 'top');
+  fs.symlinkSync(real, link);
+  for (const at of [real, link]) {
+    const text = lines('#!/bin/sh', `node "${at}/scripts/unit-step.mjs"`);
+    assert.deepStrictEqual(guardCallLines(text, ['scripts/unit-step.mjs'], '.githooks', link), [{ line: 2, cmd: `node "${at}/scripts/unit-step.mjs"` }], at);
+  }
+  assert.deepStrictEqual(guardCallLines(lines(`node "/elsewhere/scripts/unit-step.mjs"`), ['scripts/unit-step.mjs'], '.githooks', link), []);
+});
+
+test('planFiles: an own hook at a stub path whose .local exists blocks (F-1)', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const { formatPlan } = await load('report.mjs');
+  const top = tmpDir('local-exists');
+  put(top, '.githooks/pre-commit', lines('#!/bin/sh', 'echo primary-owner-lint'), 0o755);
+  put(top, '.githooks/pre-commit.local', lines('#!/bin/sh', 'echo existing-owner-security-check'), 0o755);
+  const manifest = { schema: 1, skillVersion: 12, entries: [] };
+  const before = snapshot(top);
+  const plan = planFiles({ top, manifest, history: null });
+  assert.deepStrictEqual(snapshot(top), before, 'planFiles wrote nothing');
+  const why = 'own hook .githooks/pre-commit and .githooks/pre-commit.local both exist: fold one into the other by hand (the stub runs only .githooks/pre-commit.local), then run harness migrate again';
+  assert.deepStrictEqual(plan.blocked, [why]);
+  const r = formatPlan({ manifest, bindings: {}, files: plan });
+  assert.strictEqual(r.ready, false);
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${why}`);
+  // without the .local the same hook moves
+  fs.rmSync(path.join(top, '.githooks/pre-commit.local'));
+  assert.deepStrictEqual(planFiles({ top, manifest, history: null }).blocked, []);
+});

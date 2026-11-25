@@ -175,7 +175,7 @@ export async function applyMigration({
   // run.mjs rewrites the plan already, so this is a no-op there; a plan built without it is fixed here.
   let harnessJson = bindings.harnessJson;
   if (Array.isArray(harnessJson.gates)) {
-    const g = planGates(harnessJson.gates, list(files.provided), runtimeDir || join(harnessHome, 'runtime', 'current'));
+    const g = planGates(harnessJson.gates, list(files.provided), runtimeDir || join(harnessHome, 'runtime', 'current'), top);
     if (g.blocked.length) return blocked(g.blocked[0]);
     if (g.rewrites.length) {
       harnessJson = { ...harnessJson, gates: g.gates };

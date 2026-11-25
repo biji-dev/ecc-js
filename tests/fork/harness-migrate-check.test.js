@@ -276,6 +276,13 @@ test('check: a harness.json gate that runs a harness file that is gone blocks; t
   assert.ok(r.lines.includes('MIGRATE check OK no gate runs a harness file that is gone'), r.lines.join('\n'));
 });
 
+test('check: a harness.json gate that runs a gone harness file through the repository absolute path blocks (F-2)', async () => {
+  const top = await v14Repo('gate-abs');
+  const gate = { name: 'test', mode: 'full', cmd: `node "${top}/scripts/run-counted.mjs" --kind bun -- bun test`, counted: '^COUNTED bun [1-9][0-9]* passed' };
+  put(top, '.agents/harness.json', { ...HJ, gates: [gate] });
+  blockedOn(await check(top), 'gate test runs scripts/run-counted.mjs, a harness file that is gone');
+});
+
 test('check: the page over 80 lines blocks', async () => {
   const top = await v14Repo('page81');
   const fill = Array.from({ length: 64 }, (_, i) => `- rule ${i + 1}`);

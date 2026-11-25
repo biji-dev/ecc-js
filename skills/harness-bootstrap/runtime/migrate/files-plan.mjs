@@ -28,8 +28,6 @@ const RESERVED = new Set(['if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'whi
 const PLACEHOLDER = /^(?:-|n\/a|none|\u2014)$/i;
 const UNIT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)?$/;
 const OUR_HOOK = new RegExp(`^(.*?)\\.claude/hooks/(?:${HARNESS_HOOKS.join('|')})\\.(?:mjs|cjs|js)$`);
-// F-4: a command word that runs its first non-option argument as the file
-const INTERPRETERS = new Set(['node', 'bun', 'deno', 'sh', 'bash', 'dash', 'zsh', 'ksh', 'python', 'python3', '.', 'source']);
 // words before the command word that are not the command: reserved words and subshell or group marks
 const LEADERS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{', '(']);
 const ASSIGNMENT = /^[A-Za-z_]\w*=/;
@@ -281,7 +279,7 @@ export function fullSuiteLines(text, fullCmds = []) {
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * The words of a simple command for invokedFile: quotes removed, a `$(...)`, `${...}` or backtick span
+ * The words of a simple command for invokedFiles: quotes removed, a `$(...)`, `${...}` or backtick span
  * kept whole and verbatim, and an unquoted `(` or `)` outside those a word of its own.
  */
 function shellWords(text) {
@@ -380,14 +378,59 @@ function shellWords(text) {
 
 const REDIRECT_ALONE = /^(?:\d*|&)(?:>>?|<<?|>&|<&|&>)$/;
 
+// F-4, F-5, F-17: per interpreter, the options that take the next word as their value, the options whose
+// value is code or a module so that no file runs, and a subcommand that comes before the file. Node's and
+// Bun's lists are from `node --help` (26) and `bun --help` (1.3); `--opt=value` is one word either way.
+const ARG_OPTS = {
+  node: {
+    value: ['-r', '--require', '--import', '--loader', '--experimental-loader', '--title', '-C', '--conditions', '--env-file',
+      '--env-file-if-exists', '--input-type', '--inspect-port', '--debug-port', '--redirect-warnings', '--disable-warning',
+      '--disable-proto', '--dns-result-order', '--watch-path', '--watch-kill-signal', '--test-name-pattern', '--test-skip-pattern',
+      '--test-reporter', '--test-reporter-destination', '--test-shard', '--test-concurrency', '--test-timeout',
+      '--test-global-setup', '--test-coverage-include', '--test-coverage-exclude', '--diagnostic-dir', '--report-dir',
+      '--report-directory', '--report-filename', '--report-signal', '--cpu-prof-dir', '--cpu-prof-name', '--cpu-prof-interval',
+      '--heap-prof-dir', '--heap-prof-name', '--heap-prof-interval', '--heapsnapshot-signal', '--heapsnapshot-near-heap-limit',
+      '--icu-data-dir', '--openssl-config', '--tls-cipher-list', '--tls-keylog', '--unhandled-rejections', '--secure-heap',
+      '--secure-heap-min', '--localstorage-file', '--snapshot-blob', '--max-http-header-size', '--trace-event-categories',
+      '--trace-event-file-pattern', '--allow-fs-read', '--allow-fs-write', '--experimental-config-file', '--use-largepages',
+      '--v8-pool-size', '--process-timeout'],
+    code: ['-e', '--eval', '-p', '--print', '-pe', '--run'],
+  },
+  bun: {
+    value: ['-r', '--preload', '--require', '--import', '--cwd', '-c', '--config', '--env-file', '--port', '--conditions', '--title',
+      '--shell', '-F', '--filter', '--install', '--console-depth', '--user-agent', '--elide-lines', '--dns-result-order',
+      '--max-http-header-size', '--unhandled-rejections', '--cpu-prof-name', '--cpu-prof-dir', '--fetch-preconnect'],
+    code: ['-e', '--eval', '-p', '--print'],
+    sub: ['run'],
+  },
+  deno: { value: ['-c', '--config', '--import-map', '--lock', '--cert', '--location', '--seed'], code: [], sub: ['run'] },
+  python: { value: ['-W', '-X', '--check-hash-based-pycs'], code: [] },
+  sh: { value: ['-o', '+o', '-O', '+O'], code: [] },
+  dot: { value: [], code: [] },
+};
+const SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
+
+/** The interpreter family of a command word (by its base name), or null when the word is the file. */
+function familyOf(word) {
+  const name = String(word).split('/').pop();
+  if (name === 'node' || name === 'nodejs') return 'node';
+  if (name === 'bun' || name === 'deno') return name;
+  if (/^python(?:\d+(?:\.\d+)?)?$/.test(name)) return 'python';
+  if (SHELLS.has(name)) return 'sh';
+  if (name === '.' || name === 'source') return 'dot';
+  return null;
+}
+
 /**
- * The file one simple command runs, quotes removed, or null (F-4, F-5). Leading reserved words,
- * assignments and redirections are skipped, then the wrappers exec, command, env (with its own
- * assignments and options), time and nohup. The file is the command word, or for an interpreter (node,
- * bun, deno, sh, bash, dash, zsh, ksh, python, python3, `.`, source) its first argument that is not an
- * option. A file only named as an argument (`--exclude scripts/x.mjs`) is never the one run.
+ * The files one simple command runs, quotes removed: none, one, or for `sh -c '<commands>'` those of each
+ * command in the string (F-4, F-5, F-17). Leading reserved words, assignments and redirections are skipped,
+ * then the wrappers exec, command, env (with its own assignments and options), time and nohup. The file is
+ * the command word, or for an interpreter (node, bun, deno, python, sh and the other shells, `.`, source) its
+ * first argument that is neither an option nor an option's value, after `run` for bun and deno. Code given
+ * with -e, -p, --eval or python's -c and -m runs no file. A file only named as an argument
+ * (`--exclude scripts/x.mjs`, `--title scripts/x.mjs`) is never the one run.
  */
-export function invokedFile(segmentText) {
+export function invokedFiles(segmentText, depth = 0) {
   const ws = shellWords(String(segmentText));
   let i = 0;
   const options = (withArg) => {
@@ -395,7 +438,7 @@ export function invokedFile(segmentText) {
     if (ws[i] === '--') i += 1;
   };
   for (;;) {
-    if (i >= ws.length) return null;
+    if (i >= ws.length) return [];
     const w = ws[i];
     if (LEADERS.has(w) || ASSIGNMENT.test(w)) i += 1;
     else if (isRedirect(w)) i += REDIRECT_ALONE.test(w) ? 2 : 1; // the target is the next word
@@ -404,7 +447,7 @@ export function invokedFile(segmentText) {
       options(['-a']);
     } else if (w === 'command') {
       i += 1;
-      if (ws[i] === '-v' || ws[i] === '-V') return null; // a lookup: nothing runs
+      if (ws[i] === '-v' || ws[i] === '-V') return []; // a lookup: nothing runs
       options([]);
     } else if (w === 'env') {
       i += 1;
@@ -419,18 +462,41 @@ export function invokedFile(segmentText) {
     } else break;
   }
   const word = ws[i];
-  if (word === ')' || word === '}') return null;
-  if (!INTERPRETERS.has(word.split('/').pop())) return word;
+  if (word === ')' || word === '}') return [];
+  const fam = familyOf(word);
+  if (fam === null) return [word];
+  const opts = ARG_OPTS[fam];
+  // `sh -c '<commands>'`: the first argument is a command string, whose own commands run files
+  let commandString = false;
+  let subSeen = false;
+  const found = (a) => {
+    if (!commandString) return [a];
+    if (depth >= 3) return [];
+    return simpleCommands(a).flatMap((seg) => invokedFiles(a.slice(seg.start, seg.end), depth + 1));
+  };
   for (i += 1; i < ws.length; i += 1) {
     const a = ws[i];
-    if (a === ')' || a === '}') return null;
+    if (a === ')' || a === '}') return [];
     if (isRedirect(a)) {
       if (REDIRECT_ALONE.test(a)) i += 1;
       continue;
     }
-    if (!a.startsWith('-')) return a;
+    if (a === '--') return i + 1 < ws.length ? found(ws[i + 1]) : [];
+    const isOption = (a.startsWith('-') && a !== '-') || (fam === 'sh' && /^\+./.test(a));
+    if (isOption) {
+      if (opts.code.includes(a)) return [];
+      if (fam === 'python' && /^-[A-Za-z]*[cm]/.test(a) && !/^-[WX]/.test(a)) return [];
+      if (fam === 'sh' && /^-[A-Za-z]*c[A-Za-z]*$/.test(a)) commandString = true;
+      else if (opts.value.includes(a)) i += 1;
+      continue;
+    }
+    if (!subSeen && opts.sub && opts.sub.includes(a)) {
+      subSeen = true;
+      continue;
+    }
+    return found(a);
   }
-  return null;
+  return [];
 }
 
 /** The index just past a `$(...)` that starts `w`, or -1. */
@@ -449,22 +515,14 @@ function substEnd(w) {
 
 /**
  * Lines of a hook that run a provided file: [{line, cmd}], 1-based. A line counts only when a provided
- * path is the file one of its simple commands runs (invokedFile, F-4), at a path edge: bare, `./`, behind
+ * path is the file one of its simple commands runs (invokedFiles, F-4), at a path edge: bare, `./`, behind
  * a variable (`$ROOT/`, `${ROOT}/`, `"$ROOT"/`), a command substitution (`$(git rev-parse
  * --show-toplevel)/`) or the repository's absolute path `top`, as given or its realpath (F-14); never
  * behind another directory name. A provided file in the hook's own directory also counts by its base name
  * after `$(dirname "$0")/`, `${0%/*}/` or a variable.
  */
 export function guardCallLines(text, provided, hooksDir, top = null) {
-  const tops = [];
-  if (top) {
-    tops.push(toPosix(String(top)).replace(/\/+$/, ''));
-    try {
-      tops.push(toPosix(realpathSync(top)).replace(/\/+$/, ''));
-    } catch {
-      // a top that is not there has no realpath
-    }
-  }
+  const tops = topsOf(top);
   const set = new Set(provided);
   const bases = new Set();
   if (hooksDir) {
@@ -490,30 +548,49 @@ export function guardCallLines(text, provided, hooksDir, top = null) {
   norm(text).split('\n').forEach((line, i) => {
     if (/^\s*#/.test(line)) return;
     for (const seg of simpleCommands(line)) {
-      const w = invokedFile(line.slice(seg.start, seg.end));
-      if (w !== null && runs(w)) out.push({ line: i + 1, cmd: bare(line, seg).cmd });
+      if (invokedFiles(line.slice(seg.start, seg.end)).some(runs)) out.push({ line: i + 1, cmd: bare(line, seg).cmd });
     }
   });
   return out;
 }
 
+/** The repository top as given and its realpath, posix, without a trailing slash; [] for none. */
+function topsOf(top) {
+  if (!top) return [];
+  const out = [toPosix(String(top)).replace(/\/+$/, '')];
+  try {
+    out.push(toPosix(realpathSync(top)).replace(/\/+$/, ''));
+  } catch {
+    // a top that is not there has no realpath
+  }
+  return [...new Set(out.filter(Boolean))];
+}
+
 /**
- * The provided paths `cmd` names anywhere at a path edge (bare, `./`, a variable, `$(...)`), in the order
- * of `provided`. For gate commands (F-2), where any use of a file that is deleted is a dead reference.
+ * The provided paths `cmd` names anywhere at a path edge (bare, `./`, a variable, `$(...)`, or the
+ * repository's absolute path `top` as given or its realpath), in the order of `provided`. For gate
+ * commands (F-2), where any use of a file that is deleted is a dead reference.
  */
-export function pathRefs(cmd, provided) {
-  const lead = '(?:^|[\\s"\'=(])(?:\\./|\\$\\{?[A-Za-z_]\\w*\\}?"?/|\\$\\([^)]*\\)"?/)?';
+export function pathRefs(cmd, provided, top = null) {
+  const atTop = topsOf(top).map((t) => `|${escapeRe(t)}/`).join('');
+  const lead = `(?:^|[\\s"'=(])(?:\\./|\\$\\{?[A-Za-z_]\\w*\\}?"?/|\\$\\([^)]*\\)"?/${atTop})?`;
   const tail = '(?=$|[\\s"\';&|)])';
   return [...new Set(provided)].filter((p) => new RegExp(`${lead}${escapeRe(p)}${tail}`).test(String(cmd)));
 }
 
+// F-16: a simple command that starts (after reserved words, a subshell mark and plain assignments) with
+// `node scripts/<x>.mjs` or `node ./scripts/<x>.mjs`; the only form DEC-33 rewrites
+const NODE_SCRIPT_START = /^(\s*(?:(?:if|then|else|elif|do|while|until|!|\{)\s+|\(\s*)*(?:[A-Za-z_]\w*=[^\s'"`$();&|]*\s+)*)node\s+((?:\.\/)?scripts\/([^/\s'"`$;&|()]+)\.mjs)(?=$|[\s)])/;
+
 /**
- * F-2 (DEC-33): the carried gates with each `node scripts/<x>.mjs` or `node ./scripts/<x>.mjs` that runs a
- * provided copy of a script the runtime ships (`<runtimeDir>/templates/scripts/<x>.mjs`) rewritten to
- * `harness run <x>`. Any other provided path a gate still names blocks: migrate deletes it.
+ * F-2 (DEC-33): the carried gates with each simple command that starts with `node scripts/<x>.mjs` or
+ * `node ./scripts/<x>.mjs`, where that is a provided copy of a script the runtime ships
+ * (`<runtimeDir>/templates/scripts/<x>.mjs`), rewritten to `harness run <x>` (F-16: never the same text as
+ * an argument or inside quotes). Any other provided path a gate still names, the repository's absolute path
+ * `top` included, blocks: migrate deletes it.
  * -> {gates, rewrites: [{gate, from, to}], blocked}. The input is not changed.
  */
-export function planGates(gates, provided, runtimeDir) {
+export function planGates(gates, provided, runtimeDir, top = null) {
   const rewrites = [];
   const blocked = [];
   if (!Array.isArray(gates)) return { gates, rewrites, blocked };
@@ -527,19 +604,20 @@ export function planGates(gates, provided, runtimeDir) {
   }
   const out = gates.map((g) => {
     if (!g || typeof g !== 'object' || typeof g.cmd !== 'string') return g;
-    let cmd = g.cmd;
-    const seen = new Set();
-    for (const x of scripts) {
-      const re = new RegExp(`(^|[\\s;&|()])(node (?:\\./)?scripts/${escapeRe(x)}\\.mjs)(?=$|[\\s;&|)])`, 'g');
-      cmd = cmd.replace(re, (all, lead, from) => {
-        if (!seen.has(from)) {
-          seen.add(from);
-          rewrites.push({ gate: g.name, from, to: `harness run ${x}` });
-        }
-        return `${lead}harness run ${x}`;
-      });
+    const hits = [];
+    for (const seg of simpleCommands(g.cmd)) {
+      const m = NODE_SCRIPT_START.exec(g.cmd.slice(seg.start, seg.end));
+      if (m && scripts.includes(m[3])) hits.push({ start: seg.start + m[1].length, end: seg.start + m[0].length, from: `node ${m[2]}`, x: m[3] });
     }
-    for (const p of pathRefs(cmd, prov)) blocked.push(`gate ${g.name} runs ${p}, a harness file migrate deletes`);
+    const seen = new Set();
+    for (const h of hits) {
+      if (seen.has(h.from)) continue;
+      seen.add(h.from);
+      rewrites.push({ gate: g.name, from: h.from, to: `harness run ${h.x}` });
+    }
+    let cmd = g.cmd;
+    for (const h of [...hits].reverse()) cmd = `${cmd.slice(0, h.start)}harness run ${h.x}${cmd.slice(h.end)}`;
+    for (const p of pathRefs(cmd, prov, top)) blocked.push(`gate ${g.name} runs ${p}, a harness file migrate deletes`);
     return cmd === g.cmd ? g : { ...g, cmd };
   });
   return { gates: out, rewrites, blocked };
@@ -557,15 +635,16 @@ export function planGates(gates, provided, runtimeDir) {
 export function isHarnessHookCommand(command, top = null) {
   const text = String(command);
   for (const seg of simpleCommands(text)) {
-    // F-5: only the file a simple command runs counts; a hook path named as an argument is the owner's
-    const w = invokedFile(text.slice(seg.start, seg.end));
-    const m = w === null ? null : OUR_HOOK.exec(w);
-    if (!m) continue;
-    const prefix = m[1];
-    if (prefix === '' || prefix === './') return true;
-    if (/^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)\/$/.test(prefix) && !/^\$\{?HOME\}?\/$/.test(prefix)) return true;
-    if (TOP_SUBST.test(prefix)) return true;
-    if (top && (prefix === `${top}/` || prefix === `${toPosix(top)}/`)) return true;
+    // F-5: only a file a simple command runs counts; a hook path named as an argument is the owner's
+    for (const w of invokedFiles(text.slice(seg.start, seg.end))) {
+      const m = OUR_HOOK.exec(w);
+      if (!m) continue;
+      const prefix = m[1];
+      if (prefix === '' || prefix === './') return true;
+      if (/^\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)\/$/.test(prefix) && !/^\$\{?HOME\}?\/$/.test(prefix)) return true;
+      if (TOP_SUBST.test(prefix)) return true;
+      if (top && (prefix === `${top}/` || prefix === `${toPosix(top)}/`)) return true;
+    }
   }
   return false;
 }

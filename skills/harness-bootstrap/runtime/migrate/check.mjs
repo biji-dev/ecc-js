@@ -261,7 +261,7 @@ function checkGateCalls(top, r, runtimeDir) {
   let n = 0;
   for (const g of gates) {
     if (!g || typeof g !== 'object' || typeof g.cmd !== 'string') continue;
-    for (const p of pathRefs(g.cmd, gone)) {
+    for (const p of pathRefs(g.cmd, gone, top)) {
       r('FAIL', `gate ${g.name} runs ${p}, a harness file that is gone`);
       n += 1;
     }

@@ -448,6 +448,35 @@ test('planGates: a provided runtime script in a gate becomes harness run; any ot
   assert.deepStrictEqual(planGates(gates, [], SKILL), { gates, rewrites: [], blocked: [] });
 });
 
+test('planGates: only a simple command that starts with node scripts/<x>.mjs is rewritten; data, options and absolute paths block (F-2, F-16)', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-gates-')));
+  dirs.push(real);
+  const link = path.join(real, 'link');
+  fs.mkdirSync(path.join(real, 'top'));
+  fs.symlinkSync(path.join(real, 'top'), link);
+  const gates = [
+    { name: 'echo', mode: 'always', cmd: 'echo node scripts/run-counted.mjs' },
+    { name: 'data', mode: 'always', cmd: 'printf "%s\\n" "prefix node scripts/run-counted.mjs suffix"' },
+    { name: 'loader', mode: 'always', cmd: 'node --require ./scripts/owner-loader.cjs scripts/run-counted.mjs' },
+    { name: 'abs', mode: 'always', cmd: `node "${path.join(real, 'top')}/scripts/run-counted.mjs" --kind bun -- bun test` },
+    { name: 'link', mode: 'always', cmd: `node ${link}/scripts/run-counted.mjs --kind bun -- bun test` },
+    { name: 'env', mode: 'always', cmd: 'CI=1 node scripts/run-counted.mjs --kind bun -- bun test' },
+    { name: 'sub', mode: 'always', cmd: '(node ./scripts/run-counted.mjs --kind bun -- bun test)' },
+  ];
+  const g = planGates(gates, ['scripts/run-counted.mjs'], SKILL, link);
+  assert.deepStrictEqual(g.gates.map((x) => x.cmd), [
+    gates[0].cmd, gates[1].cmd, gates[2].cmd, gates[3].cmd, gates[4].cmd,
+    'CI=1 harness run run-counted --kind bun -- bun test',
+    '(harness run run-counted --kind bun -- bun test)',
+  ]);
+  assert.deepStrictEqual(g.rewrites, [
+    { gate: 'env', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' },
+    { gate: 'sub', from: 'node ./scripts/run-counted.mjs', to: 'harness run run-counted' },
+  ]);
+  assert.deepStrictEqual(g.blocked, ['echo', 'data', 'loader', 'abs', 'link'].map((n) => `gate ${n} runs scripts/run-counted.mjs, a harness file migrate deletes`));
+});
+
 // DEC-28: an install's REPORTS copy of harness-due-core, its retro and sweep lines bound as given.
 const DROP_LINE = 'MIGRATE bindings OK harness-due-core.REPORTS.retro dropped (DEC-28: retro digests are not committed)';
 function dueInstall(tpl, { retro, sweep }) {

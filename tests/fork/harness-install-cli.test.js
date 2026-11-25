@@ -390,6 +390,22 @@ test('legacy-retro linux: the real scheduleLines cron line goes, a line that onl
   assert.strictEqual(fs.readFileSync(backup, 'utf8'), text);
 });
 
+test('legacy-retro linux: a job that has the old command only as data, or not as its command, stays (F-7)', () => {
+  const home = tmp('legacy-retro-linux-data-');
+  const hh = path.join(home, '.agents', 'harness');
+  const text = [
+    '0 0 * * * /usr/bin/grep -F "retro-weekly/scripts/retro-weekly.mjs --run " /owner/jobs.log > /owner/report',
+    "5 0 * * * printf '%s\\n' 'node /opt/retro-weekly/scripts/retro-weekly.mjs --run' >> /owner/notes",
+    '10 0 * * * /usr/bin/owner-audit /usr/local/bin/node /opt/retro-weekly/scripts/retro-weekly.mjs --run',
+    '',
+  ].join('\n');
+  const rec = recorder({ 'crontab -l': { status: 0, stdout: text, stderr: '' } });
+  const res = legacy.removeLegacyRetro({ home, harnessHome: hh, platform: 'linux', now: T, run: rec.fn });
+  assert.deepStrictEqual(res.lines, ['INSTALL legacy-retro OK none']);
+  assert.deepStrictEqual(rec.calls, [{ cmd: 'crontab', args: ['-l'], input: undefined }]);
+  assert.ok(!fs.existsSync(hh));
+});
+
 test('legacy-retro linux: a crontab with only a line that names retro-weekly.mjs is none, no crontab - call', () => {
   const home = tmp('legacy-retro-linux-find-');
   const hh = path.join(home, '.agents', 'harness');

@@ -212,6 +212,25 @@ test('started in a harness repository, input.cwd a repository with no .agents/ha
   assert.deepStrictEqual(got, NAMES.map((name) => [name, 0, '']), JSON.stringify(got));
 });
 
+test('input.cwd a git repository nested inside a harness repository, with no .agents/harness.json of its own: exit 0 with nothing on stdout, for each name (F-15)', () => {
+  const bound = repo({ schema: 1 });
+  // the nested repository's own top stops the search, as bindings.mjs findTop does
+  const nested = path.join(bound, 'vendor', 'inner');
+  fs.mkdirSync(path.join(nested, 'src'), { recursive: true });
+  git(nested, 'init', '-q', '-b', 'main');
+  put(nested, '.claude/registry.md', REGISTRY);
+  const inputs = {
+    'session-resume': start(path.join(nested, 'src')),
+    'context-budget': JSON.stringify({ hook_event_name: 'UserPromptSubmit', transcript_path: transcript(250_000), session_id: `rh-${(session += 1)}`, cwd: nested }),
+    'leftover-processes': JSON.stringify({ hook_event_name: 'SessionStart', session_id: `rh-${(session += 1)}`, cwd: nested }),
+  };
+  const got = NAMES.map((name) => {
+    const r = hook([name], { cwd: bound, input: inputs[name] });
+    return [name, r.status, r.out];
+  });
+  assert.deepStrictEqual(got, NAMES.map((name) => [name, 0, '']), JSON.stringify(got));
+});
+
 test('an unknown name and no name are exit 1 with one stderr line, never 2; --help lists the names', () => {
   const top = repo({ schema: 1 });
   for (const args of [['no-such-hook'], []]) {

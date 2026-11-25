@@ -223,7 +223,7 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
     });
     // F-2 (DEC-33): a carried gate that runs a provided copy runs the runtime's script instead; any
     // other deleted file a gate names blocks. planFiles above read the original gate commands.
-    const g = planGates(bindings.harnessJson?.gates, files.provided, ctx.runtimeDir);
+    const g = planGates(bindings.harnessJson?.gates, files.provided, ctx.runtimeDir, top);
     if (Array.isArray(g.gates)) bindings.harnessJson.gates = g.gates;
     bindings.gateRewrites = g.rewrites;
     if (g.blocked.length) {

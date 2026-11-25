@@ -22,8 +22,16 @@ import path from 'node:path';
 
 // The same string as scripts/lib/retro-weekly-core.mjs LABEL (that module pulls in the estimate tables).
 export const LABEL = 'local.harness.retro-weekly';
-// The old job's line (retro-weekly-core.mjs scheduleLines): the copy's script path, maybe shell-quoted, then --run.
-const CRON_JOB = /retro-weekly\/scripts\/retro-weekly\.mjs'?"? --run(?:\s|$)/;
+// The old job's line (retro-weekly-core.mjs scheduleLines): a command that starts (after the five time fields
+// or an `@` slot, or after `&&`, `||`, `;` or `|`, then plain or quoted assignments) with node and the copy's
+// script path, either maybe shell-quoted, then --run. F-7: the same text as data or as another command's
+// argument is not the job.
+const QUOTED = (tail) => `(?:'[^']*${tail}'|"[^"]*${tail}"|[^\\s'";&|()]*${tail})`;
+const CRON_JOB = new RegExp(
+  `(?:^\\s*(?:@\\w+|\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+)\\s+|(?:&&|\\|\\||[;|])\\s*)`
+  + `(?:[A-Za-z_]\\w*=(?:'[^']*'|"[^"]*"|[^\\s'"]*)\\s+)*`
+  + `(?:node|${QUOTED('/node')})\\s+${QUOTED('/retro-weekly/scripts/retro-weekly\\.mjs')}\\s+--run(?:\\s|$)`,
+);
 const P = 'INSTALL legacy-retro';
 
 function defaultRun(cmd, args, { input } = {}) {

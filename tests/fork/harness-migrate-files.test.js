@@ -366,6 +366,37 @@ test('isHarnessHookCommand: ours only when a simple command runs the hook, never
   assert.strictEqual(isHarnessHookCommand('node ~/.claude/hooks/command-guard.mjs', '/repo/top'), false);
 });
 
+test('isHarnessHookCommand, guardCallLines: an interpreter option value is never the file run; -e and -c carry code (F-4, F-5, F-17)', async () => {
+  const { isHarnessHookCommand, guardCallLines } = await load('files-plan.mjs');
+  const ours = [
+    'node --require ./scripts/owner-loader.cjs .claude/hooks/session-resume.mjs',
+    'node -r dotenv/config .claude/hooks/command-guard.mjs',
+    'node --import ./scripts/owner-loader.mjs --title guard .claude/hooks/edit-guard.mjs',
+    'node --require=./scripts/owner-loader.cjs .claude/hooks/context-budget.mjs',
+    'bun run .claude/hooks/command-guard.mjs',
+    'bun --preload ./scripts/owner-loader.mjs .claude/hooks/command-guard.mjs',
+    'bash -c "node .claude/hooks/command-guard.mjs"',
+    "sh -lc 'cd \"$CLAUDE_PROJECT_DIR\" && node .claude/hooks/leftover-processes.mjs'",
+  ];
+  for (const c of ours) assert.strictEqual(isHarnessHookCommand(c, '/repo/top'), true, c);
+  const theirs = [
+    'node --title .claude/hooks/command-guard.mjs scripts/owner-audit.mjs',
+    'node -r ./.claude/hooks/command-guard.mjs scripts/owner-audit.mjs',
+    'node -e ".claude/hooks/command-guard.mjs"',
+    'node --eval "1" .claude/hooks/command-guard.mjs',
+    'bash -c "node scripts/owner-audit.mjs" .claude/hooks/command-guard.mjs',
+    'python3 -m owner_audit .claude/hooks/command-guard.mjs',
+  ];
+  for (const c of theirs) assert.strictEqual(isHarnessHookCommand(c, '/repo/top'), false, c);
+
+  const calls = (text) => guardCallLines(text, ['scripts/run-counted.mjs'], '.githooks');
+  assert.deepStrictEqual(calls(lines('#!/bin/sh', 'node --title scripts/run-counted.mjs scripts/owner-audit.mjs')), []);
+  assert.deepStrictEqual(calls(lines('#!/bin/sh', 'node --require ./scripts/owner-loader.cjs scripts/run-counted.mjs')),
+    [{ line: 2, cmd: 'node --require ./scripts/owner-loader.cjs scripts/run-counted.mjs' }]);
+  assert.deepStrictEqual(calls(lines('#!/bin/sh', 'bash -c "node scripts/run-counted.mjs --kind bun -- bun test"')),
+    [{ line: 2, cmd: 'bash -c "node scripts/run-counted.mjs --kind bun -- bun test"' }]);
+});
+
 test('guardCallLines: a line counts only when the provided file is the one its simple command runs (F-4)', async () => {
   const { guardCallLines } = await load('files-plan.mjs');
   const provided = ['.githooks/harness-guard.sh', 'scripts/run-counted.mjs', 'scripts/run-gates.sh', 'scripts/x.mjs'];

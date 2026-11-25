@@ -6,7 +6,8 @@
  * (`DOCTOR OK <check>`, `DOCTOR WARN <check> <why>`, `DOCTOR FAIL <check> <why>`) and ends with
  * `DOCTOR OK`, or with one `DOCTOR FAIL <check>` line per failure; a WARN never fails. --json prints one
  * object {ok, lines}. --no-probe skips the hook-noop timing probe. --hosts is a comma list of claude,
- * codex, zcode (default: the hosts whose config dir exists).
+ * codex, zcode (default: the hosts whose config dir exists). Run inside a harness repository that this
+ * host's repos.json lacks, it warns `repo-unregistered` (DEC-36).
  * exit: 0 ok; 1 a check failed; 2 usage.
  */
 import os from 'node:os';

@@ -253,8 +253,15 @@ async function main() {
   const H = await makeHome('main');
   const top = buildInstall('main');
   let dryLines = null;
+  // DEC-36: two entries of other repositories, one homed on another host; registering shop never changes them
+  const OTHERS = [
+    { path: '/srv/ledger', project: 'ledger', home: 'host-b', mode: 'plan' },
+    { path: path.join(H.home, 'src', 'notes'), project: 'notes', home: 'mac' },
+  ];
+  put(H.hh, 'repos.json', { schema: 2, repos: OTHERS });
+  const reposOf = (HH) => JSON.parse(fs.readFileSync(path.join(HH.hh, 'repos.json'), 'utf8'));
 
-  await test('--dry-run: ends MIGRATE READY, exit 0, carries the bound STEPS_DIR, writes nothing', async () => {
+  await test('--dry-run: ends MIGRATE READY, exit 0, carries the bound STEPS_DIR, says register ADD, writes nothing', async () => {
     const tree = walk(top);
     const homeTree = walk(H.hh);
     const r = await migrate(H, top, ['--dry-run']);
@@ -262,9 +269,10 @@ async function main() {
     assert.strictEqual(r.stderr, '');
     dryLines = linesOf(r.stdout);
     assert.strictEqual(dryLines[dryLines.length - 1], 'MIGRATE READY');
+    assert.strictEqual(dryLines[dryLines.length - 2], 'MIGRATE register ADD shop', r.stdout);
     assert.ok(dryLines.includes('MIGRATE bindings OK carry unit-step-core.STEPS_DIR -> dirs.steps'), r.stdout);
     assert.ok(dryLines.includes('MIGRATE manifest OK 3 entries skill 12'), r.stdout);
-    for (const l of dryLines) assert.match(l, /^MIGRATE \S+ (OK|DIFF|FAIL|SKIP|REWRITE|KEEP)( |$)|^MIGRATE READY$/, l);
+    for (const l of dryLines) assert.match(l, /^MIGRATE \S+ (OK|DIFF|FAIL|SKIP|REWRITE|KEEP|ADD)( |$)|^MIGRATE READY$/, l);
     assert.deepStrictEqual(walk(top), tree);
     assert.strictEqual(git(top, ['status', '--porcelain']), '');
     assert.deepStrictEqual(walk(H.hh), homeTree, 'the dry run wrote under HARNESS_HOME');
@@ -280,12 +288,14 @@ async function main() {
     assert.deepStrictEqual(obj.lines, dryLines);
   });
 
-  await test('--apply: exit 0, harness.json valid, manifest gone, real stubs, three SKIP checks, checklist, READY', async () => {
+  await test('--apply: exit 0, harness.json valid, manifest gone, real stubs, three SKIP checks, checklist, registered, READY', async () => {
     const r = await migrate(H, top, ['--apply']);
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     const out = linesOf(r.stdout);
     assert.strictEqual(out[out.length - 1], 'MIGRATE READY');
-    assert.deepStrictEqual(out.slice(0, dryLines.length - 1), dryLines.slice(0, -1), 'the plan comes first');
+    assert.strictEqual(out[out.length - 2], 'MIGRATE register ADD shop', r.stdout);
+    assert.deepStrictEqual(out.slice(0, dryLines.length - 2), dryLines.slice(0, -2), 'the plan comes first');
+    assert.deepStrictEqual(reposOf(H), { schema: 2, repos: [...OTHERS, { path: top, project: 'shop', home: 'mac' }] });
     const hjText = read(top, '.agents/harness.json');
     const hj = JSON.parse(hjText);
     assert.deepStrictEqual(validateBindings(hj, hjText), []);
@@ -304,16 +314,63 @@ async function main() {
     assert.ok(snap && snap.startsWith(`MIGRATE snapshot OK ${path.join(H.hh, 'migrate', 'shop')}${path.sep}`), snap);
   });
 
-  await test('--apply again: MIGRATE READY nothing to do, exit 0, tree unchanged', async () => {
+  await test('--apply again: register OK, MIGRATE READY nothing to do, exit 0, tree and repos.json unchanged', async () => {
     const tree = walk(top);
     const status = git(top, ['status', '--porcelain']);
+    const repos = read(H.hh, 'repos.json');
     const r = await migrate(H, top, ['--apply']);
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
-    assert.deepStrictEqual(linesOf(r.stdout), ['MIGRATE READY nothing to do']);
+    assert.deepStrictEqual(linesOf(r.stdout), ['MIGRATE register OK', 'MIGRATE READY nothing to do']);
     assert.deepStrictEqual(walk(top), tree);
     assert.strictEqual(git(top, ['status', '--porcelain']), status);
     const j = await migrate(H, top, ['--apply', '--json']);
-    assert.deepStrictEqual(JSON.parse(j.stdout), { mode: 'apply', code: 0, ready: true, lines: ['MIGRATE READY nothing to do'], snapshotDir: null });
+    assert.deepStrictEqual(JSON.parse(j.stdout), { mode: 'apply', code: 0, ready: true, lines: ['MIGRATE register OK', 'MIGRATE READY nothing to do'], snapshotDir: null });
+    assert.strictEqual(read(H.hh, 'repos.json'), repos);
+  });
+
+  await test('DEC-36: a fresh install (harness.json, no old harness): --dry-run says ADD and writes nothing, --apply writes the stubs and registers; homed elsewhere SKIP; a schema 1 registry blocks', async () => {
+    const fresh = (tag, hj) => {
+      const t = path.join(tmpDir(`${tag}-repo`), 'ledger');
+      fs.mkdirSync(t);
+      git(t, ['init', '-q', '-b', 'main']);
+      put(t, '.agents/harness.json', hj);
+      commit(t, 'install');
+      return t;
+    };
+    const H4 = await makeHome('fresh');
+    const t = fresh('fresh', { schema: 1, project: 'ledger', home: 'mac' });
+    const homeTree = walk(H4.hh);
+    const dry = await migrate(H4, t, ['--dry-run']);
+    assert.strictEqual(dry.status, 0, dry.stdout + dry.stderr);
+    assert.deepStrictEqual(linesOf(dry.stdout), ['MIGRATE register ADD ledger', 'MIGRATE READY nothing to do']);
+    assert.deepStrictEqual(walk(H4.hh), homeTree, 'the dry run wrote under HARNESS_HOME');
+    const r = await migrate(H4, t, ['--apply']);
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.deepStrictEqual(linesOf(r.stdout).slice(-2), ['MIGRATE register ADD ledger', 'MIGRATE READY nothing to do']);
+    assert.ok(allOk(stubsState({ top: t })), JSON.stringify(stubsState({ top: t })));
+    assert.deepStrictEqual(reposOf(H4), { schema: 2, repos: [{ path: t, project: 'ledger', home: 'mac' }] });
+
+    // homed on another host: the stubs as before, never registered on this one
+    const t2 = fresh('fresh-b', { schema: 1, project: 'notes', home: 'host-b' });
+    const repos = read(H4.hh, 'repos.json');
+    for (const mode of ['--dry-run', '--apply']) {
+      const s = await migrate(H4, t2, [mode]);
+      assert.strictEqual(s.status, 0, s.stdout + s.stderr);
+      assert.deepStrictEqual(linesOf(s.stdout).slice(-2), ['MIGRATE register SKIP home host-b is not this host mac', 'MIGRATE READY nothing to do'], mode);
+    }
+    assert.strictEqual(read(H4.hh, 'repos.json'), repos);
+
+    // a registry harness install has not upgraded: BLOCKED before anything is written
+    const H5 = await makeHome('fresh-schema1');
+    put(H5.hh, 'repos.json', { schema: 1, repos: [] });
+    const t3 = fresh('fresh-s1', { schema: 1, project: 'ledger', home: 'mac' });
+    for (const mode of ['--dry-run', '--apply']) {
+      const s = await migrate(H5, t3, [mode]);
+      assert.strictEqual(s.status, 1, s.stdout + s.stderr);
+      assert.deepStrictEqual(linesOf(s.stdout), ['MIGRATE register FAIL repos.json is schema 1, not 2; run harness install', 'MIGRATE BLOCKED register'], mode);
+    }
+    assert.ok(!exists(t3, '.githooks'), 'a blocked apply wrote the stubs');
+    assert.deepStrictEqual(reposOf(H5), { schema: 1, repos: [] });
   });
 
   await test('stale stubs: mainline trunk committed, --apply rewrites the stubs and ends READY nothing to do', async () => {

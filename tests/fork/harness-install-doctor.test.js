@@ -310,6 +310,41 @@ test('the hook probe fails on a non-zero exit and reports the median', async () 
   assert.match(line, /^DOCTOR FAIL hook-noop exit 3; median \d+\.\d ms$/, res.lines.join('\n'));
 });
 
+test('repo-unregistered (DEC-36): a harness repository repos.json lacks is one WARN and doctor stays OK; registered (by realpath), homed elsewhere or outside: no line', async () => {
+  const h = makeHost();
+  const top = path.join(tmp('doctor-repo-'), 'notes');
+  fs.mkdirSync(path.join(top, '.git'), { recursive: true });
+  fs.mkdirSync(path.join(top, 'src'));
+  writeJson(path.join(top, '.agents', 'harness.json'), { schema: 1, project: 'notes', home: 'mac' });
+  const hosts = { claude: true, codex: false, zcode: true };
+  const lineOf = res => res.lines.filter(l => /repo-(un)?registered/.test(l));
+
+  const res = await runDoctor(h, { hosts, cwd: path.join(top, 'src') });
+  assert.deepStrictEqual(lineOf(res), [`DOCTOR WARN repo-unregistered ${top}: harness migrate --apply`]);
+  assert.strictEqual(res.ok, true, res.lines.join('\n'));
+  assert.strictEqual(res.lines[res.lines.length - 1], 'DOCTOR OK');
+
+  // registered through a path that resolves to the same directory: no line
+  const link = path.join(tmp('doctor-repo-link-'), 'notes');
+  fs.symlinkSync(top, link);
+  const file = path.join(h.harnessHome, 'repos.json');
+  const reg = readJson(file);
+  writeJson(file, { ...reg, repos: [...reg.repos, { path: link, project: 'notes', home: 'mac' }] });
+  assert.deepStrictEqual(lineOf(await runDoctor(h, { hosts, cwd: top })), []);
+  writeJson(file, reg);
+
+  // homed on another host: it is registered there, not here
+  writeJson(path.join(top, '.agents', 'harness.json'), { schema: 1, project: 'notes', home: 'host-b' });
+  assert.deepStrictEqual(lineOf(await runDoctor(h, { hosts, cwd: top })), []);
+
+  // outside any harness repository, and the nearest .git stops the search
+  const plain = tmp('doctor-plain-');
+  fs.mkdirSync(path.join(top, 'vendor', 'inner', '.git'), { recursive: true });
+  writeJson(path.join(top, '.agents', 'harness.json'), { schema: 1, project: 'notes', home: 'mac' });
+  assert.deepStrictEqual(lineOf(await runDoctor(h, { hosts, cwd: plain })), []);
+  assert.deepStrictEqual(lineOf(await runDoctor(h, { hosts, cwd: path.join(top, 'vendor', 'inner') })), []);
+});
+
 test('bakedNode reads the quoted node path back', () => {
   const node = "/opt/it's/bin/node";
   const text = shimMod.shimText({ node, harnessHome: '/tmp/hh' });

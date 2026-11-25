@@ -9,7 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { OWN_AGENTS, currentVersion, verifyRuntime } from './install/copy.mjs';
 import { readHost, validateHost } from './install/hostfile.mjs';
-import { readRegistry } from './install/registry.mjs';
+import { findRepoEntry, readHomeOf, readRegistry } from './install/registry.mjs';
+import { findTop } from './lib/bindings.mjs';
 import { SHIM_HEADER, onPath, shimText } from './install/shim.mjs';
 import { GENERATED, codexAgentsDir } from './wire/agents.mjs';
 import { claudeSettingsPath } from './wire/claude.mjs';
@@ -159,6 +160,21 @@ function checkRegistry(harnessHome, host) {
   return lines;
 }
 
+// 5b. repo-unregistered (DEC-36): the harness repository holding cwd, homed on this host, is in repos.json.
+// Outside a harness repository, homed on another host, or with no readable schema 2 registry (the
+// registry check says so): no line. A WARN, never a FAIL (DEC-24).
+function checkRepoRegistered(harnessHome, host, cwd) {
+  const top = findTop(cwd);
+  if (!top || !host) return [];
+  const home = readHomeOf(top);
+  if (home !== null && home !== host) return [];
+  let reg;
+  try { reg = readRegistry(harnessHome); } catch { return []; }
+  if (reg && reg.schema !== 2) return [];
+  if (reg && findRepoEntry(reg.repos, top)) return [];
+  return [warn('repo-unregistered', `${top}: harness migrate --apply`)];
+}
+
 // 6. wire-<host> and allow-enterworktree
 const HOST_FILE = { claude: claudeSettingsPath, codex: codexHooksPath, zcode: zcodeConfigPath };
 
@@ -277,9 +293,10 @@ async function checkHookNoop(shim) {
 
 /**
  * Run every check; returns {ok, lines}. `hosts` = {claude, codex, zcode} booleans, default detectHosts(home).
- * `now` is accepted for the command wrapper and unused by the checks.
+ * `now` is accepted for the command wrapper and unused by the checks. `cwd` is where repo-unregistered
+ * looks for the harness repository.
  */
-export async function doctor({ home = os.homedir(), harnessHome, hosts, now, probeHook = true } = {}) {
+export async function doctor({ home = os.homedir(), harnessHome, hosts, now, probeHook = true, cwd = process.cwd() } = {}) {
   void now;
   const hh = harnessHome ?? path.join(home, '.agents', 'harness');
   const shim = path.join(hh, 'bin', 'harness');
@@ -294,6 +311,7 @@ export async function doctor({ home = os.homedir(), harnessHome, hosts, now, pro
   let host = null;
   guard('host', () => { const r = checkHost(hh); host = r.host; return r.lines; });
   guard('registry', () => checkRegistry(hh, host));
+  guard('repo-unregistered', () => checkRepoRegistered(hh, host, cwd));
   for (const name of ['claude', 'codex', 'zcode']) if (chosen[name]) guard(`wire-${name}`, () => checkWire(home, name, shim));
   if (chosen.codex) {
     guard('codex-agents', () => checkCodexAgents(home, hh));

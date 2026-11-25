@@ -1,5 +1,6 @@
 // $HARNESS_HOME/repos.json: schema 1 is {schema, repos: [{path, project, ...}]}; schema 2 adds `home`
-// to each entry and keeps only the repositories whose home is this host (or unknown).
+// to each entry and keeps only the repositories whose home is this host (or unknown). `harness migrate
+// --apply` adds a repository's own entry (registerRepo, DEC-36).
 // Every function takes harnessHome; none reads the user's home directory.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,6 +28,49 @@ export function readHomeOf(repoPath) {
   } catch {
     return null;
   }
+}
+
+const realOf = (p) => {
+  try { return fs.realpathSync(p); } catch { return null; }
+};
+
+/** The entry of `repos` whose path is `top`, compared by realpath (by the path itself when either is missing), or null. */
+export function findRepoEntry(repos, top) {
+  const real = realOf(top);
+  for (const e of Array.isArray(repos) ? repos : []) {
+    if (!e || typeof e.path !== 'string') continue;
+    const r = realOf(e.path);
+    if (real !== null ? r === real : e.path === top) return e;
+  }
+  return null;
+}
+
+/**
+ * DEC-36: this repository's entry in a schema 2 repos.json. A repository homed on another host is never
+ * registered here (SKIP); an entry already present stays as it is (OK); else ADD {path: top, project, home},
+ * written (tmp and rename) only when `write` is set. Every other entry and key is kept. A schema 1 or
+ * unreadable repos.json is a FAIL and is not touched. `home` is harness.json's, else this host.
+ * -> {status: 'OK'} | {status: 'ADD', entry} | {status: 'SKIP' | 'FAIL', why}
+ */
+export function registerRepo({ harnessHome, top, project, home, host, write = false } = {}) {
+  if (!harnessHome || !top || !project) throw new Error('registerRepo needs harnessHome, top and project');
+  if (typeof host !== 'string' || !host) throw new Error('registerRepo needs host');
+  const h = typeof home === 'string' && home ? home : host;
+  if (h !== host) return { status: 'SKIP', why: `home ${h} is not this host ${host}` };
+  let reg;
+  try { reg = readRegistry(harnessHome); } catch (err) { return { status: 'FAIL', why: err.message }; }
+  if (reg && reg.schema !== 2) return { status: 'FAIL', why: `${REGISTRY_FILE} is schema ${reg.schema}, not 2; run harness install` };
+  if (reg && findRepoEntry(reg.repos, top)) return { status: 'OK' };
+  const entry = { path: top, project, home: h };
+  if (write) {
+    const next = reg ? { ...reg, repos: [...reg.repos, entry] } : { schema: 2, repos: [entry] };
+    const p = path.join(harnessHome, REGISTRY_FILE);
+    fs.mkdirSync(harnessHome, { recursive: true });
+    const tmp = `${p}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
+    fs.renameSync(tmp, p);
+  }
+  return { status: 'ADD', entry };
 }
 
 function stamp(now) {

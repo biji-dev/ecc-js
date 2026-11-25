@@ -460,3 +460,49 @@ test('upgradeRegistry: an unreadable repo keeps its recorded home (DROP when for
   assert.deepStrictEqual(r3.lines, ['REGISTRY UNKNOWN shop']);
   assert.deepStrictEqual(registry.readRegistry(hh2).repos, [{ path: missing, project: 'shop', home: null }]);
 });
+
+test('registerRepo (DEC-36): ADD writes only with write; then OK by realpath; other entries kept; home defaults to the host; another home SKIP; schema 1 or bad JSON FAIL', () => {
+  const hh = path.join(tmp('install-core-register-'), 'harness');
+  const top = path.join(tmp('install-core-register-repo-'), 'shop');
+  fs.mkdirSync(top);
+  const link = path.join(tmp('install-core-register-link-'), 'shop-link');
+  fs.symlinkSync(top, link);
+  const reg = { harnessHome: hh, top, project: 'shop', home: 'host-a', host: 'host-a' };
+
+  // no repos.json: ADD, and nothing written until write
+  assert.deepStrictEqual(registry.registerRepo(reg), { status: 'ADD', entry: { path: top, project: 'shop', home: 'host-a' } });
+  assert.ok(!fs.existsSync(hh), 'a plan wrote under HARNESS_HOME');
+  assert.deepStrictEqual(registry.registerRepo({ ...reg, write: true }), { status: 'ADD', entry: { path: top, project: 'shop', home: 'host-a' } });
+  assert.deepStrictEqual(registry.readRegistry(hh), { schema: 2, repos: [{ path: top, project: 'shop', home: 'host-a' }] });
+  assert.ok(!fs.readdirSync(hh).some(n => n.includes('.tmp-')));
+  // present, also through a path that resolves to the same directory: OK, nothing written
+  const file = path.join(hh, 'repos.json');
+  const before = fs.readFileSync(file, 'utf8');
+  assert.deepStrictEqual(registry.registerRepo({ ...reg, write: true }), { status: 'OK' });
+  assert.deepStrictEqual(registry.registerRepo({ ...reg, top: link, write: true }), { status: 'OK' });
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), before);
+
+  // other entries, one homed on another host, stay as they are; a missing home is this host
+  const others = [
+    { path: '/srv/ledger', project: 'ledger', home: 'host-b', mode: 'plan' },
+    { path: path.join(hh, 'gone', 'notes'), project: 'notes', home: null },
+  ];
+  fs.writeFileSync(file, `${JSON.stringify({ schema: 2, note: 'kept', repos: others }, null, 2)}\n`);
+  assert.deepStrictEqual(registry.registerRepo({ ...reg, home: undefined, write: true }), { status: 'ADD', entry: { path: top, project: 'shop', home: 'host-a' } });
+  assert.deepStrictEqual(registry.readRegistry(hh), { schema: 2, note: 'kept', repos: [...others, { path: top, project: 'shop', home: 'host-a' }] });
+
+  // homed on another host: never registered here
+  const after2 = fs.readFileSync(file, 'utf8');
+  const other = { ...reg, top: path.join(tmp('install-core-register-b-'), 'ledger'), project: 'ledger', home: 'host-b', write: true };
+  assert.deepStrictEqual(registry.registerRepo(other), { status: 'SKIP', why: 'home host-b is not this host host-a' });
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), after2);
+
+  // a registry install has not upgraded, or one that does not read: FAIL, nothing written
+  fs.writeFileSync(file, JSON.stringify({ schema: 1, repos: [] }));
+  assert.deepStrictEqual(registry.registerRepo({ ...reg, write: true }), { status: 'FAIL', why: 'repos.json is schema 1, not 2; run harness install' });
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), JSON.stringify({ schema: 1, repos: [] }));
+  fs.writeFileSync(file, '{not json');
+  const bad = registry.registerRepo({ ...reg, write: true });
+  assert.strictEqual(bad.status, 'FAIL');
+  assert.ok(bad.why.startsWith(`${file}: invalid JSON`), bad.why);
+});

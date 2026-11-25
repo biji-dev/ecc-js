@@ -835,7 +835,7 @@ function tmpDir(tag) {
 }
 
 const STUBS = ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push'];
-const CLI_LINE = /^MIGRATE \S+ (OK|DIFF|FAIL|SKIP|REWRITE|KEEP)( |$)|^MIGRATE READY$/;
+const CLI_LINE = /^MIGRATE \S+ (OK|DIFF|FAIL|SKIP|REWRITE|KEEP|ADD)( |$)|^MIGRATE READY$/;
 
 /** The CLI's environment: no NODE_*, no hook switch, no git location; HOME and HARNESS_HOME in temp dirs. */
 function cliEnv({ home, harnessHome }) {
@@ -1016,6 +1016,9 @@ function registerCases() {
       assert.strictEqual(dry.status, 0, dry.out);
       assert.strictEqual(last(dry), 'MIGRATE READY', dry.out);
       for (const l of dry.lines) assert.match(l, CLI_LINE);
+      // DEC-36: the dry run names the registration and writes no repos.json
+      assert.strictEqual(last(dry, 2), `MIGRATE register ADD ${path.basename(fx.repo)}`, dry.out);
+      assert.strictEqual(existsSync(join(fx.harnessHome, 'repos.json')), false);
 
       // the bindings plan the CLI builds, as check-05a.mjs reads it against the oracle
       const aliasOf = (m, n) => (ALIASES[`${m}:${n}`] || ALIASES[n] || null)?.field ?? null;
@@ -1029,7 +1032,11 @@ function registerCases() {
       const apply = migrate(fx, '--apply');
       assert.strictEqual(apply.status, 0, apply.out);
       assert.strictEqual(last(apply), 'MIGRATE READY', apply.out);
-      assert.strictEqual(last(apply, 2), 'MIGRATE checklist run harness migrate --check', apply.out);
+      assert.strictEqual(last(apply, 2), `MIGRATE register ADD ${path.basename(fx.repo)}`, apply.out);
+      assert.strictEqual(last(apply, 3), 'MIGRATE checklist run harness migrate --check', apply.out);
+      assert.deepStrictEqual(JSON.parse(readFileSync(join(fx.harnessHome, 'repos.json'), 'utf8')), {
+        schema: 2, repos: [{ path: fx.repo, project: path.basename(fx.repo), home: 'mac' }],
+      });
 
       // harness.json
       assert.ok(exists(fx, '.agents/harness.json'));
@@ -1147,6 +1154,7 @@ function registerCases() {
       const again = migrate(fx, '--apply');
       assert.strictEqual(again.status, 0, again.out);
       assert.strictEqual(last(again), 'MIGRATE READY nothing to do', again.out);
+      assert.strictEqual(last(again, 2), 'MIGRATE register OK', again.out);
       assert.deepStrictEqual(walk(fx.repo), tree);
     });
   }

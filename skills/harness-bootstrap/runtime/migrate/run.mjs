@@ -2,13 +2,14 @@
 // It composes the pieces the other migrate modules build (manifest, history, bindings plan, files plan,
 // report, apply, stubs) and decides nothing of its own: every planning rule lives in those modules.
 // runtime/commands/migrate.mjs is the argv layer on top of it. It writes only under `top` (through
-// applyMigration and writeStubs) and under ctx.home (the snapshot); every path comes from ctx.
+// applyMigration and writeStubs) and under ctx.home (the snapshot, and this repository's repos.json entry
+// after a READY apply, DEC-36); every path comes from ctx.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readHost, HOST_NAME } from '../install/hostfile.mjs';
-import { readRegistry } from '../install/registry.mjs';
+import { readRegistry, registerRepo } from '../install/registry.mjs';
 import { stubsState, writeStubs } from '../stubs/index.mjs';
 import { ALIASES, FILE, validateBindings } from '../lib/bindings.mjs';
 import { applyMigration } from './apply.mjs';
@@ -157,9 +158,28 @@ async function refreshStubs({ top, existing, lines }) {
     lines.push(`MIGRATE stubs FAIL ${firstLine(error)}`, 'MIGRATE BLOCKED stubs');
     return 1;
   }
-  lines.push('MIGRATE READY nothing to do');
   return 0;
 }
+
+/**
+ * DEC-36: this repository's repos.json entry (registry.mjs registerRepo), planned or, with `write`, written.
+ * -> {ok, line}: `MIGRATE register OK|ADD <project>|SKIP <why>`, or a FAIL line with ok false.
+ */
+function register({ top, ctx, host, project, home, write }) {
+  let r;
+  try {
+    r = registerRepo({ harnessHome: ctx.home, top, project, home, host, write });
+  } catch (error) {
+    r = { status: 'FAIL', why: firstLine(error) };
+  }
+  if (r.status === 'OK') return { ok: true, line: 'MIGRATE register OK' };
+  if (r.status === 'ADD') return { ok: true, line: `MIGRATE register ADD ${one(project)}` };
+  if (r.status === 'SKIP') return { ok: true, line: `MIGRATE register SKIP ${one(r.why)}` };
+  return { ok: false, line: `MIGRATE register FAIL ${one(r.why)}` };
+}
+
+/** `lines` with `line` put before the last one (the READY line). */
+const beforeLast = (lines, line) => [...lines.slice(0, -1), line, ...lines.slice(-1)];
 
 /**
  * Runs one migrate mode for the repository holding cwd.
@@ -196,13 +216,23 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
     return blocked(firstLine(error));
   }
   const project = projectOf(top, ctx.home, existing);
+  // DEC-36: the registration is planned before anything is written, and written only after a READY apply.
+  const reg = { top, ctx, host, project };
+  const regBlocked = (lines, line) => done({ code: 1, lines: [...lines, line, 'MIGRATE BLOCKED register'] });
 
   if (!m) {
     const report = formatPlan({ manifest: null, harnessJson: existing });
-    if (mode === 'dry-run' || !report.ready) return done({ code: report.ready ? 0 : 1, lines: report.lines });
+    if (!report.ready) return done({ code: 1, lines: report.lines });
+    const home = existing.home;
+    const planned = register({ ...reg, home, write: false });
+    if (!planned.ok) return regBlocked(report.lines.slice(0, -1), planned.line);
+    if (mode === 'dry-run') return done({ code: 0, lines: beforeLast(report.lines, planned.line) });
     const lines = [];
     const code = await refreshStubs({ top, existing, lines });
-    return done({ code, lines });
+    if (code !== 0) return done({ code, lines });
+    const written = register({ ...reg, home, write: true });
+    if (!written.ok) return regBlocked(lines, written.line);
+    return done({ code: 0, lines: [...lines, written.line, 'MIGRATE READY nothing to do'] });
   }
 
   let bindings;
@@ -234,7 +264,11 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
     return blocked(`plan failed: ${firstLine(error)}`);
   }
 
-  if (mode === 'dry-run' || !report.ready) return done({ code: report.ready ? 0 : 1, lines: report.lines });
+  if (!report.ready) return done({ code: 1, lines: report.lines });
+  const home = bindings.harnessJson?.home;
+  const planned = register({ ...reg, home, write: false });
+  if (!planned.ok) return regBlocked(report.lines.slice(0, -1), planned.line);
+  if (mode === 'dry-run') return done({ code: 0, lines: beforeLast(report.lines, planned.line) });
 
   // apply
   const lines = report.lines.slice(0, -1);
@@ -250,5 +284,9 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
     afterChecks: AFTER_CHECKS.map((c) => asCheck(c, base)),
     runtimeDir: ctx.runtimeDir,
   });
-  return done({ code: r.code, lines: [...lines, ...r.lines], snapshotDir: r.snapshotDir ?? null });
+  const snapshotDir = r.snapshotDir ?? null;
+  if (r.code !== 0) return done({ code: r.code, lines: [...lines, ...r.lines], snapshotDir });
+  const written = register({ ...reg, home, write: true });
+  if (!written.ok) return done({ code: 1, lines: [...lines, ...r.lines.slice(0, -1), written.line, 'MIGRATE BLOCKED register'], snapshotDir });
+  return done({ code: 0, lines: [...lines, ...beforeLast(r.lines, written.line)], snapshotDir });
 }

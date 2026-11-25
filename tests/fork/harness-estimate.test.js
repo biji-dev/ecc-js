@@ -38,11 +38,12 @@ function tmp(prefix) {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
-/** Env with a fresh HOME and no GIT_* variable; `extra` is applied last. */
+/** Env with a fresh HOME, no GIT_* variable and no bindings file (HARNESS_BINDINGS=off); `extra` is applied last. */
 function hermeticEnv(cleanup, extra = {}) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
   env.HOME = tmp('estimate-suite-home-');
+  env.HARNESS_BINDINGS = 'off';
   cleanup.push(env.HOME);
   return { ...env, ...extra };
 }
@@ -102,100 +103,76 @@ test('the shipped estimate suite passes with the pinned test count', () => {
   assert.strictEqual(tapCount(out, 'tests'), EXPECTED_TESTS);
 });
 
-// The four report cores' [B] bindings as one install rewrites them, [file, needle, replacement], each needle once
-// in its file. The values need not agree across cores: each suite builds its own fixtures from the core it tests.
-const MID = String.fromCodePoint(0xb7);
-const STAR = String.fromCodePoint(0x2605);
-const UNIT_RECORD_CORE = path.join('lib', 'unit-record-core.mjs');
-const ESTIMATE_CORE = path.join('lib', 'estimate-core.mjs');
-const RETRO_CORE = path.join('lib', 'retro-core.mjs');
-const DUE_CORE = path.join('lib', 'harness-due-core.mjs');
-const logColumns = (names) => `export const LOG_COLUMNS = [\n${names.map((n) => `  '${n}',`).join('\n')}\n];`;
-const FOLLOW_UPS_LIST = "export const FOLLOW_UPS = ['docs/fu/*.md', 'docs/other.md'];";
-const INSTALL = [
-  // unit-record-core
-  [UNIT_RECORD_CORE, 'export const AUDITOR_SOURCE = /conform|claim|lane-a|lane-c/i;', 'export const AUDITOR_SOURCE = /auditor|spec-check/i;'],
-  [UNIT_RECORD_CORE, 'export const SUMMARY_LINE = /^SUMMARY \\d+ passed, \\d+ failed, \\d+ skipped.*$/gm;', 'export const SUMMARY_LINE = /^All \\d+ stages passed in \\d+s\\.$/gm;'],
-  [UNIT_RECORD_CORE, "export const LEDGER_HEADING = 'ledger';", "export const LEDGER_HEADING = 'steps';"],
-  [UNIT_RECORD_CORE, "export const FINDINGS_HEADING = 'findings';", "export const FINDINGS_HEADING = 'review findings';"],
-  [UNIT_RECORD_CORE, 'export const MAX_COMMITS = 40;', 'export const MAX_COMMITS = 12;'],
-  [
-    UNIT_RECORD_CORE,
-    logColumns([`Unit ${MID} Mode ${MID} Type ${MID} Tier`, 'Deliverable', 'Elapsed (work)', 'Owner wait', 'Defects', 'Scope', `Gate 1 ${MID} Gate 2`, 'Verdicts', 'Retries', 'Model', 'Cost', `${STAR} Missed by harness`, 'Yield by source', 'Friction']),
-    logColumns([`Unit ${MID} Type ${MID} Tier`, 'Deliverable', 'Elapsed (work)', 'Owner wait', 'Cost', 'Defects', `${STAR} Missed by harness`, 'Notes']),
-  ],
-  // estimate-core
-  [ESTIMATE_CORE, 'export const MIN_ROWS = 3;', 'export const MIN_ROWS = 5;'],
-  [ESTIMATE_CORE, "export const TIERS = ['small', 'full'];", "export const TIERS = ['s', 'm', 'l'];"],
-  [ESTIMATE_CORE, "export const TIER_WORDS = ['trivial', 'hot-small', 'small', 'full', 'docs'];", "export const TIER_WORDS = ['s', 'm', 'l'];"],
-  [ESTIMATE_CORE, "  unit: 'unit',\n  type: 'type',\n  tier: 'tier',", "  unit: 'task',\n  type: 'type',\n  tier: 'size',"],
-  // retro-core
-  [RETRO_CORE, "export const REPORTS_DIR = 'docs/harness/reports';", "export const REPORTS_DIR = 'docs/reports/harness';"],
-  [RETRO_CORE, "export const LOG = 'docs/harness/log.md';", "export const LOG = 'docs/harness-log.md';"],
-  [RETRO_CORE, "export const FOLLOW_UPS = 'docs/harness/follow-ups.md';", FOLLOW_UPS_LIST],
-  [RETRO_CORE, "export const PLANS_DIR = 'docs/plans';", "export const PLANS_DIR = '.claude/plans';"],
-  [RETRO_CORE, "export const STATUS_COLUMNS = ['status'];", "export const STATUS_COLUMNS = ['decision'];"],
-  [
-    RETRO_CORE,
-    "export const STATUS_WORDS = { open: ['open'], scheduled: ['scheduled'], fixed: ['fixed'], dropped: ['dropped'] };",
-    "export const STATUS_WORDS = { open: ['todo'], scheduled: ['planned'], fixed: ['done'], dropped: ['wontfix'] };",
-  ],
-  [RETRO_CORE, "export const SEVERITY_COLUMNS = ['sev', 'priority'];", "export const SEVERITY_COLUMNS = ['impact'];"],
-  [RETRO_CORE, 'export const FILED_AT = null;', 'export const FILED_AT = /(?:^|[^\\d])(\\d{4}-\\d{2}-\\d{2})-[a-z]/i;'],
-  [RETRO_CORE, "export const EXTRA_COLUMNS = { defects: 'defects', missed: 'missed by harness', friction: 'friction', deliverable: 'deliverable' };", "export const EXTRA_COLUMNS = { defects: 'bugs', missed: 'missed', friction: 'notes', deliverable: 'item' };"],
-  [RETRO_CORE, 'export const OUTLIER_X = 2;', 'export const OUTLIER_X = 3;'],
-  [RETRO_CORE, 'export const MIN_COHORT = 3;', 'export const MIN_COHORT = 4;'],
-  [RETRO_CORE, 'export const MIN_SHARE = 5;', 'export const MIN_SHARE = 8;'],
-  [RETRO_CORE, 'export const REWRITE_ALERT_PERCENT = 5;', 'export const REWRITE_ALERT_PERCENT = 10;'],
-  [RETRO_CORE, 'export const QUEUE_ALERT_DAYS = 14;', 'export const QUEUE_ALERT_DAYS = 21;'],
-  [RETRO_CORE, "  [/\\blive\\b|\\bwalk\\b/i, '5'],", "  [/\\bsmoke\\b/i, '5'],\n  [/\\blive\\b|\\bwalk\\b/i, '5'],"],
-  // harness-due-core
-  [DUE_CORE, "export const MAIN = 'main';", "export const MAIN = 'trunk';"],
-  [DUE_CORE, "export const LOG = 'docs/harness/log.md';", "export const LOG = 'docs/harness-log.md';"],
-  [DUE_CORE, "export const FOLLOW_UPS = 'docs/harness/follow-ups.md';", FOLLOW_UPS_LIST],
-  [DUE_CORE, "export const REGISTRY = '.claude/registry.md';", "export const REGISTRY = 'harness/registry.md';"],
-  [DUE_CORE, "  preflight: 'docs/harness/reports/preflight-<phase>.md',", "  preflight: 'docs/preflight/<phase>.md',"],
-  [DUE_CORE, "  sweep: 'docs/harness/reports/sweep-<date>.md',", "  sweep: 'docs/sweeps/<date>.md',"],
-  [DUE_CORE, 'export const PHASE_OF = /^([A-Za-z]+-?\\d+)[-.]\\w/;', 'export const PHASE_OF = (id) => /^(M\\d+)\\.\\d/.exec(id)?.[1] ?? null;'],
-  [DUE_CORE, '  sweep: { days: 7, landings: 5 },', '  sweep: { days: 10, landings: 8 },'],
-  [DUE_CORE, '  hygiene: { days: 14, landings: 5 },', '  hygiene: { days: 21, landings: null },'],
-  [DUE_CORE, "export const STATE_DIR = 'docs/plans';", "export const STATE_DIR = '.claude/plans';"],
-  [DUE_CORE, 'export const OWED_DAYS = 3;', 'export const OWED_DAYS = 5;'],
-  [DUE_CORE, 'export const DIGEST_LINES = 5;', 'export const DIGEST_LINES = 12;'],
-  [DUE_CORE, 'export const SPLIT_LINES = 10000;', 'export const SPLIT_LINES = 4000;'],
-  [DUE_CORE, 'export const DISK_MIN_GB = 10;', 'export const DISK_MIN_GB = 40;'],
-  [DUE_CORE, 'export const WORKTREE_IDLE_HOURS = 6;', 'export const WORKTREE_IDLE_HOURS = 72;'],
-  [
-    DUE_CORE,
-    'export const REBUILDABLE = /(^|\\/)(node_modules|dist|build|out|coverage|test-results|playwright-report|\\.next|\\.turbo|\\.expo|\\.vite|\\.cache|\\.husky\\/_)\\/?$|\\.DS_Store$|\\.tsbuildinfo$/;',
-    'export const REBUILDABLE = /(^|\\/)(node_modules|dist|\\.turbo|\\.output)\\/?$|\\.DS_Store$/;',
-  ],
-  [DUE_CORE, String.raw`  preflight: 'run the phase preflight for <phase> (harness-bootstrap\'s reference/preflight.md); its escalations are Gate 1 cards',`, "  preflight: 'run /phase-check <phase>; its escalations are Gate 1 cards',"],
-  [DUE_CORE, String.raw`  sweep: 'once the product queue is empty: write the sweep report in the background (a Sonnet runner, harness-bootstrap\'s reference/sweep.md); it rides in the next unit\'s land commit',`, "  sweep: 'run /sweep-check in the background; the report rides in the next land commit',"],
-  [DUE_CORE, String.raw`  retro: 'once the product queue is empty: node scripts/retro.mjs in the background; the report rides in the next unit\'s land commit',`, "  retro: 'run /weekly-retro in the background; the report rides in the next land commit',"],
-  [DUE_CORE, String.raw`  hygiene: 'once the product queue is empty: write the hygiene report in the background (harness-bootstrap\'s reference/hygiene.md); it rides in the next unit\'s land commit',`, "  hygiene: 'run /hygiene-pass in the background; the report rides in the next land commit',"],
-  [DUE_CORE, "  disk: 'node ~/.agents/harness/machine-sweep/machine-sweep.mjs --apply-approved, in the background',", "  disk: 'run /free-disk, in the background',"],
-  [DUE_CORE, "  worktrees: 'git worktree remove <paths>, each once no registry row names it',", "  worktrees: 'run /prune-worktrees <paths>, each once no registry row names it',"],
-  [DUE_CORE, String.raw`  inbox: 'nothing to run, the run moves on to the next ready unit; the owner\'s answers resume <unit> through the runner (harness-bootstrap\'s reference/runner.md)',`, "  inbox: 'carry on; /resume-parked <unit> once the owner has answered',"],
-];
+// The four report cores' [B] bindings as one install binds them (harness v14): one bindings file, read through
+// HARNESS_BINDINGS. bindings[<module>][NAME] holds the install's whole value; FOLLOW_UPS, a list where the template
+// binds one path, comes through the log.followUps alias, which takes a value of any kind. The values need not agree
+// across cores: each suite builds its own fixtures from the core it tests.
+const INSTALL_BINDINGS = path.join(__dirname, 'fixtures', 'harness-install-bindings.json');
 
-/** Copy the shipped scripts, apply each rebinding (each needle exactly once), run the suite. */
-function reboundRun(rebindings) {
+/** Each [module, NAME, value] a bindings object binds: its bindings[module], and FOLLOW_UPS through log.followUps. */
+function boundNames(data) {
+  const own = Object.entries(data.bindings ?? {}).flatMap(([m, names]) => Object.entries(names).map(([n, v]) => [m, n, v]));
+  const followUps = data.log?.followUps;
+  return followUps === undefined ? own : [...own, ['retro-core', 'FOLLOW_UPS', followUps], ['harness-due-core', 'FOLLOW_UPS', followUps]];
+}
+
+/** What the cores in `scriptsDir` export for `names` under HARNESS_BINDINGS=`file` (a RegExp as {re, flags}), and bindingErrors(). */
+function takenValues(scriptsDir, file, names) {
+  const url = (m) => JSON.stringify(pathToFileURL(path.join(scriptsDir, 'lib', `${m}.mjs`)).href);
+  const mods = [...new Set(names.map(([m]) => m))];
+  const code = [
+    `import { bindingErrors } from ${url('bindings')};`,
+    ...mods.map((m, i) => `import * as m${i} from ${url(m)};`),
+    `const mods = { ${mods.map((m, i) => `${JSON.stringify(m)}: m${i}`).join(', ')} };`,
+    "const json = (v) => (v instanceof RegExp ? (v.flags ? { re: v.source, flags: v.flags } : { re: v.source }) : Array.isArray(v) ? v.map(json) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, json(x)])) : v);",
+    `const names = ${JSON.stringify(names.map(([m, n]) => [m, n]))};`,
+    'console.log(JSON.stringify({ errors: bindingErrors(), values: names.map(([m, n]) => [m, n, json(mods[m][n])]) }));',
+  ].join('\n');
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env: hermeticEnv(cleanup, { HARNESS_BINDINGS: file }) });
+  assert.strictEqual(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout);
+}
+
+/**
+ * Copy the shipped scripts, apply each text rewrite (each needle exactly once), and run the suite with `bindings` as
+ * HARNESS_BINDINGS: a bindings file, an object written to one, or null for none. Each binding must be its core's b()
+ * binding, once, and the copied core must export the bound value with no binding error.
+ */
+function reboundRun(bindings, rewrites = []) {
   const copy = tmp('estimate-rebound-');
   cleanup.push(copy);
   fs.cpSync(SCRIPTS, copy, { recursive: true });
-  for (const [rel, needle, replacement] of rebindings) {
+  for (const [rel, needle, replacement] of rewrites) {
     const file = path.join(copy, rel);
     const before = fs.readFileSync(file, 'utf8');
     assert.strictEqual(before.split(needle).length - 1, 1, `${needle} is not in ${rel} exactly once`);
     fs.writeFileSync(file, before.replace(needle, () => replacement));
   }
-  const res = runSuite(copy, cleanup);
+  let file = 'off';
+  if (typeof bindings === 'string') file = bindings;
+  else if (bindings) {
+    const dir = tmp('estimate-bindings-');
+    cleanup.push(dir);
+    file = path.join(dir, 'harness.json');
+    fs.writeFileSync(file, JSON.stringify(bindings));
+  }
+  if (file !== 'off') {
+    const names = boundNames(JSON.parse(fs.readFileSync(file, 'utf8')));
+    assert.ok(names.length > 0, `${file} binds nothing`);
+    for (const [m, n] of names) {
+      const call = `b('${m}', '${n}',`;
+      assert.strictEqual(fs.readFileSync(path.join(copy, 'lib', `${m}.mjs`), 'utf8').split(call).length - 1, 1, `${call} is not in lib/${m}.mjs exactly once`);
+    }
+    const taken = takenValues(copy, file, names);
+    assert.deepStrictEqual(taken.errors, [], 'a binding kept its default');
+    assert.deepStrictEqual(taken.values, names, 'a core does not export the value bound to it');
+  }
+  const res = runSuite(copy, cleanup, { HARNESS_BINDINGS: file });
   return { res, out: res.stdout + res.stderr };
 }
 
 test('the shipped suite passes with every binding rebound as an install binds them', () => {
-  const { res, out } = reboundRun(INSTALL);
+  const { res, out } = reboundRun(INSTALL_BINDINGS);
   const failing = out.match(/^not ok .*$/gm) ?? [];
   assert.strictEqual(res.status, 0, `rebound: ${failing.length} failing, first: ${failing.slice(0, 3).join(' | ')}\n${out.slice(-1200)}`);
   assert.strictEqual(tapCount(out, 'fail'), 0, out.slice(-1200));
@@ -204,7 +181,7 @@ test('the shipped suite passes with every binding rebound as an install binds th
 });
 
 mutantFails('using the nearest rank instead of interpolating', 'const pos = (v.length - 1) * p;', 'const pos = Math.floor((v.length - 1) * p);');
-mutantFails('showing a range below the history threshold', 'export const MIN_ROWS = 3;', 'export const MIN_ROWS = 1;');
+mutantFails('showing a range below the history threshold', "b('estimate-core', 'MIN_ROWS', 3)", "b('estimate-core', 'MIN_ROWS', 1)");
 mutantFails('reading the tier from the wrong part of the combined cell', "parts.length > 1 ? parts.at(-1) : ''", "''");
 mutantFails('ignoring the Type cell in the cohort filter', 'cohort.test(r.unit) || cohort.test(r.type)', 'cohort.test(r.unit)');
 mutantFails('reading hours as 6 minutes each', 'n * 60 +', 'n * 6 +');

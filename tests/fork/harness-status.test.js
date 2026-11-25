@@ -2193,9 +2193,10 @@ test("template-never-installed (v13): a core template the install's own version 
   assert.strictEqual(at12.hazards.find(h => h.id === 'template-never-installed').detail, `the install never took 3 core templates its skillVersion 12 already shipped: ${INTAKE.join(', ')}`);
   assert.ok(run(repo, ['--text']).stdout.includes(`not installed: 4 core (${NEW_IN_V13.join(', ')}), 3 core the install never took (${INTAKE.join(', ')})`));
   // at v13 every core template is one the install never took, but for what the kept guard runs (the
-  // review gate and its imports); with no integer skillVersion, each is new
+  // review gate and its imports) and what v14 ships (the bindings loader and its tests); with no
+  // integer skillVersion, each is new
   const at13 = report(installNaming(['templates/harness-guard.sh'], 13));
-  assert.deepStrictEqual(at13.notInstalled.core, ['harness-host-core', 'review-gate-core', 'run-sources', 'unit-cost-core', 'unit-step-core']
+  assert.deepStrictEqual(at13.notInstalled.core, ['bindings', 'bindings.test', 'harness-host-core', 'review-gate-core', 'run-sources', 'unit-cost-core', 'unit-step-core']
     .map(f => `templates/scripts/lib/${f}.mjs`).concat('templates/scripts/review-gate.mjs'));
   assert.ok(NEW_IN_V13.every(t => at13.notInstalled.gaps.includes(t)), at13.notInstalled.gaps.join());
   for (const v of [null, '12', 12.5]) {

@@ -1,6 +1,7 @@
 /**
  * Tests for the checkout scope and Branch-cell matching of the shipped commit guard
- * (skills/harness-bootstrap/templates/harness-guard.sh).
+ * (skills/harness-bootstrap/templates/harness-guard.sh), its four cases as shipped, and the
+ * guards' template text: the edit guard's header and the v6 bindings upgrade.md names.
  */
 
 const assert = require('assert');
@@ -1066,6 +1067,152 @@ if (!hasGit) {
     } finally { cleanup(dir); }
   });
 }
+
+// -- the four cases, the id pattern, a linked worktree, a tracked registry and the refuse mutation --
+// (from harness-skills.test.js: the guard as shipped, its SCOPE untouched)
+
+console.log('\nharness guard: commit guard (the shipped file)');
+
+/** A repo whose pre-commit hook is the guard text given (the shipped file by default). */
+function shippedGuardRepo(hookText = fs.readFileSync(GUARD, 'utf8'), { trackRegistry = false } = {}) {
+  const dir = tmp('harness-guard-');
+  git(dir, ['init', '-q', '-b', 'main']);
+  git(dir, ['config', 'user.email', 'test@example.com']);
+  git(dir, ['config', 'user.name', 'test']);
+  git(dir, ['config', 'commit.gpgsign', 'false']);
+  fs.mkdirSync(path.join(dir, '.githooks'));
+  fs.mkdirSync(path.join(dir, '.claude'));
+  fs.writeFileSync(path.join(dir, '.githooks', 'pre-commit'), hookText, { mode: 0o755 });
+  git(dir, ['config', 'core.hooksPath', '.githooks']);
+  if (!trackRegistry) fs.writeFileSync(path.join(dir, '.gitignore'), '.claude/registry.md\n');
+  setRegistryWithPorts(dir, '');
+  git(dir, ['add', '-A']);
+  const init = git(dir, ['commit', '-qm', 'init']);
+  assert.strictEqual(init.status, 0, `init commit failed: ${init.stderr}`);
+  return dir;
+}
+
+/** The registry with `rows` in the active section and a port-range row naming T-ZZ-9 below it. */
+function setRegistryWithPorts(dir, rows, header = ['| # | Task | Step | Branch | Claimed (UTC) |', '|---|---|---|---|---|', '| 0 | mainline | | | |']) {
+  fs.writeFileSync(
+    path.join(dir, '.claude', 'registry.md'),
+    [
+      '# Registry',
+      '<!-- harness:active -->',
+      ...header,
+      rows,
+      '<!-- /harness:active -->',
+      '',
+      '| 3000 | T-ZZ-9 port range | |',
+      ''
+    ].join('\n')
+  );
+}
+
+const HELD = '| 1 | `T-AB-12` | 2 | task/T-AB-12-thing | 2026-10-09T10:00Z |';
+
+/** The four cases the guard exists for, as [label, setup, expectAllowed]. */
+const CASES = [
+  ['mainline, no rows held → allow', dir => setRegistryWithPorts(dir, ''), true],
+  ['mainline while a run holds a row → refuse', dir => setRegistryWithPorts(dir, HELD), false],
+  ['the owning task branch → allow', dir => { git(dir, ['switch', '-qc', 'task/T-AB-12-thing']); setRegistryWithPorts(dir, HELD); }, true],
+  ['a foreign task branch whose id appears only outside the active section → refuse', dir => { git(dir, ['switch', '-qc', 'task/T-ZZ-9-other']); setRegistryWithPorts(dir, HELD); }, false]
+];
+
+if (!hasGit) {
+  console.log('  - skipped: git is not available');
+} else {
+  for (const [label, setup, allowed] of CASES) {
+    test(label, () => {
+      const dir = shippedGuardRepo();
+      setup(dir);
+      const result = tryCommit(dir);
+      assert.strictEqual(result.status === 0, allowed, `status ${result.status}: ${result.stderr.trim()}`);
+      if (!allowed) assert.match(result.stderr, /harness guard: REFUSE/);
+    });
+  }
+
+  test('id pattern takes the whole multi-part id and only the first id of a range branch', () => {
+    const pattern = fs.readFileSync(GUARD, 'utf8').match(/^ID_PATTERN='([^']+)'/m)[1];
+    const re = new RegExp(pattern);
+    const cases = { 'task/T-AB-12-thing': 'T-AB-12', 'segment/P0-12-P0-11': 'P0-12', 'x/T-SEC-030b-edge': 'T-SEC-030b', 'T-I18N-003': 'T-I18N-003' };
+    for (const [branch, id] of Object.entries(cases)) {
+      assert.strictEqual((branch.match(re) || [])[0], id, branch);
+    }
+  });
+
+  test('a linked worktree reads the lock held in the main checkout', () => {
+    const dir = shippedGuardRepo();
+    const wt = `${dir}-wt`;
+    assert.strictEqual(git(dir, ['worktree', 'add', '-q', wt, '-b', 'task/T-QQ-1-wt']).status, 0);
+    try {
+      assert.notStrictEqual(tryCommit(wt).status, 0, 'refused before its row is claimed');
+      // the shipped scope is checkout: the row names the checkout it locks
+      setRegistryWithPorts(dir, `| 1 | \`T-QQ-1\` | 1 | task/T-QQ-1-wt | ${wt} | 2026-10-09T11:00Z |`,
+        ['| # | Task | Step | Branch | Worktree | Claimed (UTC) |', '|---|---|---|---|---|---|', '| 0 | mainline | | | main | |']);
+      const allowed = tryCommit(wt);
+      assert.strictEqual(allowed.status, 0, allowed.stderr);
+    } finally {
+      git(dir, ['worktree', 'remove', '--force', wt]);
+    }
+  });
+
+  test('a tracked registry: the release commit is allowed, other commits after release are not', () => {
+    const dir = shippedGuardRepo(undefined, { trackRegistry: true });
+    git(dir, ['switch', '-qc', 'task/T-AB-12-thing']);
+    setRegistryWithPorts(dir, HELD);
+    git(dir, ['add', '.claude/registry.md']);
+    assert.strictEqual(git(dir, ['commit', '-qm', 'claim']).status, 0, 'claim commit');
+    setRegistryWithPorts(dir, '');
+    git(dir, ['add', '.claude/registry.md']);
+    const release = git(dir, ['commit', '-qm', 'release']);
+    assert.strictEqual(release.status, 0, release.stderr);
+    assert.notStrictEqual(tryCommit(dir).status, 0, 'work after release is refused');
+  });
+
+  test('mutation: with the refuse logic removed, the refusing cases go green (the tests can fail)', () => {
+    const mutant = fs.readFileSync(GUARD, 'utf8').replace(/exit 1\n/, 'exit 0\n');
+    assert.notStrictEqual(mutant, fs.readFileSync(GUARD, 'utf8'), 'mutation applied');
+    for (const [label, setup, allowed] of CASES.filter(c => !c[2])) {
+      const dir = shippedGuardRepo(mutant);
+      setup(dir);
+      assert.strictEqual(tryCommit(dir).status, 0, `mutant still refused: ${label}`);
+      assert.strictEqual(allowed, false);
+    }
+  });
+}
+
+// -- the guards' template text: the edit guard's header, and the v6 bindings upgrade.md names --
+// (from harness-skills.test.js)
+
+console.log('\nharness guard: the guards\' template text');
+
+const BOOTSTRAP = path.join(ROOT, 'skills', 'harness-bootstrap');
+const TEMPLATES = path.join(BOOTSTRAP, 'templates');
+
+test("edit-guard.mjs's header names ZCode and its hooks.enabled switch", () => {
+  const head = fs.readFileSync(path.join(BOOTSTRAP, 'templates', 'edit-guard.mjs'), 'utf8').split('\n').slice(0, 24).join('\n');
+  assert.ok(head.includes('ZCode'), "edit-guard.mjs's header does not name ZCode");
+  assert.ok(/hooks\.enabled: true/.test(head), "edit-guard.mjs's header does not say ZCode needs hooks.enabled: true");
+});
+
+test("upgrade.md's v6 section states each new binding's template default, and each binding its conflict list names exists: the guards' part", () => {
+  const text = fs.readFileSync(path.join(BOOTSTRAP, 'reference', 'upgrade.md'), 'utf8').replace(/\s+/g, ' ');
+  const v6 = text.slice(text.indexOf('### Upgrading to v6'));
+  const source = rel => fs.readFileSync(path.join(TEMPLATES, rel), 'utf8');
+  const lib = name => `scripts/lib/${name}.mjs`;
+  assert.match(source('harness-guard.sh'), /^MAINLINE="main" /m, "the commit guard's MAINLINE default is not main");
+  assert.ok(v6.includes('`MAINLINE` in the commit guard (`main`)'), 'the v6 section does not state MAINLINE');
+  const conflicts = v6.slice(v6.indexOf('**Where else the merge conflicts.**'), v6.indexOf('**What the owner reviews again.**'));
+  const bound = [['harness-guard.sh', ['SCOPE']], [lib('harness-guard.test'), ['MERGE_GUARD', 'HOOK_FILES']], ['edit-guard.mjs', ['PROTECTED']]];
+  for (const [file, names] of bound) {
+    for (const name of names) {
+      assert.ok(conflicts.includes(`\`${name}\``), `the conflict list does not name ${name}`);
+      // a literal and a b('<module>', '<name>', <default>) binding alike; a line break may follow the =
+      assert.match(source(file), new RegExp(`^\\s*(?:export const |const )?${name}(?:=|\\s+=\\s+|: )`, 'm'), `${file} binds no ${name}`);
+    }
+  }
+});
 
 console.log(`\nPassed: ${passed}`);
 console.log(`Failed: ${failed}`);

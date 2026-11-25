@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "harness.schema.json",
+  "title": ".agents/harness.json",
+  "description": "A repository's harness bindings (harness v14), committed. It holds only values that differ from the runtime defaults, at most 150 lines pretty-printed with its guard part at most 50 (templates/scripts/lib/bindings.mjs checks both). A RegExp is {\"re\": \"<source>\", \"flags\": \"<flags>\"} at any depth.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema"],
+  "properties": {
+    "schema": { "const": 1 },
+    "project": { "$ref": "#/$defs/name", "description": "The project's name: daily notes go under daily/<project>/." },
+    "home": { "$ref": "#/$defs/name", "description": "The host this repository lives on (host.json's host)." },
+    "runtime": { "$ref": "#/$defs/name", "description": "The runtime version this repository runs: current, or a <skillVersion>-<sha8> name." },
+    "mainline": { "$ref": "#/$defs/name", "description": "The mainline branch (MAIN, MAINLINE)." },
+    "registry": { "$ref": "#/$defs/name", "description": "The registry file, relative to the repository top (REGISTRY)." },
+    "idPattern": { "$ref": "#/$defs/name", "description": "A RegExp source every task id matches whole (ID_PATTERN)." },
+    "gates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "mode", "cmd"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+          "mode": { "enum": ["always", "full", "paths"] },
+          "cmd": { "type": "string", "minLength": 1 },
+          "counted": { "$ref": "#/$defs/regex", "description": "The line a counted gate's run must print." }
+        }
+      }
+    },
+    "precommit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cmd"],
+      "properties": {
+        "cmd": { "type": "string" },
+        "timeoutSec": { "type": "integer", "minimum": 1, "maximum": 600 }
+      }
+    },
+    "budgets": {
+      "type": "object",
+      "description": "Minutes and other limits, for example fullMin and scopedMin.",
+      "additionalProperties": { "type": "number", "exclusiveMinimum": 0 }
+    },
+    "paths": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "critical": { "type": "array", "items": { "$ref": "#/$defs/regex" }, "description": "CRITICAL" },
+        "product": { "$ref": "#/$defs/regex", "description": "PRODUCT_PATHS; empty for none." },
+        "records": { "$ref": "#/$defs/regex", "description": "RECORDS" },
+        "scoped": { "$ref": "#/$defs/regex", "description": "SCOPED_PATHS; empty for none." }
+      }
+    },
+    "dirs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": { "type": "string", "description": "STATE_DIR" },
+        "steps": { "type": "string", "description": "STEPS_DIR" },
+        "plans": { "type": "string", "description": "PLANS_DIR" },
+        "codexLedger": { "type": "string", "description": "LEDGER_DIR of run-sources, codex-run and codex-run-core" },
+        "claudeLedger": { "type": "string", "description": "LEDGER_DIR of claude-run and claude-run-core" }
+      }
+    },
+    "log": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string", "description": "LOG" },
+        "followUps": {
+          "description": "FOLLOW_UPS: one file or a list.",
+          "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }]
+        },
+        "notes": { "type": "string", "description": "NOTES" }
+      }
+    },
+    "guard": { "type": "object", "description": "The guard's repository rules, at most 50 lines pretty-printed." },
+    "models": { "type": "object", "description": "Model choices that differ from host.json's." },
+    "bindings": {
+      "type": "object",
+      "description": "bindings[module][NAME]: a module's own value, more specific than any top-level field. A module is a template file's basename without its extension.",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9.-]*$" },
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": { "pattern": "^[A-Z][A-Z0-9_]*$" }
+      }
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "minLength": 1 },
+    "regex": {
+      "oneOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["re"],
+          "properties": {
+            "re": { "type": "string" },
+            "flags": { "type": "string", "pattern": "^[dgimsuvy]*$" }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -119,6 +119,9 @@ const TEMPLATES_SINCE = {
     'templates/scripts/deploy-list.mjs', 'templates/scripts/lib/deploy-list-core.mjs',
     'templates/scripts/lib/deploy-list-core.test.mjs', 'templates/scripts/lib/review-gate.golden.json',
   ],
+  14: [
+    'templates/scripts/lib/bindings.mjs', 'templates/scripts/lib/bindings.test.mjs',
+  ],
 };
 const TEMPLATE_SINCE = new Map(Object.entries(TEMPLATES_SINCE).flatMap(([v, ts]) => ts.map(t => [t, Number(v)])));
 // where a template is installed when that is not its path below templates/ at some depth (the

@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "project": "ledger",
+  "log": {"followUps":["docs/fu/*.md","docs/other.md"]},
+  "bindings": {
+    "unit-record-core": {
+      "AUDITOR_SOURCE": {"re":"auditor|spec-check","flags":"i"},
+      "SUMMARY_LINE": {"re":"^All \\d+ stages passed in \\d+s\\.$","flags":"gm"},
+      "LEDGER_HEADING": "steps",
+      "FINDINGS_HEADING": "review findings",
+      "MAX_COMMITS": 12,
+      "LOG_COLUMNS": [
+        "Unit \u00b7 Type \u00b7 Tier",
+        "Deliverable",
+        "Elapsed (work)",
+        "Owner wait",
+        "Cost",
+        "Defects",
+        "\u2605 Missed by harness",
+        "Notes"
+      ]
+    },
+    "estimate-core": {
+      "MIN_ROWS": 5,
+      "TIERS": ["s","m","l"],
+      "TIER_WORDS": ["s","m","l"],
+      "COLUMNS": {"unit":"task","type":"type","tier":"size","elapsed":"elapsed","ownerWait":"owner wait","cost":"cost"}
+    },
+    "retro-core": {
+      "REPORTS_DIR": "docs/reports/harness",
+      "LOG": "docs/harness-log.md",
+      "PLANS_DIR": ".claude/plans",
+      "STATUS_COLUMNS": ["decision"],
+      "STATUS_WORDS": {"open":["todo"],"scheduled":["planned"],"fixed":["done"],"dropped":["wontfix"]},
+      "SEVERITY_COLUMNS": ["impact"],
+      "FILED_AT": {"re":"(?:^|[^\\d])(\\d{4}-\\d{2}-\\d{2})-[a-z]","flags":"i"},
+      "EXTRA_COLUMNS": {"defects":"bugs","missed":"missed","friction":"notes","deliverable":"item"},
+      "OUTLIER_X": 3,
+      "MIN_COHORT": 4,
+      "MIN_SHARE": 8,
+      "REWRITE_ALERT_PERCENT": 10,
+      "QUEUE_ALERT_DAYS": 21,
+      "FLAKE_DAYS": 10,
+      "FLAKE_MIN": 4,
+      "STEP_WORDS": [
+        [{"re":"\\b8d\\b|full verify","flags":"i"},"8d"],
+        [{"re":"\\b8c\\b|claim","flags":"i"},"8c"],
+        [{"re":"\\b8b\\b|\\brecord\\b","flags":"i"},"8b"],
+        [{"re":"\\b8a\\b|docs? (?:sweep|update)","flags":"i"},"8a"],
+        [{"re":"\\blane a\\b|conformance","flags":"i"},"4"],
+        [{"re":"\\bsmoke\\b","flags":"i"},"5"],
+        [{"re":"\\blive\\b|\\bwalk\\b","flags":"i"},"5"],
+        [{"re":"integrat","flags":"i"},"6"],
+        [{"re":"visual|screenshot","flags":"i"},"7"],
+        [{"re":"review|\\blane b\\b|blast|adversar|silent|security|test.analy|verify|\\bfix","flags":"i"},"8"],
+        [{"re":"\\bslice\\b|implement","flags":"i"},"2"],
+        [{"re":"\\bplan\\b|ground|investigat|research|explor","flags":"i"},"1"]
+      ]
+    },
+    "harness-due-core": {
+      "MAIN": "trunk",
+      "LOG": "docs/harness-log.md",
+      "REGISTRY": "harness/registry.md",
+      "REPORTS": {"preflight":"docs/preflight/<phase>.md","sweep":"docs/sweeps/<date>.md","retro":"docs/harness/reports/retro-<week>.md","hygiene":"docs/harness/reports/hygiene-<date>.md"},
+      "CADENCE": {"sweep":{"days":10,"landings":8},"retro":{"days":7,"landings":null},"hygiene":{"days":21,"landings":null}},
+      "STATE_DIR": ".claude/plans",
+      "OWED_DAYS": 5,
+      "DIGEST_LINES": 12,
+      "LIVE_REF": "refs/tags/live-prod",
+      "SPLIT_LINES": 4000,
+      "DISK_MIN_GB": 40,
+      "WORKTREE_IDLE_HOURS": 72,
+      "REBUILDABLE": {"re":"(^|\\/)(node_modules|dist|\\.turbo|\\.output)\\/?$|\\.DS_Store$"},
+      "COMMANDS": {
+        "preflight": "run /phase-check <phase>; its escalations are Gate 1 cards",
+        "sweep": "run /sweep-check in the background; the report rides in the next land commit",
+        "retro": "run /weekly-retro in the background; the report rides in the next land commit",
+        "hygiene": "run /hygiene-pass in the background; the report rides in the next land commit",
+        "disk": "run /free-disk, in the background",
+        "worktrees": "run /prune-worktrees <paths>, each once no registry row names it",
+        "inbox": "carry on; /resume-parked <unit> once the owner has answered",
+        "wait": "product units come first; a harness unit starts when none is, or on the owner's word (--owner)"
+      }
+    }
+  }
+}

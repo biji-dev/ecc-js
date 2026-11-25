@@ -313,7 +313,9 @@
     "own": [
       "coordinate-sessions",
       "delegate-tasks",
+      "guard-audit",
       "harness-bootstrap",
+      "iteration-review",
       "skill-advisor"
     ]
   },

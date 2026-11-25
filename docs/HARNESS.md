@@ -1,6 +1,6 @@
 # The gated agent harness
 
-**Describes:** skills `version: 13`, plugin `2.2.3-js.16`, branch `slim/harness-js16`, 2026-11-17.
+**Describes:** skills `version: 14`, plugin `2.2.3-js.18`, branch `slim/harness-js18`, 2026-11-26.
 `tests/fork/harness-doc.test.js` fails when the skills' version moves on without this file. A
 plugin build that changes other things needs no edit here, so the build above can trail the
 plugin's current one.

@@ -37,25 +37,26 @@
  * rows, so the runner and the owner see what waits. It is not a check: it never blocks.
  */
 import path from 'node:path';
+import { b } from './bindings.mjs';
 import { ASK_DEFAULT, askKinds, isHarnessMerge, isHarnessUnit, logRecords, owedRows } from './retro-core.mjs';
 import { isProduction, parseNumstat } from './review-gate-core.mjs';
 
 // ---- [B] project bindings
 // [B] The mainline; the harness log and the follow-ups doc. FOLLOW_UPS may also be a list of paths;
 // an entry ending in `/*.md` is every markdown file in that directory, sorted by name.
-export const MAIN = 'main';
-export const LOG = 'docs/harness/log.md';
-export const FOLLOW_UPS = 'docs/harness/follow-ups.md';
+export const MAIN = b('harness-due-core', 'MAIN', 'main');
+export const LOG = b('harness-due-core', 'LOG', 'docs/harness/log.md');
+export const FOLLOW_UPS = b('harness-due-core', 'FOLLOW_UPS', 'docs/harness/follow-ups.md');
 // [B] The commit guard's lock file, relative to the main checkout: its parked table is the owner's inbox.
-export const REGISTRY = '.claude/registry.md';
+export const REGISTRY = b('harness-due-core', 'REGISTRY', '.claude/registry.md');
 // [B] Each kind's committed reports. The file name carries `<phase>`, `<date>` (YYYY-MM-DD) or
 // `<week>` (YYYY-Www); a kind the project does not run is null and is never due.
-export const REPORTS = {
+export const REPORTS = b('harness-due-core', 'REPORTS', {
   preflight: 'docs/harness/reports/preflight-<phase>.md',
   sweep: 'docs/harness/reports/sweep-<date>.md',
   retro: 'docs/harness/reports/retro-<week>.md',
   hygiene: 'docs/harness/reports/hygiene-<date>.md',
-};
+});
 // [B] The phase a row id belongs to: a RegExp whose first group is the phase, or a function
 // id -> phase | null. The function form is for a phase that is not a prefix of the id (a table
 // bound here, for instance). An id the RegExp does not match, or the function gives null,
@@ -63,38 +64,38 @@ export const REPORTS = {
 export const PHASE_OF = /^([A-Za-z]+-?\d+)[-.]\w/;
 // [B] A recurring report is due this many days after the newest one, or once this many units
 // have landed since it (null: by days only). The log moves them.
-export const CADENCE = {
+export const CADENCE = b('harness-due-core', 'CADENCE', {
   sweep: { days: 7, landings: 5 },
   retro: { days: 7, landings: null },
   hygiene: { days: 14, landings: 5 },
-};
+});
 // [B] Where the unit plans' state files live: every `*.state.md` directly in it, as MAIN holds it, feeds
 // the ASK line and the digest (their `## Decisions` tables).
-export const STATE_DIR = 'docs/plans';
+export const STATE_DIR = b('harness-due-core', 'STATE_DIR', 'docs/plans');
 // [B] An open follow-up whose cells say `Owner supplies:` or `Owner decides:` is OWED past this many days.
-export const OWED_DAYS = 3;
+export const OWED_DAYS = b('harness-due-core', 'OWED_DAYS', 3);
 // [B] The digest lists at most this many unread items, newest first.
-export const DIGEST_LINES = 5;
+export const DIGEST_LINES = b('harness-due-core', 'DIGEST_LINES', 5);
 // [B] A git ref naming what production runs (a deploy tag or branch): `N lands not deployed` counts
 // the mainline's merges past it. null: no line. The env var HARNESS_LIVE_REF overrides it per run.
-export const LIVE_REF = null;
+export const LIVE_REF = b('harness-due-core', 'LIVE_REF', null);
 // [B] A held unit's branch past this many production lines (added + deleted against MAIN, docs and
 // tests aside, as review-gate-core's isProduction reads a path) is split.
-export const SPLIT_LINES = 10000;
+export const SPLIT_LINES = b('harness-due-core', 'SPLIT_LINES', 10000);
 // [B] Below this much free disk (GB), the approved machine-sweep categories run.
-export const DISK_MIN_GB = 10;
+export const DISK_MIN_GB = b('harness-due-core', 'DISK_MIN_GB', 10);
 // [B] A worktree merged into MAIN, with commits of its own, clean, and untouched this many hours
 // is residue.
-export const WORKTREE_IDLE_HOURS = 6;
+export const WORKTREE_IDLE_HOURS = b('harness-due-core', 'WORKTREE_IDLE_HOURS', 6);
 // [B] The ignored paths such a worktree may still hold: rebuildable output and litter. Any other
 // ignored file -- a key, a hand-written .env.local -- keeps it, because `git worktree remove`
 // deletes ignored files without a word. A link never counts: removing one never touches what it
 // points to.
-export const REBUILDABLE = /(^|\/)(node_modules|dist|build|out|coverage|test-results|playwright-report|\.next|\.turbo|\.expo|\.vite|\.cache|\.husky\/_)\/?$|\.DS_Store$|\.tsbuildinfo$/;
+export const REBUILDABLE = b('harness-due-core', 'REBUILDABLE', /(^|\/)(node_modules|dist|build|out|coverage|test-results|playwright-report|\.next|\.turbo|\.expo|\.vite|\.cache|\.husky\/_)\/?$|\.DS_Store$|\.tsbuildinfo$/);
 // [B] What each line tells the runner to run; `<phase>`, `<date>`, `<file>`, `<week>`, `<paths>` and
 // `<unit>` are filled in. The defaults cite harness-bootstrap's references, which hold the
 // procedures; bind each one to the project's own skill where the project generated one.
-export const COMMANDS = {
+export const COMMANDS = b('harness-due-core', 'COMMANDS', {
   preflight: 'run the phase preflight for <phase> (harness-bootstrap\'s reference/preflight.md); its escalations are Gate 1 cards',
   sweep: 'once the product queue is empty: write the sweep report in the background (a Sonnet runner, harness-bootstrap\'s reference/sweep.md); it rides in the next unit\'s land commit',
   retro: 'once the product queue is empty: node scripts/retro.mjs in the background; the report rides in the next unit\'s land commit',
@@ -103,7 +104,7 @@ export const COMMANDS = {
   worktrees: 'git worktree remove <paths>, each once no registry row names it',
   inbox: 'nothing to run, the run moves on to the next ready unit; the owner\'s answers resume <unit> through the runner (harness-bootstrap\'s reference/runner.md)',
   wait: 'product units come first; a harness unit starts when none is, or on the owner\'s word (--owner)',
-};
+});
 // ---- end [B]
 
 export const KINDS = ['preflight', 'sweep', 'retro', 'hygiene', 'disk', 'worktrees'];

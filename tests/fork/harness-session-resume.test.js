@@ -527,6 +527,9 @@ test('the hook still runs when its path goes through a symlinked directory', () 
   const base = tmp('session-resume-l-');
   fs.mkdirSync(path.join(base, 'real'));
   fs.copyFileSync(HOOK, path.join(base, 'real', 'session-resume.mjs'));
+  // From harness v14 a hook imports ./scripts/lib/bindings.mjs, so the copy carries it.
+  fs.mkdirSync(path.join(base, 'real', 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'skills', 'harness-bootstrap', 'templates', 'scripts', 'lib', 'bindings.mjs'), path.join(base, 'real', 'scripts', 'lib', 'bindings.mjs'));
   fs.symlinkSync(path.join(base, 'real'), path.join(base, 'link'), 'dir');
   const text = runHook(main, { script: path.join(base, 'link', 'session-resume.mjs') });
   assert.ok(text, 'the hook printed nothing through the symlink');

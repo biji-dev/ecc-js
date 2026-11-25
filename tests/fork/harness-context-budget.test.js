@@ -1,7 +1,8 @@
 /**
  * Tests for the harness-bootstrap context-budget hook template (biji-dev/ecc-js):
  * PostToolUse banding, the gate line, the limit taken from the auto-compact window,
- * silence after a compaction, no-handoff wording, exported newBand, and mutation checks.
+ * silence after a compaction, no-handoff wording, exported newBand, and mutation checks; and the
+ * figure under and past the limit, sidechain usage, bad input and the references' wording.
  */
 
 const assert = require('assert');
@@ -11,8 +12,11 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..', '..');
+const BOOTSTRAP = path.join(ROOT, 'skills', 'harness-bootstrap');
 // BUDGET_UNDER_TEST points the suite at a mutant to prove each case can fail; unset, it tests the shipped file.
-const BUDGET = process.env.BUDGET_UNDER_TEST || path.join(ROOT, 'skills', 'harness-bootstrap', 'templates', 'context-budget.mjs');
+const BUDGET = process.env.BUDGET_UNDER_TEST || path.join(BOOTSTRAP, 'templates', 'context-budget.mjs');
+// The bindings loader. From v14 a hook imports ./scripts/lib/bindings.mjs, so a copy of the hook carries it.
+const LOADER = path.join(BOOTSTRAP, 'templates', 'scripts', 'lib', 'bindings.mjs');
 
 let passed = 0;
 let failed = 0;
@@ -79,6 +83,12 @@ function runHook(event, tokens, stateDir, opts = {}) {
 
 function text(out) {
   return out ? JSON.stringify(out) : '';
+}
+
+/** Put the bindings loader where a hook copied into `dir` imports it from: <dir>/scripts/lib/bindings.mjs. */
+function withLoader(dir) {
+  fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(LOADER, path.join(dir, 'scripts', 'lib', 'bindings.mjs'));
 }
 
 console.log('\nharness context-budget: PostToolUse banding');
@@ -292,6 +302,7 @@ test('the hook still runs when its path goes through a symlinked directory', () 
   const real = path.join(base, 'real');
   fs.mkdirSync(real);
   fs.copyFileSync(BUDGET, path.join(real, 'context-budget.mjs'));
+  withLoader(real);
   const link = path.join(base, 'link');
   fs.symlinkSync(real, link, 'dir');
   const script = path.join(link, 'context-budget.mjs');
@@ -308,8 +319,10 @@ console.log('\nharness context-budget: mutation');
 function mutant(from, to) {
   const source = fs.readFileSync(BUDGET, 'utf8');
   assert.ok(source.includes(from), `not in the shipped file: ${from}`);
-  const script = path.join(tmp('ctx-budget-m-'), 'context-budget.mjs');
+  const dir = tmp('ctx-budget-m-');
+  const script = path.join(dir, 'context-budget.mjs');
   fs.writeFileSync(script, source.replace(from, to));
+  withLoader(dir);
   return script;
 }
 
@@ -366,6 +379,76 @@ test('mutation: a scan that reads past the compaction reports the size before it
   const records = [reading(300_000), boundary()];
   assert.ok(runHook('UserPromptSubmit', 0, tmp('ctx-budget-s-'), { records, script }), 'the mutant reports the stale 300K');
   assert.strictEqual(runHook('UserPromptSubmit', 0, tmp('ctx-budget-s-'), { records }), null);
+});
+
+// -- the figure, the limit, sidechains and bad input, and the references' wording --
+// (from harness-skills.test.js: no state dir is set, and a raw stdin may be given)
+
+console.log('\nharness context-budget: hook template (from harness-skills)');
+
+function transcriptWith(tokens, extra = []) {
+  const dir = tmp('ctx-budget-');
+  const file = path.join(dir, 't.jsonl');
+  const lines = [
+    { type: 'user', message: { content: 'hi' } },
+    { type: 'assistant', message: { model: 'claude-opus', usage: { input_tokens: 10, cache_read_input_tokens: tokens - 10, cache_creation_input_tokens: 0 } } },
+    ...extra
+  ];
+  fs.writeFileSync(file, `${lines.map(l => JSON.stringify(l)).join('\n')}\n`);
+  return file;
+}
+
+function runHookOn(event, file, raw) {
+  const input = raw ?? JSON.stringify({ hook_event_name: event, transcript_path: file });
+  // Hermetic: no developer settings file or window variable moves the limit.
+  const env = { ...process.env, HOME: tmp('ctx-budget-home-') };
+  for (const key of ['CONTEXT_BUDGET_WARN', 'CONTEXT_BUDGET_LIMIT', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_PROJECT_DIR']) delete env[key];
+  const result = spawnSync(process.execPath, [BUDGET], { input, encoding: 'utf8', env });
+  return { status: result.status, out: result.stdout ? JSON.parse(result.stdout) : null };
+}
+
+test('under the warning budget: the model gets the figure, Stop prints nothing', () => {
+  const file = transcriptWith(219_000);
+  const prompt = runHookOn('UserPromptSubmit', file);
+  assert.strictEqual(prompt.status, 0);
+  assert.match(prompt.out.hookSpecificOutput.additionalContext, /~219K \(under 220K/);
+  assert.strictEqual(runHookOn('Stop', file).out, null);
+});
+
+test('past the warning budget: Stop stays silent, the owner never manages the context', () => {
+  const { status, out } = runHookOn('Stop', transcriptWith(221_000));
+  assert.strictEqual(status, 0);
+  assert.strictEqual(out, null);
+});
+
+test('past the limit: the model is told to persist state and keep working, never to hand off', () => {
+  const { out } = runHookOn('UserPromptSubmit', transcriptWith(261_000));
+  const text = out.hookSpecificOutput.additionalContext;
+  assert.match(text, /over the 260K budget/);
+  assert.doesNotMatch(text.replace(/never ask for a new session/gi, ''), /new session|hand ?off/i);
+});
+
+test('the skill references never tell a run to start a new session', () => {
+  for (const file of fs.readdirSync(path.join(BOOTSTRAP, 'reference'))) {
+    const text = fs.readFileSync(path.join(BOOTSTRAP, 'reference', file), 'utf8');
+    for (const line of text.split('\n')) {
+      if (/\b(start|open) a new session\b/i.test(line)) {
+        // Only allowed where the line records or forbids it.
+        assert.match(line, /never|origin|said|budget rule|reversed|recommended|"start a new session"/i, `${file}: ${line.trim()}`);
+      }
+    }
+  }
+});
+
+test('sidechain (subagent) usage is ignored — the main thread figure wins', () => {
+  const file = transcriptWith(100_000, [{ type: 'assistant', isSidechain: true, message: { model: 'claude-sonnet', usage: { input_tokens: 900_000 } } }]);
+  const { out } = runHookOn('UserPromptSubmit', file);
+  assert.match(out.hookSpecificOutput.additionalContext, /~100K/);
+});
+
+test('malformed input or a missing transcript never fails the turn', () => {
+  assert.deepStrictEqual(runHookOn('Stop', null, 'not json'), { status: 0, out: null });
+  assert.deepStrictEqual(runHookOn('Stop', '/nonexistent/t.jsonl'), { status: 0, out: null });
 });
 
 console.log(`\nPassed: ${passed}`);

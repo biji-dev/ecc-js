@@ -38,7 +38,7 @@ const LAYOUT = [
   ['scripts/run-counted.mjs', 'scripts/run-counted.mjs'],
   ['scripts/lib/run-counted-core.mjs', 'scripts/lib/run-counted-core.mjs'],
   // what the guard's landing check runs (scripts/review-gate.mjs --landing) and every file it imports
-  ...['review-gate.mjs', 'lib/review-gate-core.mjs', 'lib/harness-host-core.mjs', 'lib/run-sources.mjs', 'lib/unit-cost-core.mjs', 'lib/unit-step-core.mjs'].map(f => [`scripts/${f}`, `scripts/${f}`]),
+  ...['review-gate.mjs', 'lib/review-gate-core.mjs', 'lib/bindings.mjs', 'lib/harness-host-core.mjs', 'lib/run-sources.mjs', 'lib/unit-cost-core.mjs', 'lib/unit-step-core.mjs'].map(f => [`scripts/${f}`, `scripts/${f}`]),
   ...Object.keys(SUITES).map(name => [`scripts/lib/${name}.test.mjs`, `scripts/lib/${name}.test.mjs`]),
 ];
 

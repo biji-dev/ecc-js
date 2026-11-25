@@ -862,6 +862,9 @@ async function main() {
     const links = tmp('command-guard-links-');
     const link = path.join(links, 'hooks');
     fs.copyFileSync(GUARD, path.join(real, 'command-guard.mjs'));
+    // From harness v14 a hook imports ./scripts/lib/bindings.mjs, so the copy carries it.
+    fs.mkdirSync(path.join(real, 'scripts', 'lib'), { recursive: true });
+    fs.copyFileSync(path.join(path.dirname(GUARD), 'scripts', 'lib', 'bindings.mjs'), path.join(real, 'scripts', 'lib', 'bindings.mjs'));
     try {
       fs.symlinkSync(real, link, 'dir');
     } catch {

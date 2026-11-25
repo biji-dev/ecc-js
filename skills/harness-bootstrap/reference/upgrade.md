@@ -215,7 +215,7 @@ change (then register the repository for the weekly job, `learning.md` › The w
 job):
 
 ```json
-{ "schema": 1, "skill": "harness-bootstrap", "skillVersion": 13, "generated": "<date>",
+{ "schema": 1, "skill": "harness-bootstrap", "skillVersion": 14, "generated": "<date>",
   "modes": ["change"], "targets": ["claude", "codex"],
   "roles": { "runner": "task-runner" },
   "entries": [
@@ -353,11 +353,12 @@ entry is stale, and the sheet's list of what the owner reviews again.
 | 11 | 2.2.3-js.14 | the owner is asked last and once: the **owner key** (`commit-guard.md`; the command guard asks for `HARNESS_LANDING=owner git merge --no-ff` and a deploying push, refuses any other form, and adds `unbounded-wait` and `full-verify-executor`); **asks are the run's last action**; **task first** (`harness-due.mjs --claim` prints only `DUE preflight` and `WAIT`, the plain run once at the end of the run, reports only once the product queue is empty; the `HOLD` valve goes); unsure → the grant on reversible C cards; the local dev stack is the agent's; **act, don't warn** (the leftover hook reaps and reports on every Claude Code install, the memory notice goes; admission and a gate timeout in `run-gates.sh`, FULL only by the session; `DISK_MIN_GB` 10); known reds; session-resume on UserPromptSubmit; `.gitattributes` union merges for record docs; cleanup on the owner's word. The rest is in *Upgrading to v11* below |
 | 12 | 2.2.3-js.15 | pay only for the steps that find: a round that fixed only P2s is **`defer`** on cold code and on critical code from round 3 (`gate-design.md` › the fix-round table); Small's lane A carries the **claim checklist** and the claim audit is Full only; the **Opus `code-reviewer`** reads what the second family wrote, a Sonnet one only when the second family is unavailable; lane B's Opus auditor only when a reader sits outside the diff; **known reds in code** (`run-gates.sh` prints `KNOWN`, run-counted prints the failing tests); codex-run's **`refused`** (exit 5, that pass on Opus) and **verdict copies**, the retro's *Yield by step*; session-resume names only this checkout's row, and an executor's run that would be FULL exits 99; the guard trusts a fetch into the mainline on git before 2.50; the own skill **coordinate-sessions**. The rest is in *Upgrading to v12* below |
 | 13 | 2.2.3-js.16 | the owner at deploy, not at every merge: never-auto product code **merges when green** with a `Never-auto:` trailer and reaches the owner on the **deploy list** (`deploy-list.mjs`, `gate-design.md` › The deploy list); the **owner key for `GUARDS` only**, asked in chat first and raised by the session; `NONE` becomes **`RE-REVIEW`** where a critical path was never read; reversible kinds decided, a card asked at most twice then `OWED`; **state lines that name who waits**; **one FULL per unit, last** (8a docs, 8b record, 8c claims on Sonnet for critical code, 8d FULL verify), `RECORDS` reused at the land and the merge; the `paths` gate mode, `GATE_JOBS`, `RETRY_FLAKY`, the host-wide FULL lease; `SCOPE=checkout` by default; per-slice review only on critical slices and fix rounds counted and capped; `credential-read`; state committed at three points; regenerated from `runner.md`, `gate-design.md`, `context.md`, `scope-guard.md` and `claim-auditor.md` |
+| 14 | 2.2.3-js.18 | one runtime per host instead of a copy per repository: the **`harness` CLI** under `~/.agents/harness/runtime/<v>` with a `current` link and a shim (`harness install`, `doctor`, `rollback`, `migrate`); the repository keeps **`.agents/harness.json`** (its values only, read by `templates/scripts/lib/bindings.mjs`, tested by `templates/scripts/lib/bindings.test.mjs`), four git stubs and a short project page; the hooks in user settings, silent outside a harness repository; the daily iteration review (`harness review`), test time (one FULL per landing, `harness tests time`), the generic guard (`harness guard matrix`) and the runner's queue and stop rules. The rest is in *Upgrading to v14* below |
 | 2 · foundation | 2.2.1-js.11 | the foundation stage for repositories that are documents only (`foundation.md`): manifest `stage` and `flipAfter`, hazard `foundation-stage-has-tests`; the rules block copied from `templates/agents-rules.md`; Phase C fits the project's tooling, lets project rules tighten tiers, and ends with a fresh-agent review of the install. Additive — `skillVersion` stays 2 |
 
 `[M]` **Skipping versions.** An install takes every row above its manifest's
-`skillVersion` in one upgrade — a v12 install the v13 row, a v11 install the v12 and v13
-rows, a v10 install the v11 to v13 rows, a v3 install the v4 to v13 rows, a v2 install the v3 row as well — on one sheet, never one upgrade per version. A component more than
+`skillVersion` in one upgrade — a v13 install the v14 row, a v12 install the v13 and v14
+rows, a v11 install the v12 to v14 rows, a v3 install the v4 to v14 rows, a v2 install the v3 row as well — on one sheet, never one upgrade per version. A component more than
 one row changed gets one sheet row, proposed from the current template; its older
 form is never installed on the way. What a skipped row changes in a block the
 manifest records as `reviewed` (the policy; the gate table where the owner reviewed
@@ -368,7 +369,7 @@ with no manifest starts from the fingerprints (Step 1): its entries are `legacy`
 and the current core table names what is `missing`. The upgrade ends as an install
 does: the repository registered for the weekly job (`learning.md` › The weekly job),
 `harness-due.mjs` and `harness-host.mjs` run once, and the manifest written at
-`skillVersion` 13.
+`skillVersion` 14.
 
 `[M]` **The upgrade cadence.** An install upgrades only between units, and only
 when a defect in its version costs product work or the owner asks; a new version
@@ -678,6 +679,13 @@ the second family wrote to a Sonnet reviewer goes: `review-gate.mjs` names the O
 (a whole `db/` or repository folder) narrows to the template's (`\.sql$`, the
 migrations folder, the schema file). A runbook that retries a `failed` Codex pass
 reads the outcome first: `refused` reruns on Opus, never on Codex.
+
+### Upgrading to v14
+
+`[M]` **`harness migrate`.** A v14 upgrade installs the host runtime once (`harness install`) and
+then runs `harness migrate --dry-run`, `--apply` and `--check` in the repository: the bindings are
+read from the installed copies into `.agents/harness.json`, the replay and the guard matrix run
+against the old copy before anything is deleted, and the copies the runtime provides go.
 
 ### Upgrading to v13
 

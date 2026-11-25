@@ -1,0 +1,319 @@
+// harness-bootstrap bindings tests (generated YYYY-MM-DD). Run: node --test scripts/lib/bindings.test.mjs
+// [M] mechanism (ships as-is): every test. Each case writes its files in a temp directory and drops the
+// loader's cache first; the environment has no GIT_* variable, no global git config and no
+// HARNESS_BINDINGS or HARNESS_BINDINGS_REF unless the case sets one.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { beforeEach, test } from 'node:test';
+import {
+  ALIASES, FILE, b, bindingErrors, findTop, loadBindings, resetBindings, revive, toShell, validateBindings,
+} from './bindings.mjs';
+
+const LOADER = new URL('./bindings.mjs', import.meta.url).href;
+
+const tempDirs = [];
+function tmpDir(prefix) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  tempDirs.push(dir);
+  return dir;
+}
+process.on('exit', () => {
+  for (const d of tempDirs) fs.rmSync(d, { recursive: true, force: true });
+});
+
+// Hermetic: no git setting and no bindings choice from the caller reaches the loader or git.
+for (const k of Object.keys(process.env)) if (k.startsWith('GIT_')) delete process.env[k];
+process.env.GIT_CONFIG_GLOBAL = os.devNull;
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+delete process.env.HARNESS_BINDINGS;
+delete process.env.HARNESS_BINDINGS_REF;
+
+beforeEach(() => {
+  delete process.env.HARNESS_BINDINGS;
+  delete process.env.HARNESS_BINDINGS_REF;
+  resetBindings();
+});
+
+function git(cwd, ...args) {
+  const r = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], {
+    cwd,
+    encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim();
+}
+
+function write(dir, rel, text) {
+  fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+  fs.writeFileSync(path.join(dir, rel), text);
+}
+
+/** A temp bindings file holding `obj` (pretty-printed), chosen through HARNESS_BINDINGS. */
+function use(obj) {
+  const dir = tmpDir('bindings-file-');
+  const file = path.join(dir, 'harness.json');
+  fs.writeFileSync(file, typeof obj === 'string' ? obj : `${JSON.stringify(obj, null, 2)}\n`);
+  process.env.HARNESS_BINDINGS = file;
+  resetBindings();
+  return file;
+}
+
+test('findTop: the nearest directory holding .agents/harness.json, never past the first .git', () => {
+  const root = tmpDir('bindings-top-');
+  write(root, FILE, '{"schema": 1}\n');
+  fs.mkdirSync(path.join(root, 'a', 'b'), { recursive: true });
+  assert.equal(findTop(path.join(root, 'a', 'b')), root);
+  assert.equal(findTop(root), root);
+  // a repository below it with no file of its own: the search stops at its .git
+  fs.mkdirSync(path.join(root, 'inner', '.git'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'inner', 'src'), { recursive: true });
+  assert.equal(findTop(path.join(root, 'inner', 'src')), null);
+  // the same repository with its own file at its top
+  write(path.join(root, 'inner'), FILE, '{"schema": 1}\n');
+  assert.equal(findTop(path.join(root, 'inner', 'src')), path.join(root, 'inner'));
+});
+
+test('loadBindings: the file found from cwd, with its source and top', () => {
+  const root = tmpDir('bindings-cwd-');
+  write(root, FILE, '{"schema": 1, "project": "shop"}\n');
+  fs.mkdirSync(path.join(root, 'src'));
+  const got = loadBindings({ cwd: path.join(root, 'src') });
+  assert.equal(got.top, root);
+  assert.equal(got.source, path.join(root, FILE));
+  assert.deepEqual(got.data, { schema: 1, project: 'shop' });
+  assert.deepEqual(got.errors, []);
+});
+
+test('HARNESS_BINDINGS=off: every default, even where a file is found', () => {
+  const root = tmpDir('bindings-off-');
+  write(root, FILE, '{"schema": 1, "mainline": "trunk"}\n');
+  process.env.HARNESS_BINDINGS = 'off';
+  const got = loadBindings({ cwd: root });
+  assert.equal(got.source, 'off');
+  assert.equal(got.data, null);
+  assert.deepEqual(got.errors, []);
+  assert.equal(b('harness-guard', 'MAINLINE', 'main'), 'main');
+});
+
+test('HARNESS_BINDINGS=<path>: that file, a relative path read from cwd, over the one found from cwd', () => {
+  const root = tmpDir('bindings-path-');
+  write(root, FILE, '{"schema": 1, "mainline": "found"}\n');
+  write(root, 'fixtures/shop.json', '{"schema": 1, "mainline": "chosen"}\n');
+  process.env.HARNESS_BINDINGS = 'fixtures/shop.json';
+  const got = loadBindings({ cwd: root });
+  assert.equal(got.source, path.join(root, 'fixtures', 'shop.json'));
+  assert.equal(got.data.mainline, 'chosen');
+  assert.deepEqual(got.errors, []);
+});
+
+test("HARNESS_BINDINGS_REF: the base commit's file, never the working tree's; a ref with no file is every default", () => {
+  const repo = tmpDir('bindings-ref-');
+  git(repo, 'init', '-q', '-b', 'main');
+  write(repo, 'README', 'x\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'no bindings');
+  const bare = git(repo, 'rev-parse', 'HEAD');
+  write(repo, FILE, '{"schema": 1, "mainline": "trunk"}\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'bindings');
+  const base = git(repo, 'rev-parse', 'HEAD');
+  write(repo, FILE, '{"schema": 1, "mainline": "loosened"}\n'); // the branch's edit, not committed
+
+  const got = loadBindings({ cwd: repo, ref: base });
+  assert.equal(got.source, `${base}:${FILE}`);
+  assert.equal(got.top, repo);
+  assert.equal(got.data.mainline, 'trunk');
+
+  process.env.HARNESS_BINDINGS_REF = base;
+  resetBindings();
+  const cwd = process.cwd();
+  process.chdir(repo);
+  try {
+    assert.deepEqual(b('harness-guard', 'MAINLINE', ['main']), ['trunk']);
+    process.env.HARNESS_BINDINGS_REF = bare;
+    resetBindings();
+    const none = loadBindings();
+    assert.equal(none.data, null);
+    assert.deepEqual(none.errors, []);
+    assert.deepEqual(b('harness-guard', 'MAINLINE', ['main']), ['main']);
+  } finally {
+    process.chdir(cwd);
+  }
+});
+
+test('revive: every {re, flags} becomes a RegExp at any depth; another object stays one', () => {
+  const got = revive({ a: [{ re: '^x', flags: 'i' }, 'plain'], b: { c: { re: 'y' } }, d: { re: 'z', other: 1 }, n: 3 });
+  assert.ok(got.a[0] instanceof RegExp);
+  assert.equal(got.a[0].source, '^x');
+  assert.equal(got.a[0].flags, 'i');
+  assert.equal(got.a[1], 'plain');
+  assert.ok(got.b.c instanceof RegExp);
+  assert.equal(got.b.c.source, 'y');
+  assert.equal(got.b.c.flags, '');
+  assert.deepEqual(got.d, { re: 'z', other: 1 });
+  assert.equal(got.n, 3);
+});
+
+test('alias MAINLINE: a string takes a string default, and becomes [value] for an array default', () => {
+  use({ schema: 1, mainline: 'trunk' });
+  assert.deepEqual(b('harness-guard', 'MAINLINE', ['main']), ['trunk']);
+  assert.equal(b('unit-step-core', 'MAINLINE', 'main'), 'trunk');
+  assert.equal(b('retro-core', 'MAIN', 'main'), 'trunk');
+  assert.deepEqual(bindingErrors(), []);
+});
+
+test('alias LEDGER_DIR: per module, the Codex ledger or the Claude one; no bare alias', () => {
+  use({ schema: 1, dirs: { codexLedger: '.cx', claudeLedger: '.cl' } });
+  for (const m of ['run-sources', 'codex-run', 'codex-run-core']) assert.equal(b(m, 'LEDGER_DIR', '.codex-runs'), '.cx', m);
+  for (const m of ['claude-run', 'claude-run-core']) assert.equal(b(m, 'LEDGER_DIR', '.claude-runs'), '.cl', m);
+  assert.equal(b('estimate-core', 'LEDGER_DIR', 'kept'), 'kept');
+  assert.equal(ALIASES.LEDGER_DIR, undefined);
+});
+
+test('alias CRITICAL (regexList): each string and each {re, flags} becomes a RegExp', () => {
+  use({ schema: 1, paths: { critical: ['^src/', { re: '^db/', flags: 'i' }] } });
+  const got = b('review-gate-core', 'CRITICAL', [/^x/]);
+  assert.equal(got.length, 2);
+  assert.ok(got.every((re) => re instanceof RegExp));
+  assert.ok(got[0].test('src/a.ts') && !got[0].test('lib/src/a.ts'));
+  assert.ok(got[1].test('DB/schema.sql'), 'the flags are kept');
+  assert.equal(got[1].flags, 'i');
+  assert.deepEqual(bindingErrors(), []);
+});
+
+test('alias RECORDS (regex): a string becomes a RegExp for a RegExp default, and stays a string for a string one', () => {
+  use({ schema: 1, paths: { records: '\\.state\\.md$' } });
+  const re = b('unit-step-core', 'RECORDS', /x/);
+  assert.ok(re instanceof RegExp);
+  assert.equal(re.source, '\\.state\\.md$');
+  assert.equal(b('harness-guard', 'RECORDS', 'x'), '\\.state\\.md$');
+  assert.deepEqual(bindingErrors(), []);
+});
+
+test('alias FOLLOW_UPS (any): a string or an array, whatever the default, with no error', () => {
+  use({ schema: 1, log: { followUps: 'follow-ups.md' } });
+  assert.equal(b('retro-core', 'FOLLOW_UPS', ['a', 'b']), 'follow-ups.md');
+  use({ schema: 1, log: { followUps: ['one.md', 'two.md'] } });
+  assert.deepEqual(b('retro-core', 'FOLLOW_UPS', 'single.md'), ['one.md', 'two.md']);
+  assert.deepEqual(bindingErrors(), []);
+});
+
+test("a module's own binding beats the alias; another module still reads the alias", () => {
+  use({ schema: 1, mainline: 'trunk', bindings: { 'harness-guard': { MAINLINE: ['dev', 'release'] } } });
+  assert.deepEqual(b('harness-guard', 'MAINLINE', ['main']), ['dev', 'release']);
+  assert.deepEqual(b('run-gates', 'MAINLINE', ['main']), ['trunk']);
+});
+
+test("a module's own binding is shaped by its alias's kind: an any name takes an array, a branch a string, a regex a string", () => {
+  use({ schema: 1, bindings: { 'retro-core': { FOLLOW_UPS: ['docs/fu/*.md', 'docs/other.md'] }, 'command-guard': { MAINLINE: 'trunk' }, 'codex-run-core': { RECORDS: '\\.steps\\.jsonl$' } } });
+  assert.deepEqual(b('retro-core', 'FOLLOW_UPS', 'docs/harness/follow-ups.md'), ['docs/fu/*.md', 'docs/other.md']);
+  assert.deepEqual(b('command-guard', 'MAINLINE', ['main', 'master']), ['trunk']);
+  const re = b('codex-run-core', 'RECORDS', /x/);
+  assert.ok(re instanceof RegExp && re.source === '\\.steps\\.jsonl$');
+  assert.deepEqual(bindingErrors(), []);
+});
+
+test('a value of the wrong kind keeps the default and adds a bindingErrors line', () => {
+  use({ schema: 1, paths: { records: ['a', 'b'] }, bindings: { 'estimate-core': { MIN_RUNS: 'five' } } });
+  assert.equal(b('estimate-core', 'MIN_RUNS', 5), 5);
+  const re = /x/;
+  assert.equal(b('unit-step-core', 'RECORDS', re), re);
+  assert.deepEqual(bindingErrors(), [
+    'bindings.estimate-core.MIN_RUNS (estimate-core:MIN_RUNS): expected number, got string; the default stands',
+    'paths.records (unit-step-core:RECORDS): expected regex, got array; the default stands',
+  ]);
+});
+
+test('a file that does not parse, or is missing, is every default plus one error, and never throws', () => {
+  const file = use('{"schema": 1, "mainline": ');
+  const got = loadBindings();
+  assert.equal(got.data, null);
+  assert.equal(got.errors.length, 1);
+  assert.ok(got.errors[0].startsWith(`${file}: `), got.errors[0]);
+  assert.ok(got.errors[0].endsWith('; every default stands'), got.errors[0]);
+  assert.equal(b('harness-guard', 'MAINLINE', 'main'), 'main');
+  assert.deepEqual(bindingErrors(), got.errors);
+
+  process.env.HARNESS_BINDINGS = path.join(tmpDir('bindings-missing-'), 'none.json');
+  resetBindings();
+  const missing = loadBindings();
+  assert.equal(missing.data, null);
+  assert.equal(missing.errors.length, 1);
+  assert.match(missing.errors[0], /ENOENT/);
+});
+
+test('outside any repository: no file, every default, and nothing printed', () => {
+  const dir = tmpDir('bindings-outside-');
+  const probe = [
+    `import { b, bindingErrors, loadBindings, toShell } from ${JSON.stringify(LOADER)};`,
+    'const got = loadBindings();',
+    "const ok = got.data === null && got.source === 'none' && got.top === null && got.errors.length === 0",
+    "  && b('harness-guard', 'MAINLINE', 'main') === 'main' && toShell('run-gates', ['MAINLINE']) === ''",
+    '  && bindingErrors().length === 0;',
+    'process.exitCode = ok ? 0 : 9;',
+  ].join('\n');
+  const env = { ...process.env };
+  delete env.HARNESS_BINDINGS;
+  delete env.HARNESS_BINDINGS_REF;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', probe], { cwd: dir, env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, '');
+  assert.equal(r.stderr, '');
+});
+
+test("toShell: NAME='value' lines a shell reads back exactly, a single quote included", () => {
+  use({ schema: 1, registry: "it's here.md", mainline: 'trunk', paths: { records: { re: '\\.md$', flags: 'i' } } });
+  const out = toShell('unit-step', ['REGISTRY', 'MAINLINE', 'RECORDS', 'STATE_DIR', 'bad-name']);
+  assert.equal(out, "REGISTRY='it'\\''s here.md'\nMAINLINE='trunk'\nRECORDS='\\.md$'\n");
+  const r = spawnSync('/bin/sh', ['-c', `${out}printf '%s|%s|%s' "$REGISTRY" "$MAINLINE" "$RECORDS"`], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "it's here.md|trunk|\\.md$");
+});
+
+test('toShell run-gates: a gate or gate_counted line per bound gate, then HARNESS_GATES_BOUND=1', () => {
+  use({
+    schema: 1,
+    gates: [
+      { name: 'test', mode: 'full', cmd: 'npm test', counted: '^# pass (\\d+)' },
+      { name: 'lint', mode: 'always', cmd: "echo 'hi'" },
+    ],
+  });
+  assert.equal(toShell('run-gates', []), [
+    "gate_counted 'test' 'full' '^# pass (\\d+)' 'npm test'",
+    "gate 'lint' 'always' 'echo '\\''hi'\\'''",
+    'HARNESS_GATES_BOUND=1',
+    '',
+  ].join('\n'));
+  assert.equal(toShell('review-gate', []), '', 'gate lines are only for run-gates');
+});
+
+test('toShell: a bindings[module] name the script did not ask for prints as a comment', () => {
+  use({ schema: 1, bindings: { 'run-gates': { FULL_MIN: 15, TYPO_NAME: 'x' } } });
+  assert.equal(toShell('run-gates', ['FULL_MIN']), "FULL_MIN='15'\n# not a run-gates binding: TYPO_NAME\n");
+});
+
+test('validateBindings: the schema, unknown keys and gate modes', () => {
+  assert.deepEqual(validateBindings({ schema: 1, project: 'shop', mainline: 'main', gates: [{ name: 'test', mode: 'full', cmd: 'npm test' }] }), []);
+  assert.ok(validateBindings({ schema: 2 }).includes('schema must be 1'));
+  assert.ok(validateBindings({ project: 'shop' }).includes('schema must be 1'));
+  assert.ok(validateBindings({ schema: 1, ledger: 'x' }).includes('unknown key ledger'));
+  assert.ok(validateBindings({ schema: 1, gates: [{ name: 'test', mode: 'sometimes', cmd: 'x' }] }).includes('gates[0].mode must be always, full or paths'));
+  assert.deepEqual(validateBindings([]), ['not a JSON object']);
+});
+
+test('validateBindings: 151 lines and a 51-line guard are over budget; 150 and 50 are not', () => {
+  const sized = (n) => ({ schema: 1, bindings: { m: Object.fromEntries(Array.from({ length: n - 7 }, (_, i) => [`N${i}`, i])) } });
+  const guarded = (n) => ({ schema: 1, guard: Object.fromEntries(Array.from({ length: n - 2 }, (_, i) => [`k${i}`, i])) });
+  const lines = (obj) => JSON.stringify(obj, null, 2).split('\n').length;
+  assert.equal(lines(sized(151)), 151);
+  assert.equal(lines(guarded(51).guard), 51);
+  assert.deepEqual(validateBindings(sized(151)), ['151 lines, over the 150-line budget']);
+  assert.deepEqual(validateBindings(sized(150)), []);
+  assert.deepEqual(validateBindings(guarded(51)), ['guard is 51 lines, over the 50-line budget']);
+  assert.deepEqual(validateBindings(guarded(50)), []);
+  // the text counts when given: the same object printed on one line is within budget
+  assert.deepEqual(validateBindings(sized(151), JSON.stringify(sized(151))), []);
+});

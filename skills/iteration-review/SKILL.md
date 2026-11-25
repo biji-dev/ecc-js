@@ -23,18 +23,45 @@ to read what it prints.
 
 ## How It Works
 
-1. `harness review daily [--repo <path>]` reads the transcripts, run ledgers and
-   git history for one day and writes `daily/<project>/<date>.json` and `.md` under
-   the harness home, plus a gitignored copy in the repository's `.agents/harness/daily/`.
-2. Each measure is judged against the repository's own last 14 days, the fleet,
-   and a few fixed alarms; a flag names its likely cause and its evidence.
-3. `harness review week` gathers every host's notes over ssh and writes one
-   review; `harness review unit <id>` explains one unit.
+1. `harness review daily` scores yesterday (local time; `--date D` for another day)
+   for every repository of this host in `$HARNESS_HOME/repos.json`, or the one named
+   by `--repo <path>` or `--project <name>`. It reads the transcripts (Claude Code,
+   Codex, ZCode), the run ledgers, the guard log and git history read-only, and writes
+   `daily/<project>/<date>.json` (at most 2 KB) and `.md` (at most 40 lines) under the
+   harness home. A copy goes to the repository's `.agents/harness/daily/` only when git
+   ignores that path there; otherwise one line says why it was skipped
+   (`--no-repo-copy`: no copy). A value it cannot measure is null, never 0.
+2. A repository's first daily run backfills its last 14 days first, so the judge has a
+   baseline on day one (`--no-backfill` skips that). `harness review backfill
+   [--days N]` fills gaps later, under the harness home only.
+3. Each measure is judged against the repository's own last 14 notes (p25..p75 widened
+   x1.5, from 7 notes on), the other repositories of this host on the same day (from
+   3), and the fixed alarms: harness share over 0.15; no product claim in 24 h while
+   rows are ready; a full run over budget; test waits over 1 h per product unit;
+   follow-ups growing two weeks running; a stall over 20 min; a harness unit at all,
+   two back to back, or one over $60; a guard copy of over 200 lines in the repository;
+   a new repository skill that names only a library (a `-traps` name or
+   `metadata.packages`: `vendor-skill.md` puts those in the plugin). Every flag names
+   its likely cause, whether that cause is normal, and up to three evidence lines.
+4. `harness.share` is the harness units' share of the day's spend (of their hours when
+   nothing was spent). Harness-class lines that land inside product work do not count,
+   so a day with no harness unit reads 0.
+5. `harness review week` (Monday and Wednesday, on the macOS host) reads every host's
+   notes, the others over `ssh -o BatchMode=yes` (`harness review export` there), runs
+   one read-only analyst per host and one synthesis, and writes
+   `weekly/<YYYY-Www>-<mon|mid>.md`. It is given the previous week file and the newest
+   `harness check` page, and never proposes again an item the check scored.
+6. `harness review unit <id>` explains one unit; `harness review note` prints the
+   latest note; `harness review deep <project|all>` prints its plan and runs one analyst
+   per project only with `--yes`.
 
 ## Examples
 
 ```bash
-harness review daily            # today's note for the repository at cwd
-harness review unit SHOP-12     # one unit, step by step
-harness review week             # the twice-weekly review across hosts
+harness review daily                       # yesterday, every repository of this host
+harness review daily --repo . --dry-run    # what it would write for this repository
+harness review note --project shop         # the latest note of one project
+harness review unit SHOP-12                # one unit, step by step
+harness review week                        # the twice-weekly review across hosts
+harness review deep shop --since 2026-11-01   # the plan; add --yes to run it
 ```

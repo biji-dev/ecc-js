@@ -41,6 +41,7 @@ export const ALIASES = {
   'codex-run-core:LEDGER_DIR': { field: 'dirs.codexLedger' },
   'claude-run:LEDGER_DIR': { field: 'dirs.claudeLedger' },
   'claude-run-core:LEDGER_DIR': { field: 'dirs.claudeLedger' },
+  'run-sources:CLAUDE_LEDGER_DIR': { field: 'dirs.claudeLedger' },
   LOG: { field: 'log.file' },
   FOLLOW_UPS: { field: 'log.followUps', kind: 'any' },
   NOTES: { field: 'log.notes' },
@@ -48,6 +49,8 @@ export const ALIASES = {
   RECORDS: { field: 'paths.records', kind: 'regex' },
   PRODUCT_PATHS: { field: 'paths.product', kind: 'regex' },
   SCOPED_PATHS: { field: 'paths.scoped', kind: 'regex' },
+  'run-gates:BUDGET_FULL_MIN': { field: 'budgets.fullMin' },
+  'run-gates:BUDGET_SCOPED_MIN': { field: 'budgets.scopedMin' },
 };
 
 const TOP_KEYS = new Set([
@@ -164,7 +167,11 @@ function shape(kind, value, fallback) {
 
 /** The bound value of module:NAME, or the fallback when the repository binds none (or a wrong kind). */
 export function b(module, name, fallback) {
-  const { data } = loadBindings();
+  return bindingFrom(loadBindings().data, module, name, fallback);
+}
+
+/** b() over a given bindings object, e.g. loadBindings({ cwd, ref: base }).data: the landing check reads the base commit's. */
+export function bindingFrom(data, module, name, fallback) {
   if (!data) return fallback;
   const own = data.bindings && data.bindings[module];
   const alias = ALIASES[`${module}:${name}`] || ALIASES[name];

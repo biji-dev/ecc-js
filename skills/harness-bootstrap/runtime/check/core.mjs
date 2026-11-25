@@ -203,14 +203,19 @@ export function questions(item, { resolves = () => false, templateNames = new Se
   return Object.fromEntries(QUESTIONS.map((q) => [q, out[q]]));
 }
 
-// Real: the first reference that resolves; a bare transcript:<n> with none resolving is unknown.
+// Real: the first reference that resolves (`resolves` answers true, false or { unknown: why }); with none, the
+// first unknown (a bare transcript:<n> names no file), else fail.
 function realAnswer(evidence, resolves) {
-  const found = evidence.find((r) => {
+  let open = null;
+  for (const r of evidence) {
     const ref = parseRef(r);
-    return (ref.kind === 'path' || ref.kind === 'transcript') && resolves(ref);
-  });
-  if (found) return ans('pass', `${found} resolves`);
-  if (evidence.some((r) => parseRef(r).kind === 'bare')) return ans('unknown', 'the transcript reference names no file');
+    if (ref.kind === 'bare') open ??= 'the transcript reference names no file';
+    if (ref.kind !== 'path' && ref.kind !== 'transcript') continue;
+    const got = resolves(ref);
+    if (got === true) return ans('pass', `${r} resolves`);
+    if (got && typeof got === 'object' && typeof got.unknown === 'string') open ??= got.unknown;
+  }
+  if (open !== null) return ans('unknown', open);
   return evidence.length ? ans('fail', `${evidence.join(', ')} does not resolve`) : ans('fail', 'no evidence');
 }
 

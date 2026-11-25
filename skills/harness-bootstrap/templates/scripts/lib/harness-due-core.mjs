@@ -589,6 +589,7 @@ export function weekShare(notes = []) {
   let measured = 0;
   for (const n of (notes ?? []).filter(isObject)) {
     const [h, s] = [n.harness?.usd, n.spend?.usd].map((v) => (finite(v) ? v : null));
+    // a day with no measure leaves the ratio (DEC-35): it never counts as 0
     if (h === null && s === null) continue;
     if (h === null || s === null) return null;
     harness += h;

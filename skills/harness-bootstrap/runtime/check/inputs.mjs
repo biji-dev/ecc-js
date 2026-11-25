@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { dailyDir } from '../lib/paths.mjs';
 
 export const NOTES_PATH = 'docs/harness/upstream-notes.md';
@@ -16,9 +17,16 @@ const isRef = (m) => typeof m === 'string' && REF.test(m) && !m.includes('..');
 // A session id: one file-name segment. The Codex search, by a part of the file name, wants at least 8 characters.
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const CODEX_ID_MIN = 8;
-// The Codex sessions walk: at most this deep (sessions/YYYY/MM/DD/<file>) and this many entries.
+// Each transcript-store scan reads at most WALK_CAP directory entries; the Codex walk goes at most CODEX_DEPTH deep.
+export const WALK_CAP = 50_000;
 const CODEX_DEPTH = 5;
-const CODEX_ENTRIES = 50_000;
+// A .jsonl.zst is decompressed to count its lines only up to ZST_MAX_BYTES compressed and ZST_OUT_MAX out.
+export const ZST_MAX_BYTES = 64 * 1024 * 1024;
+const ZST_OUT_MAX = 512 * 1024 * 1024;
+// This host's transcript stores, under $HOME; a transcript reference passes only inside them (after symlinks).
+const STORES = [['.claude', 'projects'], ['.codex', 'sessions']];
+const OUTSIDE = 'outside this host\'s transcript stores';
+const CAPPED = 'the transcript store is larger than the walk\'s cap';
 // The harness-home directories an evidence path may name.
 const HOME_DIRS = ['daily', 'guard-log'];
 
@@ -116,41 +124,81 @@ const realOf = (p) => {
   }
 };
 
-// The files under `dir` whose name holds `id` and ends .jsonl or .jsonl.zst: a bounded walk.
-function codexFiles(dir, id) {
-  const out = [];
-  const stack = [[dir, 0]];
-  let seen = 0;
-  while (stack.length && seen < CODEX_ENTRIES) {
-    const [d, depth] = stack.pop();
-    let entries = [];
-    try {
-      entries = fs.readdirSync(d, { withFileTypes: true });
-    } catch {
-      continue;
+const unknown = (why) => ({ unknown: why });
+const isInside = (file, root) => file.startsWith(`${root}${path.sep}`);
+
+// The lines of a buffer: a last line with no newline counts.
+function bufferLines(b) {
+  let n = 0;
+  for (let i = b.indexOf(10); i !== -1; i = b.indexOf(10, i + 1)) n += 1;
+  return b.length && b[b.length - 1] !== 10 ? n + 1 : n;
+}
+
+// The entries of `dir`, read one at a time; each counts against `budget.left`, and the first one past it
+// stops the read and sets `budget.capped`. An unreadable directory has none.
+function* entriesOf(dir, budget) {
+  let d;
+  try {
+    d = fs.opendirSync(dir);
+  } catch {
+    return;
+  }
+  try {
+    for (let e = d.readSync(); e !== null; e = d.readSync()) {
+      if (budget.left <= 0) {
+        budget.capped = true;
+        return;
+      }
+      budget.left -= 1;
+      yield e;
     }
-    for (const e of entries) {
-      seen += 1;
-      if (e.isDirectory() && depth < CODEX_DEPTH) stack.push([path.join(d, e.name), depth + 1]);
-      else if (e.isFile() && e.name.includes(id) && /\.jsonl(\.zst)?$/.test(e.name)) out.push(path.join(d, e.name));
+  } catch {
+    // a directory that cannot be read further: what was read stands
+  } finally {
+    d.closeSync();
+  }
+}
+
+// `<id>.jsonl` in each project directory of the Claude Code store; one entry per project directory read.
+function claudeFiles(projects, name, budget) {
+  const out = [];
+  for (const e of entriesOf(projects, budget)) {
+    const file = path.join(projects, e.name, name);
+    if ((e.isDirectory() || e.isSymbolicLink()) && fs.existsSync(file)) out.push(file);
+  }
+  return out;
+}
+
+// The files (or links) of the Codex store whose name holds `id` and ends .jsonl or .jsonl.zst; linked directories are not walked.
+function codexFiles(root, id, budget) {
+  const out = [];
+  const stack = [[root, 0]];
+  while (stack.length && !budget.capped) {
+    const [d, depth] = stack.pop();
+    for (const e of entriesOf(d, budget)) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) {
+        if (depth < CODEX_DEPTH) stack.push([p, depth + 1]);
+      } else if ((e.isFile() || e.isSymbolicLink()) && e.name.includes(id) && /\.jsonl(\.zst)?$/.test(e.name)) out.push(p);
     }
   }
   return out;
 }
 
-// A transcript file holds the line: a .zst file by its existence, any other by its line count.
-const transcriptHas = (file, line) => isFile(file) && line >= 1 && (/\.zst$/.test(file) || inLines(lineCount(readText(file) ?? ''), line, line));
-
 /**
- * A Real resolver over parsed references (core.mjs parseRef), cached:
+ * A Real resolver over parsed references (core.mjs parseRef), cached. It answers true, false, or
+ * { unknown: why } (transcripts only):
  *   - a repository path exists at the mainline, and its `:line` or `:a-b` is in the file there;
  *   - a `daily/` or `guard-log/` path (relative, or absolute inside them) exists under the harness `home`, with its line;
- *   - `transcript:<ref>:<line>`: `ref` an existing absolute file, or a session id found as `<id>.jsonl` under
- *     `<userHome>/.claude/projects/<dir>/` or in a file name under `<userHome>/.codex/sessions/` (.jsonl, or
- *     .jsonl.zst whose existence is enough); the line must be in a .jsonl.
+ *   - `transcript:<ref>:<line>`: `ref` an absolute file, or a session id found as `<id>.jsonl` in a project
+ *     directory of `<userHome>/.claude/projects/` or in a file name under `<userHome>/.codex/sessions/`. The
+ *     file must realpath inside one of the two stores, each realpath'd and inside the realpath'd home (else
+ *     unknown, OUTSIDE), and hold the line; a .jsonl.zst is decompressed to count its lines (`decompress`,
+ *     at most `zstMax` bytes; no zstd, a larger file or a bad one is unknown). Each store scan reads at most
+ *     `walkCap` entries: a scan cut there that finds no passing file is unknown (CAPPED).
  * A `..` segment, an option-like path or another absolute path never resolves.
  */
-export function resolverAt(repo, mainline, { home = null, userHome = os.homedir() } = {}) {
+export function resolverAt(repo, mainline, { home = null, userHome = os.homedir(), walkCap = WALK_CAP, zstMax = ZST_MAX_BYTES, decompress = zlib.zstdDecompressSync } = {}) {
   const seen = new Map();
   const atRepo = (clean, from, to) => {
     if (!clean || clean.startsWith('-') || clean.startsWith('/') || clean.split('/').includes('..')) return false;
@@ -166,19 +214,44 @@ export function resolverAt(repo, mainline, { home = null, userHome = os.homedir(
     if (!root || !file || !HOME_DIRS.some((d) => file.startsWith(`${path.join(root, d)}${path.sep}`))) return false;
     return from === null || (isFile(file) && inLines(lineCount(readText(file) ?? ''), from, to));
   };
-  const transcript = (ref, line) => {
-    if (path.isAbsolute(ref)) return !ref.split(/[\\/]/).includes('..') && transcriptHas(ref, line);
-    if (!SESSION_ID.test(ref) || ref.includes('..') || !userHome) return false;
-    const name = ref.endsWith('.jsonl') ? ref : `${ref}.jsonl`;
-    const projects = path.join(userHome, '.claude', 'projects');
-    let dirs = [];
-    try {
-      dirs = fs.readdirSync(projects, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
-    } catch {
-      // no Claude Code projects on this host
+  const realHome = userHome ? realOf(userHome) : null;
+  const stores = STORES.map((s) => (userHome ? path.join(userHome, ...s) : null));
+  const realStores = stores.map((s) => (s && realHome ? realOf(s) : null)).filter((s) => s && isInside(s, realHome));
+  // Whether a transcript file holds the line: true, false or { unknown }.
+  const holds = (file, line) => {
+    if (!/\.zst$/.test(file)) {
+      try {
+        return line >= 1 && line <= bufferLines(fs.readFileSync(file));
+      } catch {
+        return false;
+      }
     }
-    if (dirs.some((d) => transcriptHas(path.join(projects, d, name), line))) return true;
-    return ref.length >= CODEX_ID_MIN && codexFiles(path.join(userHome, '.codex', 'sessions'), ref).some((f) => transcriptHas(f, line));
+    if (typeof decompress !== 'function') return unknown('this node has no zstd');
+    if (fs.statSync(file).size > zstMax) return unknown(`the compressed transcript is over the ${zstMax}-byte cap`);
+    try {
+      return line >= 1 && line <= bufferLines(decompress(fs.readFileSync(file), { maxOutputLength: ZST_OUT_MAX }));
+    } catch {
+      return unknown('the compressed transcript does not decompress');
+    }
+  };
+  // One candidate file: inside a store after symlinks, a file, and holding the line.
+  const judge = (file, line) => {
+    const real = realOf(file);
+    if (real === null) return stores.some((s) => s && isInside(path.resolve(file), s)) ? false : unknown(OUTSIDE);
+    if (!realStores.some((s) => isInside(real, s))) return unknown(OUTSIDE);
+    return isFile(real) && holds(real, line);
+  };
+  const transcript = (ref, line) => {
+    if (path.isAbsolute(ref)) return ref.split(/[\\/]/).includes('..') ? unknown(OUTSIDE) : judge(ref, line);
+    if (!SESSION_ID.test(ref) || ref.includes('..')) return unknown(OUTSIDE);
+    if (!userHome) return false;
+    const [claude, codex] = [{ left: walkCap, capped: false }, { left: walkCap, capped: false }];
+    const found = [
+      ...claudeFiles(stores[0], ref.endsWith('.jsonl') ? ref : `${ref}.jsonl`, claude),
+      ...(ref.length >= CODEX_ID_MIN ? codexFiles(stores[1], ref, codex) : []),
+    ].map((f) => judge(f, line));
+    if (found.includes(true)) return true;
+    return found.find((a) => a && typeof a === 'object') ?? (claude.capped || codex.capped ? unknown(CAPPED) : false);
   };
   const resolve = (r) => {
     if (r?.kind === 'transcript') return transcript(String(r.ref), r.line);

@@ -11,9 +11,9 @@
  * exit: the child's; 2 with one line on stderr for no script, a name that is not [a-z][a-z0-9-]*,
  * or a name with no templates/scripts/<script>.mjs. --help lists the scripts.
  */
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnFile } from '../lib/spawn.mjs';
 
 const NAME = /^[a-z][a-z0-9-]*$/;
 const USAGE = 'usage: harness run <script> [args...]';
@@ -43,23 +43,5 @@ export async function run(argv, ctx) {
     process.stderr.write(`harness run: no script ${script} (templates/scripts/${script}.mjs is not in ${ctx.runtimeDir})\n`);
     return 2;
   }
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, [file, ...args], { cwd: ctx.top || process.cwd(), stdio: 'inherit' });
-    const ignore = () => {};
-    const forward = () => child.kill('SIGTERM');
-    process.on('SIGINT', ignore);
-    process.on('SIGHUP', ignore);
-    process.on('SIGTERM', forward);
-    const done = (code) => {
-      process.off('SIGINT', ignore);
-      process.off('SIGHUP', ignore);
-      process.off('SIGTERM', forward);
-      resolve(code);
-    };
-    child.on('error', (e) => {
-      process.stderr.write(`harness run: ${script}: ${e.message}\n`);
-      done(1);
-    });
-    child.on('exit', (code, signal) => done(signal || code === null ? 1 : code));
-  });
+  return spawnFile(file, args, { cwd: ctx.top || process.cwd(), label: `harness run: ${script}` });
 }

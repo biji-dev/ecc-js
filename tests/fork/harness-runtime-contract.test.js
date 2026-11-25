@@ -30,14 +30,14 @@ const EXPECTED_COMMANDS = [
 ];
 const OWNER = Object.fromEntries(EXPECTED_COMMANDS);
 
-// The commands still stubs. An owner removes its command from this set in the change that builds it.
-const STUBS = new Set([
-  'version', 'doctor', 'install', 'uninstall', 'rollback', 'migrate', 'host', 'hook',
-  'gates', 'review-gate', 'codex-run', 'claude-run', 'replay', 'tests',
-  'guard', 'git-hook',
-  'review',
-  'due', 'check',
-]);
+// The commands still stubs: a command file that still writes its NOT BUILT line. A slice builds a command by
+// replacing its file, which takes it out of this set with no edit here (this file is the controller's); the
+// release gate asks for an empty set.
+const STUB_LINE = (name) => `process.stderr.write('NOT BUILT ${name} (${OWNER[name]})\\n');`;
+const STUBS = new Set(EXPECTED_COMMANDS.map(([n]) => n).filter((n) => {
+  const file = path.join(__dirname, '..', '..', 'skills', 'harness-bootstrap', 'runtime', 'commands', `${n}.mjs`);
+  return fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(STUB_LINE(n));
+}));
 
 // C3: the loader's alias table, each name to its top-level field and kind.
 const EXPECTED_ALIASES = {
@@ -173,6 +173,13 @@ test('every command has runtime/commands/<name>.mjs exporting a run function, an
 test('STUBS names only commands of the table, never bindings or run', () => {
   for (const n of STUBS) assert.ok(n in OWNER, `${n} is not a command`);
   assert.ok(!STUBS.has('bindings') && !STUBS.has('run'), 'bindings and run are built in S0');
+});
+
+test('a command file is either a whole stub or built: no NOT BUILT text outside the stub line', () => {
+  for (const [n] of EXPECTED_COMMANDS) {
+    const text = fs.readFileSync(path.join(RUNTIME, 'commands', `${n}.mjs`), 'utf8');
+    if (!STUBS.has(n)) assert.ok(!text.includes('NOT BUILT'), `${n}: a NOT BUILT line that is not its stub line`);
+  }
 });
 
 for (const name of STUBS) {

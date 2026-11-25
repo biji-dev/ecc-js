@@ -12,7 +12,7 @@ import {
 import { dirname, join } from 'node:path';
 import { checklist } from './checklist.mjs';
 import { addGitignore, editOwnHook, editSettings, rewriteGrants } from './edits.mjs';
-import { MANIFEST_PATH, STUB_HOOKS, UPSTREAM_NOTES, UPSTREAM_NOTES_TEXT, planGates } from './files-plan.mjs';
+import { MANIFEST_PATH, STUB_HOOKS, UPSTREAM_NOTES, UPSTREAM_NOTES_TEXT, dropLine, planGates } from './files-plan.mjs';
 import { recordCreated, restoreSnapshot, takeSnapshot } from './snapshot.mjs';
 
 export const HARNESS_JSON = '.agents/harness.json';
@@ -171,15 +171,17 @@ export async function applyMigration({
       return blocked(`invalid JSON ${f}`);
     }
   }
-  // F-2 (DEC-33): a carried gate that runs a copy this apply deletes runs the runtime's script instead.
-  // run.mjs rewrites the plan already, so this is a no-op there; a plan built without it is fixed here.
+  // F-2 (DEC-33): a carried gate that runs a copy this apply deletes runs the runtime's script instead;
+  // DEC-37: a harness self-test gate (or part) is dropped. run.mjs rewrites the plan already, so this is a
+  // no-op there; a plan built without it is fixed here.
   let harnessJson = bindings.harnessJson;
   if (Array.isArray(harnessJson.gates)) {
     const g = planGates(harnessJson.gates, list(files.provided), runtimeDir || join(harnessHome, 'runtime', 'current'), top);
     if (g.blocked.length) return blocked(g.blocked[0]);
-    if (g.rewrites.length) {
+    if (g.rewrites.length || g.drops.length) {
       harnessJson = { ...harnessJson, gates: g.gates };
       for (const r of g.rewrites) lines.push(`MIGRATE gates REWRITE ${one(r.gate)} ${one(r.from)} -> ${one(r.to)}`);
+      for (const d of g.drops) lines.push(dropLine(d));
     }
   }
 

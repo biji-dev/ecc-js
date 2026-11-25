@@ -445,7 +445,7 @@ test('planGates: a provided runtime script in a gate becomes harness run; any ot
     'gate core runs scripts/lib/run-counted-core.mjs, a harness file migrate deletes',
   ]);
   // nothing provided: nothing rewritten, nothing blocked
-  assert.deepStrictEqual(planGates(gates, [], SKILL), { gates, rewrites: [], blocked: [] });
+  assert.deepStrictEqual(planGates(gates, [], SKILL), { gates, rewrites: [], blocked: [], drops: [] });
 });
 
 test('planGates: only a simple command that starts with node scripts/<x>.mjs is rewritten; data, options and absolute paths block (F-2, F-16)', async () => {
@@ -488,6 +488,58 @@ test('planGates: only a simple command that starts with node scripts/<x>.mjs is 
     'gate in runs scripts/run-counted.mjs, a harness file migrate deletes',
     'gate old runs scripts/qzx-old.mjs, a harness file migrate deletes',
   ]);
+});
+
+test('planGates (DEC-37): a gate that runs only harness self-tests is dropped; a mixed one keeps its product part across &&, else blocks', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-t7-')));
+  dirs.push(top);
+  const provided = ['scripts/lib/run-counted-core.mjs', 'scripts/lib/run-counted-core.test.mjs', 'scripts/lib/unit-step-core.test.mjs', 'scripts/run-counted.mjs'];
+  for (const p of provided) {
+    fs.mkdirSync(path.join(top, path.dirname(p)), { recursive: true });
+    fs.writeFileSync(path.join(top, p), '// copy\n');
+  }
+  const counted = '^COUNTED node [1-9][0-9]* passed';
+  const gates = [
+    { name: 'harness', mode: 'paths', cmd: 'node scripts/run-counted.mjs --kind node --min 9 -- node --test --test-reporter=tap scripts/lib/*.test.mjs', counted },
+    { name: 'core_test', mode: 'full', cmd: "node scripts/run-counted.mjs --kind node --min 3 -- node --test --test-reporter=tap './scripts/lib/run-counted-core.test.mjs'", counted },
+    { name: 'teed', mode: 'full', cmd: 'node --test scripts/lib/unit-step-core.test.mjs | tee .review-work/self.log' },
+    { name: 'mixed', mode: 'always', cmd: 'npm test && node --test scripts/lib/unit-step-core.test.mjs' },
+    { name: 'mixed_rc', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind vitest --min 5 -- npx vitest run && node scripts/run-counted.mjs --kind node -- node --test scripts/lib/*.test.mjs', counted: '^COUNTED vitest [1-9][0-9]* passed' },
+    { name: 'semi', mode: 'always', cmd: 'npm test; node --test scripts/lib/unit-step-core.test.mjs' },
+    { name: 'one', mode: 'always', cmd: 'node --test test/sum.test.mjs scripts/lib/unit-step-core.test.mjs' },
+    { name: 'setup', mode: 'always', cmd: 'CI=1 && cd . && node --test scripts/lib/unit-step-core.test.mjs' },
+    { name: 'product', mode: 'always', cmd: 'node --test test/sum.test.mjs' },
+  ];
+  const before = JSON.stringify(gates);
+  const g = planGates(gates, provided, SKILL, top);
+  assert.strictEqual(JSON.stringify(gates), before, 'the input is not changed');
+  assert.deepStrictEqual(g.drops, [
+    { gate: 'harness', part: null },
+    { gate: 'core_test', part: null },
+    { gate: 'teed', part: null },
+    { gate: 'mixed', part: 'node --test scripts/lib/unit-step-core.test.mjs' },
+    { gate: 'mixed_rc', part: 'node scripts/run-counted.mjs --kind node -- node --test scripts/lib/*.test.mjs' },
+  ]);
+  assert.deepStrictEqual(g.gates, [
+    { name: 'mixed', mode: 'always', cmd: 'npm test' },
+    { name: 'mixed_rc', mode: 'full', cmd: 'harness run run-counted --kind vitest --min 5 -- npx vitest run', counted: '^COUNTED vitest [1-9][0-9]* passed' },
+    gates[5], gates[6], gates[7], gates[8],
+  ]);
+  assert.deepStrictEqual(g.rewrites, [{ gate: 'mixed_rc', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' }]);
+  assert.deepStrictEqual(g.blocked, ['semi', 'one', 'setup'].map((n) => `gate ${n} runs harness self-tests beside other commands and does not split on &&: split it by hand (T7)`));
+
+  // a glob that also matches files the install keeps runs both, and a glob does not split: blocked, those files named
+  for (const f of ['a', 'b', 'c', 'own-guard']) fs.writeFileSync(path.join(top, `scripts/lib/${f}.test.mjs`), '// the project\'s own test\n');
+  const k = planGates([gates[0], gates[8]], provided, SKILL, top);
+  assert.deepStrictEqual(k.drops, []);
+  assert.deepStrictEqual(k.blocked, ['gate harness scripts/lib/*.test.mjs runs harness self-tests and files migrate keeps (scripts/lib/a.test.mjs, scripts/lib/b.test.mjs, scripts/lib/c.test.mjs, +1 more): split it by hand (T7)']);
+  assert.deepStrictEqual(k.gates, [gates[0], gates[8]]);
+  // a glob that matches no provided copy is the product's own: kept as it is
+  const own = { name: 'own', mode: 'always', cmd: 'node --test scripts/lib/own-*.test.mjs' };
+  assert.deepStrictEqual(planGates([own], provided, SKILL, top), { gates: [own], rewrites: [], blocked: [], drops: [] });
+  // nothing provided: nothing dropped
+  assert.deepStrictEqual(planGates(gates, [], SKILL, top).drops, []);
 });
 
 // DEC-28: an install's REPORTS copy of harness-due-core, its retro and sweep lines bound as given.

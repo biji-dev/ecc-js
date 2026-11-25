@@ -252,10 +252,12 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
       stateDir: bindings.harnessJson?.dirs?.state ?? null,
     });
     // F-2 (DEC-33): a carried gate that runs a provided copy runs the runtime's script instead; any
-    // other deleted file a gate names blocks. planFiles above read the original gate commands.
+    // other deleted file a gate names blocks. DEC-37: a harness self-test gate (or part) is dropped.
+    // planFiles above read the original gate commands.
     const g = planGates(bindings.harnessJson?.gates, files.provided, ctx.runtimeDir, top);
     if (Array.isArray(g.gates)) bindings.harnessJson.gates = g.gates;
     bindings.gateRewrites = g.rewrites;
+    bindings.gateDrops = g.drops;
     if (g.blocked.length) {
       files.blocked = [...new Set([...files.blocked, ...g.blocked])].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
     }

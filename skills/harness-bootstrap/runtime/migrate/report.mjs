@@ -2,6 +2,7 @@
 // files plan (files-plan.mjs, null until built) into `MIGRATE <step> OK|DIFF|FAIL ...` lines, then
 // `MIGRATE READY` or `MIGRATE BLOCKED <reason>`. Plain data in, plain data out: nothing here reads,
 // writes or spawns.
+import { dropLine } from './files-plan.mjs';
 
 // One line of text: a newline inside a value reads as \n.
 const one = (s) => String(s).replace(/\r?\n/g, '\\n');
@@ -33,6 +34,8 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
   }
   // F-2: a carried gate that ran a copy migrate deletes runs the runtime's script
   for (const r of list(b.gateRewrites)) lines.push(`MIGRATE gates REWRITE ${one(r.gate)} ${one(r.from)} -> ${one(r.to)}`);
+  // DEC-37 (T7): the harness's own self-tests leave the product's gates
+  for (const d of list(b.gateDrops)) lines.push(dropLine(d));
 
   // DIFF lines: what the page must see
   const diff = (step, what) => lines.push(`MIGRATE ${step} DIFF ${one(what)}`);

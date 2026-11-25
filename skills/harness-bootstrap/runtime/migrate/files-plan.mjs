@@ -595,18 +595,98 @@ export function pathRefs(cmd, provided, top = null) {
 // follow the path with no space (F-2 round 3).
 const NODE_SCRIPT_START = /^(\s*(?:(?:if|then|else|elif|do|while|until|!|\{)\s+|\(\s*)*(?:[A-Za-z_]\w*=[^\s'"`$();&|<>]*\s+)*)node\s+((?:\.\/)?scripts\/([^/\s'"`$;&|()<>]+)\.mjs)(?=$|[\s)<>])/;
 
+// DEC-37 (T7): a test file a command names: a path-like word ending .test.<ext> or .spec.<ext>, a glob too
+const TEST_WORD = /(?:^|[\s"'=<>])((?:\.\/)?[^\s"'`;&|()<>$]+\.(?:test|spec)\.[cm]?[jt]sx?)(?=$|[\s"';&|<>])/g;
+const globRe = (pat) => new RegExp(`^${pat.split('').map((c) => (c === '*' ? '[^/]*' : c === '?' ? '[^/]' : escapeRe(c))).join('')}$`);
+
+/**
+ * What a test-file word runs: 'self' (a provided copy, or a glob, `*` or `?` in its last part, that matches a
+ * provided copy and no other file in that directory of `top`), 'mixed' (such a glob that also matches files
+ * migrate keeps: `others`) or 'product' (anything else).
+ */
+function testWordKind(word, prov, top) {
+  const w = word.replace(/^\.\//, '');
+  if (!/[*?[]/.test(w)) return { kind: prov.includes(w) ? 'self' : 'product', others: [] };
+  const cut = w.lastIndexOf('/');
+  const dir = cut < 0 ? '' : w.slice(0, cut);
+  if (/[*?[]/.test(dir) || w.includes('[')) return { kind: 'product', others: [] };
+  const re = globRe(w.slice(cut + 1));
+  const inDir = (p) => (cut < 0 ? !p.includes('/') : p.startsWith(`${dir}/`) && !p.slice(dir.length + 1).includes('/'));
+  if (!prov.some((p) => inDir(p) && re.test(p.slice(cut + 1)))) return { kind: 'product', others: [] };
+  let names = [];
+  if (top) {
+    try { names = readdirSync(join(top, dir)); } catch { names = []; }
+  }
+  const others = names.filter((n) => re.test(n)).map((n) => (dir ? `${dir}/${n}` : n)).filter((p) => !prov.includes(p)).sort(byteOrder);
+  return { kind: others.length ? 'mixed' : 'self', others };
+}
+
+// a command that only sets up the shell for the next one: left alone it runs no test
+const SETUP_ONLY = /^\s*(?:(?:cd|pushd|popd|export|unset|set|source|\.|umask|ulimit|alias|shopt|true|:)(?=\s|$)|(?:[A-Za-z_]\w*=\S*\s*)+$)/;
+
+/**
+ * DEC-37 (T7): a gate's harness self-tests. Its pipelines (simple commands joined by `|`) split on `&&`,
+ * `||`, `;` and `&`; a pipeline is a self-test when every test file it names is one (and it names one).
+ * -> null (no self-test named) | {drop: true} (only self-tests) | {keep, parts} (the product pipelines,
+ * joined by ` && `, and the dropped ones) | {block: why} (mixed: a glob that also runs files migrate keeps,
+ * one command that names both, not a plain && list, or nothing left but shell setup).
+ */
+function selfTests(cmd, prov, top) {
+  const segs = simpleCommands(cmd);
+  if (!segs.length) return null;
+  const els = [];
+  for (let i = 0; i < segs.length; i += 1) {
+    const sep = i ? cmd.slice(segs[i - 1].end, segs[i].start).trim() : null;
+    if (sep === '|' && els.length) els[els.length - 1].end = segs[i].end;
+    else els.push({ start: segs[i].start, end: segs[i].end, sep });
+  }
+  let named = false;
+  const globs = [];
+  for (const e of els) {
+    e.text = cmd.slice(e.start, e.end).trim();
+    const kinds = [...e.text.matchAll(TEST_WORD)].map((m) => ({ word: m[1], ...testWordKind(m[1], prov, top) }));
+    for (const k of kinds) if (k.kind === 'mixed') globs.push(k);
+    e.self = kinds.length > 0 && kinds.every((k) => k.kind === 'self');
+    e.mixed = kinds.some((k) => k.kind === 'mixed') || (!e.self && kinds.some((k) => k.kind === 'self'));
+    named = named || kinds.some((k) => k.kind !== 'product');
+  }
+  if (!named) return null;
+  if (els.every((e) => e.self)) return { drop: true };
+  if (globs.length) {
+    const g = globs[0];
+    const shown = g.others.slice(0, 3).join(', ') + (g.others.length > 3 ? `, +${g.others.length - 3} more` : '');
+    return { block: `${g.word} runs harness self-tests and files migrate keeps (${shown})` };
+  }
+  const kept = els.filter((e) => !e.self);
+  const plain = !/[()`\n]/.test(cmd) && els.slice(1).every((e) => e.sep === '&&')
+    && cmd.slice(0, els[0].start).trim() === '' && cmd.slice(els[els.length - 1].end).trim() === '';
+  if (!plain || els.some((e) => e.mixed) || kept.every((e) => SETUP_ONLY.test(e.text))) {
+    return { block: 'runs harness self-tests beside other commands and does not split on &&' };
+  }
+  return { keep: kept.map((e) => e.text).join(' && '), parts: els.filter((e) => e.self).map((e) => e.text) };
+}
+
+/** DEC-37: the report line of one drop: `MIGRATE gates DROP <name> [part <text>] (harness self-test, T7)`. */
+export function dropLine(d) {
+  const one = (s) => String(s).replace(/\r?\n/g, '\\n');
+  return `MIGRATE gates DROP ${one(d.gate)}${d.part === null ? '' : ` part ${one(d.part)}`} (harness self-test, T7)`;
+}
+
 /**
  * F-2 (DEC-33): the carried gates with each simple command that starts with `node scripts/<x>.mjs` or
  * `node ./scripts/<x>.mjs`, where that is a provided copy of a script the runtime ships
  * (`<runtimeDir>/templates/scripts/<x>.mjs`), rewritten to `harness run <x>` (F-16: never the same text as
  * an argument or inside quotes). Any other provided path a gate still names, the repository's absolute path
  * `top` included, blocks: migrate deletes it.
- * -> {gates, rewrites: [{gate, from, to}], blocked}. The input is not changed.
+ * DEC-37 (T7): first, a gate that runs only harness self-tests (provided test copies, or a glob only they
+ * match) is dropped; a mixed gate that is a plain && list keeps its product part; any other mixed gate blocks.
+ * -> {gates, rewrites: [{gate, from, to}], blocked, drops: [{gate, part: null | text}]}. The input is not changed.
  */
 export function planGates(gates, provided, runtimeDir, top = null) {
   const rewrites = [];
   const blocked = [];
-  if (!Array.isArray(gates)) return { gates, rewrites, blocked };
+  const drops = [];
+  if (!Array.isArray(gates)) return { gates, rewrites, blocked, drops };
   const prov = sortPaths(Array.isArray(provided) ? provided : []);
   const scripts = [];
   for (const p of prov) {
@@ -615,8 +695,23 @@ export function planGates(gates, provided, runtimeDir, top = null) {
     const st = lstatOf(join(runtimeDir, 'templates', 'scripts', `${m[1]}.mjs`));
     if (st && st.isFile()) scripts.push(m[1]);
   }
-  const out = gates.map((g) => {
-    if (!g || typeof g !== 'object' || typeof g.cmd !== 'string') return g;
+  const DROPPED = Symbol('dropped');
+  const out = gates.map((g0) => {
+    if (!g0 || typeof g0 !== 'object' || typeof g0.cmd !== 'string') return g0;
+    let g = g0;
+    const t7 = selfTests(g.cmd, prov, top);
+    if (t7?.drop) {
+      drops.push({ gate: g.name, part: null });
+      return DROPPED;
+    }
+    if (t7?.block) {
+      blocked.push(`gate ${g.name} ${t7.block}: split it by hand (T7)`);
+      return g;
+    }
+    if (t7) {
+      for (const part of t7.parts) drops.push({ gate: g.name, part });
+      g = { ...g, cmd: t7.keep };
+    }
     const hits = [];
     for (const seg of simpleCommands(g.cmd)) {
       const m = NODE_SCRIPT_START.exec(g.cmd.slice(seg.start, seg.end));
@@ -633,7 +728,7 @@ export function planGates(gates, provided, runtimeDir, top = null) {
     for (const p of pathRefs(cmd, prov, top)) blocked.push(`gate ${g.name} runs ${p}, a harness file migrate deletes`);
     return cmd === g.cmd ? g : { ...g, cmd };
   });
-  return { gates: out, rewrites, blocked };
+  return { gates: out.filter((g) => g !== DROPPED), rewrites, blocked, drops };
 }
 
 // ---- settings ----------------------------------------------------------------------------------

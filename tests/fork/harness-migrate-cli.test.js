@@ -422,6 +422,43 @@ async function main() {
     assert.strictEqual(spawnSync('git', ['-C', t, 'config', '--get', 'core.hooksPath']).status, 1);
   });
 
+  await test('DEC-37: a gate that runs only harness self-tests is dropped, a && gate keeps its product part; dry run and apply say DROP', async () => {
+    const H5 = await makeHome('t7');
+    const t = buildInstall('t7');
+    const m = JSON.parse(read(t, '.agents/harness-manifest.json'));
+    m.entries.push(
+      { path: 'scripts/lib/run-counted-core.test.mjs', kind: 'generated', template: 'templates/scripts/lib/run-counted-core.test.mjs' },
+      { path: 'scripts/run-gates.sh', kind: 'generated', template: 'templates/run-gates.sh' },
+    );
+    put(t, '.agents/harness-manifest.json', m);
+    put(t, 'scripts/lib/run-counted-core.test.mjs', lines('// the copied self-test'));
+    put(t, 'scripts/run-gates.sh', lines(
+      '#!/usr/bin/env bash',
+      "# >>> harness:gates [B] - one line per gate: gate <name> <always|full|paths> '<command>'",
+      "gate_counted harness paths '^COUNTED node [1-9][0-9]* passed' 'node scripts/run-counted.mjs --kind node --min 3 -- node --test --test-reporter=tap scripts/lib/*.test.mjs'",
+      "gate test always 'npm test && node --test scripts/lib/run-counted-core.test.mjs'",
+      '# <<< harness:gates',
+    ), 0o755);
+    commit(t, 'gates');
+    const homeTree = walk(H5.hh);
+    const dry = await migrate(H5, t, ['--dry-run']);
+    assert.strictEqual(dry.status, 0, dry.stdout + dry.stderr);
+    const drops = ['MIGRATE gates DROP harness (harness self-test, T7)', 'MIGRATE gates DROP test part node --test scripts/lib/run-counted-core.test.mjs (harness self-test, T7)'];
+    assert.deepStrictEqual(linesOf(dry.stdout).filter((l) => l.startsWith('MIGRATE gates ')), drops, dry.stdout);
+    assert.strictEqual(last(dry.stdout), 'MIGRATE READY');
+    for (const l of linesOf(dry.stdout)) assert.match(l, /^MIGRATE \S+ (OK|DIFF|FAIL|SKIP|REWRITE|KEEP|ADD|DROP)( |$)|^MIGRATE READY$/, l);
+    assert.deepStrictEqual(walk(H5.hh), homeTree);
+    const r = await migrate(H5, t, ['--apply']);
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.strictEqual(last(r.stdout), 'MIGRATE READY');
+    assert.deepStrictEqual(linesOf(r.stdout).filter((l) => l.startsWith('MIGRATE gates ')), drops, r.stdout);
+    const hjText = read(t, '.agents/harness.json');
+    assert.deepStrictEqual(validateBindings(JSON.parse(hjText), hjText), []);
+    assert.deepStrictEqual(JSON.parse(hjText).gates, [{ name: 'test', mode: 'always', cmd: 'npm test' }]);
+    assert.strictEqual(exists(t, 'scripts/lib/run-counted-core.test.mjs'), false);
+    assert.strictEqual(exists(t, 'scripts/run-gates.sh'), false);
+  });
+
   await test('--check delegates: the last line is READY or BLOCKED, exit 0 or 1', async () => {
     const r = await migrate(H, top, ['--check']);
     assert.ok(r.status === 0 || r.status === 1, `exit ${r.status}\n${r.stdout}${r.stderr}`);

@@ -1,33 +1,42 @@
 #!/usr/bin/env node
 // harness-bootstrap harness-due (generated YYYY-MM-DD). What the harness owes before the next unit.
 // [M] mechanism (ships as-is): everything. The [B] bindings (the mainline, the paths, the registry, the
-// phase in a row id, the cadences, the limits, the commands) live at the top of scripts/lib/harness-due-core.mjs.
+// phase in a row id, the cadences, the limits, the harness share, the commands) live at the top of
+// scripts/lib/harness-due-core.mjs.
 /**
  * The runner runs it at step 0, before the claim, and at step 9, after the merge (harness-bootstrap's
- * reference/runner.md › Due-checks):
+ * reference/runner.md › Due-checks). On a host with the v14 runtime it runs as `harness due [args]`,
+ * which passes the runtime's --harness-home:
  *
- *   node scripts/harness-due.mjs [--claim <row id>] [--owner] [--json] [--now <ISO>] [--home <dir>]
- *   node scripts/harness-due.mjs --digest-read [--now <ISO>] [--home <dir>]
- *   node scripts/harness-due.mjs --seen <YYYY-Www> [--home <dir>]
+ *   node scripts/harness-due.mjs [--claim <row id>] [--owner] [--json] [--now <ISO>] [--home <dir>] [--harness-home <dir>]
+ *   node scripts/harness-due.mjs --digest-read [--now <ISO>] [--home <dir>] [--harness-home <dir>]
+ *   node scripts/harness-due.mjs --seen <YYYY-Www> [--home <dir>] [--harness-home <dir>]
  *
  * options:
  *   --claim <id>   check the row about to be claimed and print only what blocks it: the preflight of the
  *                  phase it opens (`DUE preflight`) and, for a harness unit, `WAIT` while a product unit
- *                  is held or parked; `harness-due: nothing due` when nothing does. The rest of the
+ *                  is held or parked, `WAIT <unit> — a product row is ready (<ids>)` while the registry's
+ *                  ready table holds a product row, and `BUDGET <unit> — harness spend <pct>% of the
+ *                  week's spend, over <max>%` while the last 7 daily notes put the harness share over
+ *                  HARNESS_SHARE_MAX; `harness-due: nothing due` when nothing does. The rest of the
  *                  report waits for the end of the run (no --claim)
- *   --owner        the owner's word for a harness claim: skip the WAIT check, nothing else
+ *   --owner        the owner's word for a harness claim: skip the WAIT and BUDGET checks, nothing else
  *   --json         { due: [{ kind, subject, why, command, blocking }], blocking, held, inbox: [{ unit, gate,
  *                  parked, branch, worktree, cards, command }], owed: [{ id, since, what }], split: [{ unit,
  *                  branch, lines, cap }], ask: { ask, demoted, promoted, ignored }, digest: { unread, lines },
- *                  undeployed: { lands, oldestDays } | null }
+ *                  undeployed: { lands, oldestDays } | null, readyRows: { ready, ids } | null (null with no
+ *                  registry), alarms: [{ measure, value, cause, date }] }
  *                  instead of lines; with --claim it still carries every part
  *   --now <ISO>    the time to check against (default now)
- *   --home <dir>   the directory holding .agents/harness (default the home directory): the machine
- *                  sweep's approvals and log, the weekly job's registry, seen.json and digest-read.json
+ *   --home <dir>   the directory holding .agents/harness (default the home directory)
+ *   --harness-home <dir>  the host's harness directory (default <--home>/.agents/harness when --home is
+ *                  given, else the env's HARNESS_HOME, else ~/.agents/harness): the machine sweep's
+ *                  approvals and log, the weekly job's registry (repos.json), seen.json,
+ *                  digest-read.json and the daily notes, daily/<project>/<YYYY-MM-DD>.json
  *   --digest-read  record that the owner read this project's digest now, in
- *                  <home>/.agents/harness/digest-read.json; it checks nothing else
+ *                  <harness home>/digest-read.json; it checks nothing else
  *   --seen <week>  record that this project read its proposals of that week, in
- *                  <home>/.agents/harness/retro/seen.json; it checks nothing else (the proposals print
+ *                  <harness home>/retro/seen.json; it checks nothing else (the proposals print
  *                  in the weekly report only)
  *
  * The lines of a run without --claim (the end of a run), in this order: `OWED <row> since <date> — <what>` for each open follow-up waiting on the
@@ -37,7 +46,10 @@
  * `REPORT <kind> — <why> — <what to run>` for a sweep, retro or hygiene report due, written in the
  * background once the product queue is empty, never a unit; `harness-due: nothing due` when there is no
  * SPLIT or REPORT line; while the manifest (MANIFEST) says `"stage": "foundation"`, one `HELD <kinds> — …` line; the
- * `ASK <kinds> — <why>` line, from every STATE_DIR/*.state.md at MAIN; and the digest block, `DIGEST
+ * `ALARM <measure> <value> — <cause>` line for each alarm flag of the project's newest daily note (the
+ * project the bindings' top-level `project` names, else the weekly job's registry entry, else the main
+ * checkout's directory name; a missing, unreadable or invalid note prints none, and an alarm is never a
+ * stop); the `ASK <kinds> — <why>` line, from every STATE_DIR/*.state.md at MAIN; and the digest block, `DIGEST
  * <n> unread since <last read>`, the newest DIGEST_LINES unread grant and default decisions and merged
  * log rows, and the disk and worktrees checks, preceded by `<n> lands not deployed (oldest <d> days)`
  * when LIVE_REF (or the env var HARNESS_LIVE_REF) names a ref that resolves and the mainline has merges past it; nothing blocks on it, and --digest-read marks it read. An inbox line never changes the exit code, and a registry that is missing
@@ -48,7 +60,8 @@
  * line says.
  *
  * exit: 0 nothing blocks | 1 the claimed row opens a phase with no preflight report, or a harness unit is
- * claimed while a product unit is held or parked (and no --owner) | 2 usage.
+ * claimed while a product unit is held or parked, a product row is ready or the week's harness share is
+ * over HARNESS_SHARE_MAX (and no --owner) | 2 usage.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -63,6 +76,7 @@ import {
   dueParts,
   formatClaim,
   formatDue,
+  harnessHomeOf,
   heldBranches,
   inboxLines,
   lastReadOf,
@@ -70,13 +84,17 @@ import {
   markDigestRead,
   markSeen,
   matchReports,
+  noteDates,
   parkedUnits,
   parseArgs,
   parseCommitTimes,
   parseWorktrees,
   projectName,
+  readyProductRows,
   reportShape,
+  weekShare,
 } from './lib/harness-due-core.mjs';
+import { loadBindings } from './lib/bindings.mjs';
 import { decisionRows } from './lib/retro-core.mjs';
 import { blameDates, lastCommitTimes, readFollowUps, repoTop } from './lib/retro-gather.mjs';
 import { gitRead } from './lib/run-sources.mjs';
@@ -85,7 +103,7 @@ import { gitRead } from './lib/run-sources.mjs';
 const MANIFEST = '.agents/harness-manifest.json';
 
 const USAGE =
-  'usage: node scripts/harness-due.mjs [--claim <row id>] [--owner] [--json] [--now <ISO>] [--home <dir>] | --digest-read [--now <ISO>] [--home <dir>] | --seen <YYYY-Www> [--home <dir>]';
+  'usage: node scripts/harness-due.mjs [--claim <row id>] [--owner] [--json] [--now <ISO>] [--home <dir>] [--harness-home <dir>] | --digest-read [--now <ISO>] [--home <dir>] [--harness-home <dir>] | --seen <YYYY-Www> [--home <dir>] [--harness-home <dir>]';
 
 function usage(msg) {
   process.stderr.write(`harness-due: ${msg}\n${USAGE}\n`);
@@ -363,6 +381,35 @@ function readSplits(top, registryText) {
   });
 }
 
+// A project name that is one path segment: the daily notes' directory under the harness directory.
+const oneSegment = (p) => typeof p === 'string' && p !== '' && p !== '.' && p !== '..' && !/[/\\\0]/.test(p);
+
+/** The bindings' top-level `project` (.agents/harness.json, through the loader) when it is one path segment, else null. */
+function boundProject() {
+  const p = loadBindings().data?.project;
+  return oneSegment(p) ? p : null;
+}
+
+/**
+ * The project's daily notes (W5) under the harness directory: the newest one as { date, data } (data null
+ * when it is unreadable or no JSON), or null with none; and the last 7 days' notes, parsed, for the budget.
+ * A missing directory is no note, never a failure.
+ */
+function readNotes(harness, project, now) {
+  const dir = path.join(harness, 'daily', String(project));
+  let names;
+  try {
+    names = oneSegment(project) ? fs.readdirSync(dir) : [];
+  } catch {
+    names = [];
+  }
+  const newest = noteDates(names, now)[0] ?? null;
+  return {
+    note: newest === null ? null : { date: newest, data: readJson(path.join(dir, `${newest}.json`)) },
+    week: noteDates(names, now, 7).map((d) => readJson(path.join(dir, `${d}.json`))),
+  };
+}
+
 /** --seen's and --digest-read's one write: `data` as JSON at `file` (its directory made), then `said`. */
 function record(file, data, said) {
   try {
@@ -387,7 +434,7 @@ function main() {
   } catch (e) {
     return usage(e.message);
   }
-  const harness = path.join(path.resolve(args.home ?? os.homedir()), '.agents', 'harness');
+  const harness = harnessHomeOf(args, process.env, os.homedir());
   const registry = readJson(path.join(harness, 'repos.json'));
   const repos = Array.isArray(registry?.repos) ? registry.repos.map((r) => ({ ...r, path: real(String(r?.path ?? '')) })) : [];
   const mainTop = real(mainCheckout(top));
@@ -404,6 +451,7 @@ function main() {
   }
   let parts;
   const registryText = readRegistry(mainTop);
+  const notes = readNotes(harness, boundProject() ?? project, now);
   try {
     const facts = {
       now,
@@ -422,15 +470,18 @@ function main() {
       lastRead: lastReadOf(readJson(readFile), project),
       splits: readSplits(top, registryText),
       undeployed: readUndeployed(top, liveRef(process.env)),
+      note: notes.note,
+      share: weekShare(notes.week),
     };
     parts = dueParts(facts);
   } catch (e) {
     return usage(e.message);
   }
-  const { items, owed, split, ask, digest, held, undeployed } = parts;
+  const { items, owed, split, ask, digest, held, undeployed, alarms } = parts;
+  const readyRows = registryText === null ? null : readyProductRows(registryText);
   const blocking = items.filter((i) => i.blocking).length;
   const text = args.claim === null ? formatDue({ ...parts, inbox: inboxLines(registryText) }) : formatClaim(parts);
-  process.stdout.write(args.json ? `${JSON.stringify({ due: items, blocking, held, inbox: parkedUnits(registryText), owed, split, ask, digest, undeployed }, null, 2)}\n` : text);
+  process.stdout.write(args.json ? `${JSON.stringify({ due: items, blocking, held, inbox: parkedUnits(registryText), owed, split, ask, digest, undeployed, readyRows, alarms }, null, 2)}\n` : text);
   if (blocking) process.exitCode = 1;
 }
 

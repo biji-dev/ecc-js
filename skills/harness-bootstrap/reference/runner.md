@@ -22,7 +22,9 @@ one line and start it, **in queue order, never by instruction:** a unit that can
 or a parked one whose wait cleared; then the owner's product asks (a request, a
 follow-up the owner scheduled); then the next ready **product row**; only then a
 harness item that passed `harness check`, inside the budget (› The harness lane).
-Stop only on a command's word — all left waiting on the owner (`gate-design.md` ›
+At each teardown, and when intake queues a row, rewrite the registry's ready table
+from the plan: the product rows ready to claim, in this order (`commit-guard.md` ›
+The registry). Stop only on a command's word — all left waiting on the owner (`gate-design.md` ›
 Parking a unit), a `Stop:` line, the host's own usage limit — or when nothing passes
 the relevance test: then end on `DONE — <what landed>`, adding `owner: <n> open` when
 something waits on the owner (the `OWED` lines go to the digest, › Due-checks). Never

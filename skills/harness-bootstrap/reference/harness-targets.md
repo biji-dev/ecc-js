@@ -12,18 +12,57 @@ Code is the default target; the others are additive.
 | `AGENTS.md` and a Kimi config the owner names | Kimi |
 | nothing | ask; default to Claude Code plus `AGENTS.md`, so a second agent can join later |
 
+## What a v14 install holds
+
+`[M]` **The facts in the repository, the code on the host.** Since v14 the code, the
+agents and the hooks live once per host under `$HARNESS_HOME` (default
+`~/.agents/harness`), and every install holds the same four things, whichever agents
+read it:
+
+| Path | Holds |
+|---|---|
+| `.agents/harness.json` | the bindings: only the values that differ from the defaults, at most 150 lines |
+| `.githooks/pre-commit`, `pre-merge-commit`, `reference-transaction`, `pre-push` | four stubs that hand each hook to `harness git-hook <name>`, with `core.hooksPath` set to `.githooks`; a project's own hook is `<name>.local` beside its stub |
+| `.agents/skills/task-runner/SKILL.md` | the project page, at most 80 lines: the plan or change documents, the id shape, the product rules and one pointer to the runtime's runner |
+| the pointer block in `AGENTS.md` | one block, `harness:begin pointer` to `harness:end pointer`, that sends every agent to the page and the runtime's runner; beside it only the `rules`, `policy`, `risk-map`, `merge` and `earned` blocks |
+
+It holds no harness copy: no scripts from `templates/`, no `.claude/hooks/`, no
+generated agent, no `process.md` and no manifest. Per agent host, `harness install`
+does the rest once:
+
+- **Claude Code:** the hooks go into `~/.claude/settings.json`, with a backup, and do
+  nothing outside a harness repository. The agents are the plugin's:
+  `ecc:claim-auditor`, `ecc:blast-radius-auditor`, `ecc:plan-conformance-auditor`,
+  `ecc:implementer` and `ecc:crosscheck-auditor`.
+- **Codex:** the hooks go into `~/.codex/hooks.json`, which Codex asks the owner to
+  trust once. The agents are `~/.codex/agents/<name>.toml`, the same names without
+  `ecc:`.
+- **ZCode:** the hooks go into `~/.zcode/cli/config.json`. ZCode has no user agents,
+  so a ZCode install keeps its per-repository agent files; the project's
+  `.zcode/config.json` keeps only its own entries.
+
+`[M]` **`harness migrate --check` is the test.** It passes when the page is at most 80
+lines and names the plan file, the ids and the product rules, `AGENTS.md` holds the
+pointer block, and no harness copy is left. `harness doctor` checks the host side:
+the runtime, the shim, the host file and each agent host's wiring.
+
+`[M]` **The sections below are the per-repository forms up to v13:** what
+`harness-status.js` fingerprints, and what `harness migrate` reads, carries and
+deletes. Their budgets, the symlink rule and the rules for the instruction files still
+hold for `AGENTS.md`, `CLAUDE.md` and the page.
+
 ## The shared layout
 
 `[M]` **One owner per fact, readable by every agent:**
 
 | File | Holds | Read by |
 |---|---|---|
-| `AGENTS.md` | rules (one clause of origin + link), the stakes line and never-auto policy, risk map, merge policy, tripwire slots, commands, the `run` pointer | every agent; Claude Code through `@AGENTS.md` |
-| `.agents/skills/task-runner/process.md` | the run's blocks: task types, tiers, gate table, stops, scope guard, context, triggers, models | the runner, before step 0 and on resume |
+| `AGENTS.md` | rules (one clause of origin + link), the stakes line and never-auto policy, risk map, merge policy, tripwire slots, commands, the pointer block (the `run` pointer up to v13) | every agent; Claude Code through `@AGENTS.md` |
+| `.agents/skills/task-runner/process.md` | up to v13, the run's blocks: task types, tiers, gate table, stops, scope guard, context, triggers, models; a v14 install folds them into the page | the runner, before step 0 and on resume |
 | `CLAUDE.md` | line 1 `@AGENTS.md`, then only Claude specifics: model map, agent names, skills, hooks | Claude Code |
 | `.agents/skills/<name>/` | the real skill files | Codex, ZCode, Kimi |
 | `.claude/skills/<name>` | a **committed relative symlink** to `../../.agents/skills/<name>` | Claude Code |
-| `.claude/agents/*.md` | auditor and reviewer definitions | Claude Code; others receive them as briefs |
+| `.claude/agents/*.md` | auditor and reviewer definitions, up to v13 and on ZCode; from v14 the plugin's agents | Claude Code; others receive them as briefs |
 
 `[M]` **Propose the split; do not impose it.** A project that uses only Claude Code
 and already keeps everything in `CLAUDE.md` may keep `CLAUDE.md` as the harness

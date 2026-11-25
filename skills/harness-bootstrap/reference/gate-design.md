@@ -10,9 +10,9 @@ before implementation.
 claim audit has run.
 
 `[M]` Everything between them flows without stopping. **Under the standing grant
-(› The standing grant) both gates are the run's:** Gate 1 is the claim line, its
-sheet posted to the digest; Gate 2 is merge when green. The owner is asked only
-for a blocking card.
+(› The standing grant) both gates are the run's:** Gate 1 goes ahead on its
+recorded recommendation, its sheet posted to the digest; Gate 2 is merge when
+green. The owner is asked only for a blocking card.
 
 `[M]` **Outside the grant, an unanswered question is park-and-carry, never
 consent.** Record it in the registry `Step` and the state file, and pick it up
@@ -45,7 +45,7 @@ knows, and scope. A project rule that sends one of the reversible kinds to the o
 holds only where a decision row of the owner's names it.
 
 `[M]` **A card is asked at most twice.** Left unanswered after the second ask, it is
-`OWED`: its unit stays parked, the digest carries it once a day (`harness-due.mjs`'s
+`OWED`: its unit stays parked, the digest carries it once a day (`harness due`'s
 `INBOX` and `OWED` lines), and the end line stops re-listing it.
 > Origin, the v12 study (5 installs, 54 h): about 90 of 169 controller stops were
 > questions the agent could have answered itself, and one unanswered card was listed
@@ -86,35 +86,39 @@ dev or copy database) and quotes the count in its options' data cells.
 > Origin, the v12 study: a reference rail approved on its recommendation refused 22 of
 > 39 real references.
 
-`[M]` **A blocking card goes out as text**, with a `PushNotification` where the
-host has one, and its unit parks (› Parking a unit): each open card becomes a
-`Q-n` row in the state file's decision log, the answer comes back as text, and the
-`Q-n` rows become `DEC` rows. Never with a `/clear` offer (`context.md` › No
-hand-off).
+`[M]` **A blocking card goes out as text in the day's owner window** (› Owner
+stops), with a `PushNotification` where the host has one, and its unit parks (›
+Parking a unit): each open card becomes a `Q-n` row in the state file's decision
+log, the answer comes back as text, and the `Q-n` rows become `DEC` rows. Never
+with a `/clear` offer (`context.md` › No hand-off).
 
 ## Parking a unit — the gate inbox
 
-`[M]` **An owner gate parks its unit, and the run moves on.** At a blocking card,
-an `owner-fact` card, a gate the grant does not cover, or a redesign that tripped
-again with a never-auto way forward:
+`[M]` **A wait over 15 minutes parks its unit, and the run claims the next ready
+product row.** The wait is a blocking or `owner-fact` card, a gate the grant does
+not cover, host admission, a quota, a lock another unit holds, or a tripwire that
+tripped again with a never-auto way forward:
 
-1. write the brief and the open cards to the state file — the cards as `Q-n` rows
-   in the decision log, the header line `Parked: <gate> <ISO time>` — and commit it
-   on the unit branch;
+1. write the brief and any open cards to the state file — the cards as `Q-n` rows
+   in the decision log, the header line `Parked: <gate or wait> <ISO time>` — and
+   commit it on the unit branch;
 2. stop what the unit started (`runner.md` › Step 10), since a parked row holds no
    `Resources` slot, and move its row from the registry's active table to its
    parked table, below.
    A held row would block every other unit's merge under `SCOPE=repo`
    (`commit-guard.md` › Land order); the guard reads the active table only;
-3. post the gate as text with its cards in full, and a `PushNotification` where the
-   host has one;
-4. start the next ready unit whose write set overlaps no held or parked unit's
-   (`runner.md` › Shape). With none, end the turn on `WAITING ON OWNER —` and the inbox.
+3. post an owner gate as text with its cards in full, and a `PushNotification`
+   where the host has one;
+4. start the next ready product row whose write set overlaps no held or parked
+   unit's (`runner.md` › Shape). **The parked unit resumes when its wait clears.**
+   With no other row ready, one product card asks the owner for scope; then end the
+   turn on `WAITING ON OWNER —` and the inbox.
+> Origin, the v13 week: a median product unit spent 50–80% of its wall time waiting
+> in place.
 
-A landing the check sends to the owner parks with its merge line ready, and its
-`owner-fact` cards go out with the run's others in one message (`runner.md` › Shape:
-asks are the run's last action). A push the grant does not cover waits in the state
-line (`WAITING ON OWNER — push <mainline>, <n> commits`); a deploying push runs last.
+A landing the check sends to the owner parks with its merge line ready for the
+owner window (› Owner stops); a push the grant does not cover waits in the state
+line (`WAITING ON OWNER — push <mainline>, <n> commits`).
 
 ```markdown
 <!-- harness:parked -->
@@ -123,7 +127,7 @@ line (`WAITING ON OWNER — push <mainline>, <n> commits`); a deploying push run
 <!-- /harness:parked -->
 ```
 
-`[M]` **The inbox is a command's output, never memory:** `harness-due.mjs` prints
+`[M]` **The inbox is a command's output, never memory:** `harness due` prints
 one `INBOX` line per parked row, and the session-resume hook puts them into every new
 or compacted context (`context.md`).
 
@@ -150,7 +154,7 @@ as text.
 
 `[M]` **That sheet is unit 1's Gate 1.** The `Approved:` line it leaves in the
 request names the unit, the tier, and the shas of the Scope block and of the whole
-request the owner saw; at unit 1's Gate 1, `node scripts/intake.mjs --gate1`
+request the owner saw; at unit 1's Gate 1, `harness run intake --gate1`
 compares them with the claim. Unchanged → auto, its line in the ledger. Anything else — another unit, a re-tier,
 an edited Scope block, a request edited after its approval, a default in place of
 the owner's answer — re-opens Gate 1 as an ordinary sheet. Later units' Gate 1s run
@@ -165,11 +169,13 @@ condition named → Small.**
 
 | Tier | Test |
 |---|---|
-| **Trivial** | a typo, a comment, a one-line config value, a rename with no semantic change |
+| **Trivial** | a typo, a comment, a one-line config value, a rename with no semantic change; **a dependency bump** — a manifest and lockfile version change, no code — which keeps its `Never-auto:` trailer for the deploy list |
 | **Small** | a local change outside critical code, no never-auto category, no new dependency, no shared contract |
 | **Full** | critical code, a never-auto category, critical code in more than one module, a new external dependency the specs do not name or that is not exact-pinned with a lockfile, a shared contract or schema, a migration, or, at `production: live`, a path no gate covers yet (the coverage map, SKILL.md Phase A) |
 | **Harness** | a diff of harness paths only (`HARNESS` in `review-gate-core.mjs`): the harness lane (`runner.md`) |
 | *Hot-small* | `[B]` **empty slot, earned** — see below |
+
+> Origin, the v13 week: one dependency bump wrote 3,528 record lines.
 
 `[M]` **Tier by diff, not by path.** A diff that only adds tests or docs under a
 critical path, with no line of a test deleted or edited, is Small;
@@ -229,8 +235,11 @@ server holding real data is `live`. Changing the value is a C card, never-auto.
 
 `[M]` The review is **risk-proportional**: scripts first, the second family where it
 finds the most for the least, Opus once per unit where a miss cannot be corrected
-forward. `scripts/review-gate.mjs` names the reviewers for each review point; the
-session dispatches what it names, with `model` and `effort` passed.
+forward. `review-gate.mjs` names the reviewers for each review point; the session
+dispatches what it names, with `model` and `effort` passed. The agents are plugin
+agents, `ecc:implementer`, `ecc:plan-conformance-auditor` (lane A),
+`ecc:blast-radius-auditor` (B), `ecc:claim-auditor` (C) and `ecc:crosscheck-auditor`
+(Codex: no `ecc:`); no install writes its own agent file.
 
 | Layer | When | Reviews |
 |---|---|---|
@@ -276,10 +285,10 @@ out), `claude-run.mjs` on Codex; `second-family-adversarial` → the same wrappe
 `adversarial --prompt <brief>` (`--critical` on critical code);
 `opus-code-reviewer` → the `code-reviewer` agent on the main model (the gate never
 names a bounded-model reviewer: that one runs only as the fallback below); `opus-adversarial` → the `blast-radius-auditor` on the main
-model with the adversarial brief (the round-3 pass over a fix the second family
-wrote); every other name → the agent of that name (`pr-test-analyzer` on the
+model with the adversarial brief (over a fix the second family wrote); every
+other name → the agent of that name (`pr-test-analyzer` on the
 bounded model). Each dispatch passes `model` and `effort: "high"`. Its decisions
-`adversarial`, `redesign`, `cut` and `drop` are in › Fix rounds; none asks the owner.
+`adversarial`, `cut` and `drop` are in › Fix rounds; none asks the owner.
 
 `[M]` **The unit review runs exactly what `review-gate.mjs` names, nothing more.** An
 agent whose description says "MUST BE USED" (a language reviewer, a code reviewer)
@@ -358,7 +367,7 @@ Never impose a column the project does not have.
 | An unresolved P0 or P1 | — | never auto |
 | Claim auditor reports `FALSE CLAIMS` (Full), a failed claim not yet fixed or deleted with its re-run pasted | — | never auto |
 | Any invariant or contract check failing | — | **stop.** Never modify the check to pass |
-| Retries exhausted, or a tripwire (`rules.md` §2) | — | redesign once (› Fix rounds); park only when it trips again with a never-auto way forward |
+| Fix rounds spent, or a tripwire (`rules.md` §2) | — | the cut (› Fix rounds), or the tripwire's one redesign; park only when it trips again with a never-auto way forward |
 | **Owner taste** — identity, copy, naming | a `taste` card, by the grant unless `ASK` lists `taste` | the demo goes to the digest |
 | A re-tier during the run | a T row; into a never-auto category, as its row | at the new tier |
 | The foundation stage (`foundation.md`) — the skeleton, then the flip | the grant | ask, **never auto**: no gate counts a product test yet |
@@ -426,7 +435,7 @@ owner's Ops step, one owner key.
 ## The deploy list — the owner's checkpoint
 
 `[M]` **The owner reads never-auto product code once per deploy, not once per
-merge.** `node scripts/deploy-list.mjs <live-sha> [<sha>]` lists every land commit in
+merge.** `harness run deploy-list <live-sha> [<sha>]` lists every land commit in
 `<live>..<sha>` carrying a `Never-auto:` trailer, on the merge or on the unit
 branch's own commits (the land commit sits there): the unit, the category, the
 landing line, its review rows (kind, reviewer, P0/P1 count) and whether a post-merge
@@ -443,12 +452,15 @@ both in front of them.
 > Origin, the v12 study: a post-merge audit over several units found two defects
 > that per-unit review had missed.
 
+`[M]` **Something users can see every week:** a deploy, a store release or a demo
+(`runner.md` › Shape). When none is possible, the daily note says why.
+
 ## The standing grant
 
 `[B]` **Phase B writes the grant once, in the `merge` block, on by default:**
 
 ```
-Grant: merge when green · push after merge · recommendation on reversible cards
+Grant: merge when green · push after merge · recommendation on reversible cards · Gate 1 on its recommendation
 Push deploys: no
 Owner merges: GUARDS
 Owner at deploy: <the never-auto product categories>
@@ -468,6 +480,9 @@ the grant survives a compaction.
 - **recommendation on reversible cards** — a P or C card whose reversal is a revert
   or a forward fix takes its recommendation, logged `By: grant`, unless its kind
   asks (below).
+- **Gate 1 on its recommendation** — Gate 1 goes ahead on the sheet's recorded
+  recommendation; only a card the grant never covers, or an asking kind, parks it.
+  > Origin, the v13 week: one install's Gate 1 waited 27–29 h.
 
 `[M]` **What the grant never covers, at any step:** a production write, deploy or
 Ops step; credentials; production data that cannot be restored; spend past the
@@ -492,17 +507,17 @@ from the status line; no script refuses a grant merge of a Full unit meanwhile.
 
 `[M]` **Which kinds ask.** `code` and `taste` are decided by the grant;
 `owner-fact` and `never-auto` ask, an `owner-fact` card without blocking: its unit
-parks. `harness-due.mjs` prints the `ASK` line from every state file's decision
+parks. `harness due` prints the `ASK` line from every state file's decision
 log; a kind whose reversals pass 10% of its last 20 grant decisions joins it on its
 own. **Widening is the owner's word**: when an asking kind's last 20 answers took
-the recommendation 90% of the time, the retro proposes it, and the owner's word is a
+the recommendation 90% of the time, the week review proposes it, and the owner's word is a
 `KIND-<kind>` decision row. `never-auto` is never promoted.
 
-`[M]` **The digest is how the owner reads the grant.** `harness-due.mjs` prints
+`[M]` **The digest is how the owner reads the grant.** `harness due` prints
 every `By: grant` and `By: default` decision, with its reversal cost, and every
 merge since the owner last read it. A sheet, a brief, a demo or a T row reaches it
 as a `By: grant` decision row that names the file. The owner answers "ok"
-(`harness-due.mjs --digest-read`) or with a reversal row, stating the fact it adds
+(`harness due --digest-read`) or with a reversal row, stating the fact it adds
 ("servers are Ubuntu"); the next card of that kind cites it. `--digest-read` only
 marks the digest read: an unread digest holds nothing.
 
@@ -527,16 +542,18 @@ writing; outside it, an unanswered question parks.
 4. an Ops step, a push that deploys included — the runbook is approved once, for
    the SHA and the rollback it names.
 
-Each stop parks its unit (› Parking a unit), a deploying push runs last, and the
-run goes on with what else is ready.
+Each stop parks its unit (› Parking a unit) and the run goes on with what else is
+ready. **One owner window a day** carries the open cards, the digest and the
+owner-key merges in one message; an owner-key merge is one prompt (`runner.md` ›
+Shape); a deploying push runs last.
 
 `[M]` **Not a stop:** finishing a step, a full context (persist and keep working;
 auto-compaction is the reset, `context.md`), the second family being unavailable (degraded, recorded),
 findings arriving (triage is the session's), a red gate that can be attributed, a
 T decision (decide, log, list it at Gate 2), a non-blocking P or C question (its
-default goes in a `default` row, batched), a third or fourth fix round, a `SPLIT`,
+default goes in a `default` row, batched), a fix round or the cut, a `SPLIT`,
 a due report, a reversible kind (› Who decides: never a card), a flaky gate's
-re-run, an admission refusal for low memory (re-queued, `runner.md` › Step 8d), a
+re-run, an admission or disk refusal (re-queued, `machine.md`), a
 never-auto product merge (› The merge policy), and "what next?" — announce the next step in one line and start it.
 
 `[M]` **What were H questions, as rules:**
@@ -591,9 +608,8 @@ line in the ledger. Its rules:
 | P3 only | **no fix round** — `p3-batch` | **no fix round** — `p3-batch`; a batch not written by Opus gets the Opus `code-reviewer` |
 | P2 only | **`defer`** — no re-review of its own: the unit review reads it when one is still to come, its regression tests otherwise | rounds 1 and 2: the second family re-reviews; from round 3 **`defer`** — no ladder, the landing check re-reads what it changed (`RE-REVIEW`) |
 | P1 or P0 | round 1: the second family re-reviews; later rounds: the regression tests prove it | the second family; **plus Opus** when the fix is larger than the gate's `FIX_LINES` (never at `production: none`) |
-| round 3 (a P1 or P0) | — | `redesign`: the judgment model re-plans the area once, and the second family's adversarial pass reviews the new approach, run without asking |
-| round 4 or later | — | `cut`: the area goes behind a flag or out of the diff, the unit lands what is green, and the area becomes one follow-up, in the digest |
-| **written by the second family** | round 1 of a P1 or P0: an Opus `code-reviewer`; later rounds: the regression tests | an Opus `code-reviewer` instead of the second family's re-review (at `none` too: it is the cross-family reviewer); round 3's redesign is read by an Opus adversarial brief |
+| round 3 or later | `cut`: the open area goes behind a flag or out of the diff, the unit lands what is green, and the unfixed part becomes the next ready row | the same `cut` |
+| **written by the second family** | round 1 of a P1 or P0: an Opus `code-reviewer`; later rounds: the regression tests | an Opus `code-reviewer` instead of the second family's re-review (at `none` too: it is the cross-family reviewer) |
 | **the harness lane** (`--tier harness`) | round 1: the other family re-reviews; round 2: the adversarial pass; round 3: `drop` the change, one line in `docs/harness/upstream-notes.md` | — |
 
 `[M]` **P2s go in one batch round,** the round that fixes the P1s or one of their
@@ -626,16 +642,16 @@ dropped.
 
 `[M]` **A re-review reads the fix diff, by the reviewer whose finding was fixed** —
 never the whole lineup again over the whole unit. The specialist whose trigger the
-fix hits joins it. **At most two Opus rounds** on one area; the third is the
-redesign the adversarial pass reads and the fourth the cut, neither asked.
+fix hits joins it. **A product unit gets 2 fix rounds,** then the cut, never asked,
+plus one landing-fix loop: a red landing check or FULL verify gets one fix and one
+re-run, and a second red cuts that part too.
 **Rounds are counted from the ledger** (`--state`): a `--round` below the highest
 the state file records exits 2, so a ladder cannot restart at 1. The `8 fix rN` row
 is written when round N opens, so the live round equals the recorded one and passes;
 a state file with no `## Ledger` section exits 2. **A new P2 a
 re-review finds is a follow-up**, never another round.
 > Origin, the v12 study: one unit's fix rounds reached round 10, and nothing stopped
-> a round being numbered 1 again; the adversarial pass and the redesign were two
-> rounds over one area, so v13 merges them.
+> a round being numbered 1 again. The v13 week: one unit still ran 6 rounds.
 > Origin, the third project: review-fix commits on critical code kept introducing
 > defects, and the later rounds caught real money defects — which is why critical
 > fixes are still re-reviewed. Origin, the cost study: re-reviews were 50 of 174
@@ -671,7 +687,7 @@ second family, and the roles are the same on each.
 `[M]` **The cross-family rule is unchanged** (`cross-model.md`): whatever one family
 writes, the other reviews. `[B]` `.agents/harness-models.json` holds this table's
 models for the hosts the project runs (`templates/harness-models.json`, re-derived
-from each host's CLI). `scripts/harness-host.mjs` names the host and reads it; its
+from each host's CLI). `harness run harness-host` names the host and reads it; its
 first line, `host codex · main gpt-6.1-sol high · second family claude`, is what the
 switch line's Model and Effort quote (`context.md`), and its `HAZARD` lines name an
 effort above `high`, a second family that cannot run, and a host with no models.
@@ -695,7 +711,7 @@ an Opus reviewer.
 own model, which beats the session's — without an override, the highest-risk unit
 silently gets the cheapest reviewer.
 
-`[M]` **Every generated agent file pins `effort: high` in its frontmatter.** An agent
+`[M]` **Every plugin agent pins `effort: high` in its frontmatter.** An agent
 file's `effort:` beats the session's level; without it, a session raised to `max`
 reaches every reviewer. **Never leave the main session at `xhigh` or `max`**: raise it
 for one hard question, then lower it (`rules.md` §1 › Cost).

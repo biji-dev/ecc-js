@@ -200,7 +200,7 @@ Copy-Item -Recurse rules/typescript "$HOME/.claude/rules/"
 /plugin list ecc@ecc
 ```
 
-**完成！** 你现在可以使用 36 个代理、146 个技能和 66 个命令。
+**完成！** 你现在可以使用 41 个代理、152 个技能和 66 个命令。
 
 ### multi-* 命令需要额外配置
 

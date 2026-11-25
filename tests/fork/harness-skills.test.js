@@ -616,13 +616,13 @@ test("the record and Gate 2 measure a deliverable from its own start, and Gate 2
 
 test("the step markers name the done command, tell review-gate's rounds from a step's, and keep an eleven-step install's own ids", () => {
   const runner = squashed('reference/runner.md');
-  assert.ok(runner.includes('so `done` (`node scripts/unit-step.mjs <unit> <step> done`) is needed only after the last step and before a stop'), 'runner.md does not give the done command');
+  assert.ok(runner.includes('so `done` (`harness run unit-step <unit> <step> done`) is needed only after the last step and before a stop'), 'runner.md does not give the done command');
   const core = fs.readFileSync(path.join(TEMPLATES, 'scripts', 'lib', 'unit-step-core.mjs'), 'utf8');
   assert.ok(core.includes("export const EVENTS = ['start', 'done'];"), 'unit-step-core.mjs has no done event');
   assert.ok(runner.includes("review-gate counts fix rounds, not step rounds, so its `--round 1` runs inside step 8's round 2"), 'runner.md does not tell review-gate rounds from step rounds');
   assert.ok(runner.includes('keep their numbers, and those numbers are their step ids: in the markers, the dispatch tags and the ledger'), "an eleven-step install's numbers are not its step ids");
   assert.ok(runner.includes('Such an install reads this file\'s step numbers through the correspondence: "step 9" is its ship step.'), 'runner.md does not say how an eleven-step install reads its step numbers');
-  assert.ok(runner.includes('**The plain `node scripts/harness-due.mjs` runs once, at the end of the run**, never after each land'), 'the plain due-check does not run once, at the end of the run');
+  assert.ok(runner.includes('**The plain `harness due` runs once, at the end of the run**, never after each land'), 'the plain due-check does not run once, at the end of the run');
 });
 
 test('a Missed by harness that comes after the land gets a commit of its own, and the row is undated until then', () => {
@@ -631,7 +631,7 @@ test('a Missed by harness that comes after the land gets a commit of its own, an
   assert.ok(at9 >= 0, 'runner.md has no step 9 heading');
   const step9 = runner.slice(at9, runner.indexOf('**Step 10', at9));
   assert.ok(step9.includes('**A Missed that comes after the land** — the merge policy merged, and the owner spoke later — goes in a commit of its own that edits that row'), 'step 9 has no rule for a Missed after the land');
-  assert.ok(step9.includes('(under `SCOPE=repo` the guard refuses a mainline commit while any row is held)') && step9.includes("Until it is committed the row has no date, and the retro's digest says so (`learning.md`)"), "step 9's Missed rule does not say where it commits or what the retro shows");
+  assert.ok(step9.includes('(under `SCOPE=repo` the guard refuses a mainline commit while any row is held)') && step9.includes('Until it is committed the row has no date, and the daily note says so (`learning.md`)'), "step 9's Missed rule does not say where it commits or what the retro shows");
   const log = squashed('reference/log-format.md');
   assert.ok(log.includes('filled from what the owner volunteered at Gate 2, before the land commit, never asked as a question'), "log-format.md's Missed row does not say it is filled before the land commit");
   assert.ok(log.includes('One the owner volunteers after the land gets a commit of its own (`runner.md` › Step 9)'), "log-format.md's Missed row does not cover one that comes after the land");
@@ -696,9 +696,9 @@ test('scope-guard.md: the steps file is committed when the state file is, and st
   assert.ok(squashed('reference/scope-guard.md').includes('Committed when the state file is, at the same three points — where the project keeps its state files out of git, both stay on this machine — and kept after the unit lands'), 'scope-guard.md commits the steps file whatever the state file does');
 });
 
-test("learning.md: the digest is committed as written, and a row is dated by git blame -w with only the repository's ignore file, as retro-gather runs it", () => {
+test("learning.md keeps the retro digest out of the repository (v14), and a row is dated by git blame -w with only the repository's ignore file, as retro-gather runs it", () => {
   const learning = squashed('reference/learning.md');
-  assert.ok(learning.includes('**The digest is committed as the retro wrote it.**') && learning.includes("list `REPORTS_DIR` in the project formatter's ignore file (`.prettierignore` or its equivalent)"), "learning.md does not keep the digest out of the project's formatter");
+  assert.ok(learning.includes('**The digest stays out of the repository (v14).**') && learning.includes('`REPORTS.retro` in `harness-due-core` defaults to `null`'), 'learning.md does not keep the retro digest out of the repository');
   const at = learning.indexOf('**How a row gets its date.**');
   assert.ok(at >= 0 && learning.includes('› How a row gets its date)'), 'learning.md has no "How a row gets its date" paragraph for the retro to cite');
   const para = learning.slice(at, learning.indexOf('`[M]`', at));
@@ -739,7 +739,7 @@ function exported(rel, names, root = TEMPLATES) {
 }
 const cleanGit = { env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } };
 
-test("upgrade.md has a version row 13 for 2.2.3-js.16, and both skills, the manifest example and the upgrade's last step name its newest row", () => {
+test("upgrade.md has a version row 14 for 2.2.3-js.18, and both skills, the manifest example and the upgrade's last step name its newest row", () => {
   const text = upgradeMd();
   assert.match(text, /^\| 6 \| 2\.2\.3-js\.8 \| /m, 'the version table has no row 6 for 2.2.3-js.8');
   assert.match(text, /^\| 7 \| 2\.2\.3-js\.10 \| /m, 'the version table has no row 7 for 2.2.3-js.10');
@@ -773,7 +773,7 @@ test('v11: the owner key asks on Claude Code, a claim hears only what blocks it,
   assert.ok(squashed('reference/harness-targets.md').includes('it refuses, ending `` The owner runs it: `! <the command>` ``'), "harness-targets.md does not give the owner key's refusal");
   const runner = squashed('reference/runner.md');
   for (const part of [
-    'prints only what blocks the claim: `DUE preflight` and `WAIT`.',
+    'prints only what blocks the claim: `DUE preflight`, `WAIT` and `BUDGET`.',
     '`WAIT <unit> — …`, exit 1 with `--claim`: a harness unit while a product unit is held or parked',
     '**Never a unit, never mid-unit, never the reason to pause one.**',
     '**Asks are the run\'s last action.**',

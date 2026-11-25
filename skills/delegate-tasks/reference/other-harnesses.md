@@ -1,21 +1,22 @@
 # delegate-tasks on other agents
 
 The method is the same everywhere — triage, the slicing table, specs, the spec
-check, order and waves, fence check, command gates run separately, at most three
-fenced fix rounds, a per-slice reviewer on another model, integration by the session
-that wrote the specs. Only the execution engine changes.
+check, order and waves, fence check, command gates run separately, two fenced fix
+rounds and then the scope is cut, a per-slice reviewer on another model, integration
+by the session that wrote the specs. Only the execution engine changes.
 
 ## Dispatch, by host
 
 | | Claude Code | Codex | ZCode |
 |---|---|---|---|
 | judgment · bounded model | Opus · Sonnet | gpt-6.1-sol · gpt-6-luna | GLM-5.3 · GLM-5.3-Flash |
-| a builder (Build, Fix, Control) | one Agent call per spec, `model` and `effort: "high"` passed | per spec, the brief on stdin: `codex-run implement-cold` in a harness, `codex exec -s workspace-write` standalone (below); a `.codex/agents/<name>.toml` subagent carries `model` and `model_reasoning_effort` | a dynamic workflow, `subagent_model` (below) |
-| a check (Check, Plan) | an Agent call with `tools: Read, Grep, Glob` | `codex-run lane-a` or `investigate` in a harness, `codex exec -s read-only` standalone: a TOML agent bounds no sandbox | a workflow agent; `tools` is not enforced, so spot-check its citations |
+| a builder (Build, Fix, Control) | one Agent call per spec, `model` and `effort: "high"` passed | per spec, the brief on stdin: `harness run codex-run implement-cold` in a harness, `codex exec -s workspace-write` standalone (below); a `.codex/agents/<name>.toml` subagent carries `model` and `model_reasoning_effort` | a dynamic workflow, `subagent_model` (below) |
+| a check (Check, Plan) | an Agent call with `tools: Read, Grep, Glob` | `harness run codex-run lane-a` or `investigate` in a harness, `codex exec -s read-only` standalone: a TOML agent bounds no sandbox | a workflow agent; `tools` is not enforced, so spot-check its citations |
 | the second family | Codex, through `codex-run` | Claude, through `claude-run` (read-only) | Codex, through `codex-run`; Claude, through `claude-run`, when Codex is out |
 
-In a harness the models are `.agents/harness-models.json`'s, and
-`node scripts/harness-host.mjs` prints the host's line. Kimi's form is the last section.
+In a harness the models are the host's `$HARNESS_HOME/host.json` (a repository
+overrides them in `.agents/harness.json` `models`), and `harness run harness-host`
+prints the host's line. Kimi's form is the last section.
 
 ## ZCode — dynamic workflow
 
@@ -68,7 +69,8 @@ function ask(spec: string): string {
     `Read ${spec} and implement it exactly. Read every source file it references first. ` +
     `Run each acceptance command in the spec and fix until they pass — never report a check ` +
     `you did not run. Edit only the spec's Files list. Do not commit. Run only the spec's own ` +
-    `commands, not the whole suite. If the spec contradicts the code or is missing something, ` +
+    `commands, not the whole suite. No image pulls or builds, no container daemon, volume, ` +
+    `network or system commands, no global installs. If the spec contradicts the code or is missing something, ` +
     `set status "blocked" and explain instead of guessing.`
   );
 }
@@ -107,7 +109,7 @@ const gateAll = async () => {
 // which would widen the fence by exactly the files a builder strayed into
 const FENCE = ["src/orders/export.ts", "src/api/orders.ts"];
 let g = await gateAll();
-for (let round = 1; round <= 3 && g.some((x) => x.r.exitCode !== 0); round++) {
+for (let round = 1; round <= 2 && g.some((x) => x.r.exitCode !== 0); round++) {
   const red = g.filter((x) => x.r.exitCode !== 0)
     .map((x) => `$ ${x.cmd}\n${(x.r.stdout + "\n" + x.r.stderr).slice(-4000)}`) // tsc and turbo print errors to stdout
     .join("\n\n");

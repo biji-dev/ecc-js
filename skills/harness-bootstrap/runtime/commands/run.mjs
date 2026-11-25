@@ -7,13 +7,14 @@
  * exit code (1 when a signal ended it). It never imports the script: several act only as the entry
  * script, and some run at import. While the child runs, SIGINT and SIGHUP (which a terminal sends to
  * the child as well) are ignored here, and SIGTERM is forwarded, so the child's code is the one seen.
+ * The child gets the caller's NODE_* back from the shim's HARNESS_CALLER_NODE_* (callerNodeEnv, DEC-34).
  *
  * exit: the child's; 2 with one line on stderr for no script, a name that is not [a-z][a-z0-9-]*,
  * or a name with no templates/scripts/<script>.mjs. --help lists the scripts.
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnFile } from '../lib/spawn.mjs';
+import { callerNodeEnv, spawnFile } from '../lib/spawn.mjs';
 
 const NAME = /^[a-z][a-z0-9-]*$/;
 const USAGE = 'usage: harness run <script> [args...]';
@@ -43,5 +44,6 @@ export async function run(argv, ctx) {
     process.stderr.write(`harness run: no script ${script} (templates/scripts/${script}.mjs is not in ${ctx.runtimeDir})\n`);
     return 2;
   }
-  return spawnFile(file, args, { cwd: ctx.top || process.cwd(), label: `harness run: ${script}` });
+  // The script runs product code (run-counted's test runner, a deploy list): the caller's NODE_* comes back (DEC-34).
+  return spawnFile(file, args, { cwd: ctx.top || process.cwd(), env: callerNodeEnv(), label: `harness run: ${script}` });
 }

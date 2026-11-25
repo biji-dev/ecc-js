@@ -16,27 +16,35 @@ evidence, which a later session does not have. A process lesson is not a vendor
 skill; it goes in the harness log.
 
 `[M]` If a skill for that vendor already exists, **append** a section rather than
-creating a second one. The origin's skills grew task by task.
+creating a second one. The origin's skills grew task by task. A new fact about a
+library the plugin covers (› Where) is one line in `docs/harness/upstream-notes.md`
+(`where: template`, its pasted output the evidence), never a project unit; the
+weekly harness round adds it to the plugin skill (`learning.md` › Phase F).
 
 ## Where
 
-`[M]` `.agents/skills/<vendor>-traps/SKILL.md`, with the Claude Code symlink
-(`harness-targets.md`). Project-local — it names this project's versions.
+`[M]` **Library traps ship in the plugin, merged by library:** `ecc:bun-traps`,
+`ecc:drizzle-traps`, `ecc:postgres-traps`, `ecc:tanstack-traps`, `ecc:pnpm-traps`
+and `ecc:hono-traps`. Each lists the packages it covers in `metadata.packages` and
+the versions its facts were measured on in `metadata.tested`. A library goes there
+at three or more harnessed repositories (v14: drizzle 7, postgres 6, hono 6,
+tanstack 5, pnpm 5, bun 3), scrubbed of project names, through the weekly harness
+round; never by `/ecc:learn-eval` into `~/.claude/skills/`, which checks neither.
 
-`[M]` **Passed by path, never left to be found.** The coordinator names each trap
+`[M]` **A project-local trap skill stays only** for a library in fewer than three
+installs, or for facts about this project's own use of a library: its schema, its
+wrappers, a version it pins for a reason. It lives at
+`.agents/skills/<vendor>-traps/SKILL.md`, with the Claude Code symlink
+(`harness-targets.md`). The daily note flags a new one that names only a library.
+
+`[M]` **Passed by name, never left to be found.** The coordinator names each trap
 skill whose library or tool a slice touches on the brief's `Traps:` line
-(`runner.md` › Step 2). One project does: 14 briefs named one and agents read them 45
-times, while the four user-global vendor skills, which no brief named, were invoked
-0 times and read once (2026-10-05 to 26). `metadata.packages` lists the package
-names the skill covers, so matching a slice's packages to its traps is a lookup.
-
-`[M]` **User-global only where earned:** when the library is in three or more
-harnessed repositories and every one of them passes the skill by path. Libraries in
-three or more of nine installs (2026-10-26): drizzle-kit (7), postgres (6),
-tanstack-query (5), pnpm (5) and bun (3). A skill moves there through Phase F
-(`learning.md`, the *vendor trap* class) with its measured versions, never by
-`/ecc:learn-eval` straight into `~/.claude/skills/`, which checks neither
-condition; the four it wrote are the four no brief named.
+(`runner.md` › Step 2): `Traps: ecc:postgres-traps, ecc:drizzle-traps`, a
+project-local one by its path. Matching packages to `metadata.packages` is a lookup.
+> Origin: in one project 14 briefs named a trap skill and agents read them 45 times,
+> while the four user-global vendor skills, which no brief named, were invoked 0
+> times and read once (2026-10-05 to 26). Those four are now parts of the bun,
+> postgres and hono skills, named on briefs like the rest.
 
 ## Shape
 
@@ -45,8 +53,9 @@ condition; the four it wrote are the four no brief named.
 name: <vendor>-traps
 description: "Use when <the command or symptom, in the words someone would search>. Measured cases: <one phrase each>."
 metadata:
-  origin: task-run
+  origin: task-run # ecc-js for a plugin skill
   packages: [<package>, <package>] # what a brief's Traps: line is matched against
+  tested: { <package>: ["<version>"] } # the versions each fact was measured on
 ---
 
 # <vendor>: <the headline trap>

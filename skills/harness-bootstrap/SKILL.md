@@ -45,26 +45,26 @@ use the folder this `SKILL.md` was read from.
 
 | Phase | Read |
 |---|---|
-| 0 · detect, upgrade | run `scripts/harness-status.js`; `reference/upgrade.md` when it reports an install; then the reference each proposed row's fix names, and the Phase C core table (for `missing` rows) |
+| 0 · detect, upgrade | run `scripts/harness-status.js`, and `harness migrate --dry-run` where the runtime is installed; `reference/upgrade.md` when either reports an install; then the reference each proposed row's fix names, and the Phase C core table (for `missing` rows) |
 | A · assess, route | the table below; `harness-targets.md` (agents), `scope-guard.md` (id prefixes), `commit-guard.md` (`SCOPE`); `foundation.md` when nothing is built yet |
 | B · policy, risk map, merge policy | `reference/policy-derivation.md`; the merge default in `gate-design.md`; the marker syntax in `upgrade.md` |
-| C · generate | `templates/agents-rules.md`, `rules.md`, `gate-design.md`, `runner.md`, `scope-guard.md`, `conformance-auditor.md`, `blast-radius-auditor.md`, `claim-auditor.md`, `commit-guard.md`, `log-format.md`, `context.md`, `harness-targets.md`, `hygiene.md`, `intake.md` |
+| C · install, bind | `runtime/schema/harness.schema.json`, `templates/agents-rules.md`, `rules.md`, `gate-design.md`, `runner.md`, `scope-guard.md`, `conformance-auditor.md`, `blast-radius-auditor.md`, `claim-auditor.md`, `commit-guard.md`, `log-format.md`, `context.md`, `harness-targets.md`, `hygiene.md`, `intake.md` |
 | C · optional | `cross-model.md`, `preflight.md`, `sweep.md`, `segment.md`, `machine.md` |
-| E · growth | `vendor-skill.md`, `learning.md` |
+| E · growth | `vendor-skill.md`, `learning.md` › The iteration review |
 | F · across projects | `learning.md` › Phase F |
 
 Every reference line is marked **`[M]` mechanism** — ship it — or **`[B]`
 binding** — re-derive it from this project. Generating means writing files that
 name **this** project's real paths, commands and column names inline, and stamps
 each template's `generated YYYY-MM-DD` header with the day it ran (an upgrade's
-merge keeps the stamp the install has). Never an indirection layer: the runners
-work partly because the format is literally in the instructions, and an adapter is
-a place to guess wrong.
+merge keeps the stamp the install has). Since v14 the code is shared and the facts
+are bindings, still named literally: never an adapter of the project's own.
 
 ### Who orchestrates
 
-The generated **runner skill** holds the sequence and the **main session** (the
-judgment model) coordinates it: tier, gates, plan, slicing, briefs, triage, scope guard, commits.
+The **runner** (the runtime's `runner.md` with the project page) holds the sequence,
+and the **main session** (the judgment model) coordinates it: tier, gates, plan,
+slicing, briefs, triage, scope guard, commits.
 It hands every bounded segment — slices, fixes, review and audit fan-outs,
 countable inventories — to the **`delegate-tasks`** skill, whose gates are commands,
 never claims. On Full, the review fan-out may run as the project's **review
@@ -270,62 +270,72 @@ Never-auto policy: DRAFT — owner has not reviewed
 **Do not commit it**, and stop. The owner reads it and changes the line to
 `REVIEWED <YYYY-MM-DD>`. A policy adopted without being read is not a policy.
 
-### Phase C — Generate
+### Phase C — Install the runtime, write the bindings
 
 **Refuse while the policy line says `DRAFT`.** Then read the Phase C references and
-write these into the project, naming every path in the report. Defaults are for
-Claude Code; `harness-targets.md` gives the Codex, ZCode and Kimi forms.
+write what the first core table names, naming every path in the report. Defaults
+are for Claude Code; `harness-targets.md` gives the Codex, ZCode and Kimi forms.
 
-**Core — every install:**
+**The runtime, once per host.** Since v14 the harness's code lives once per host, in
+user scope. `node <skill dir>/runtime/harness.mjs install` copies this skill without
+its tests to `$HARNESS_HOME/runtime/<version>/` (default `~/.agents/harness`), points
+`current` at it, writes the `harness` shim on PATH, the host file (each role's model)
+and the registry of repositories, wires the hooks into each agent host's user settings, writes
+Codex's agent files, schedules the iteration review and removes the old weekly retro
+job: `INSTALLED <version> current`. `harness doctor` ends `DOCTOR OK` or one `DOCTOR
+FAIL <check>` line per failure; `harness rollback` points `current` back. A host that
+passes doctor skips this. The repository calls `harness <command>` at its top, and a
+template script as `harness run <script>`.
+
+**Core — what every install writes:**
 
 | File | From | Notes |
 |---|---|---|
-| `AGENTS.md` — generated sections between `harness:begin`/`harness:end` markers (block ids in `upgrade.md`) | `templates/agents-rules.md` (the rules block, copied), `harness-targets.md`, Phase B | rules (rule + why + link) · the stakes line, policy, risk map and the `merge` block (the merge policy and the standing grant) · the `run` pointer · the "do not adopt" list · the project's commands. The earned slots — Hot-small and tripwire numbers empty, the milestone cap at its starting figure — go in their own `earned` block of kind `reviewed`, so filling one never marks a generated block edited |
-| `.agents/skills/task-runner/process.md` — the run's blocks, same markers | `gate-design.md`, `scope-guard.md`, `context.md` (`harness-targets.md` › The run's blocks) | task types · tiers · gate table on the risk map and policy · owner stops · the scope guard (Scope block, scope classes, drift check, quote-or-delete, the state-file convention) · the no-hand-off context rule · specialist triggers · model and effort routing (`models`) |
+| `.agents/harness.json`, the bindings | `runtime/schema/harness.schema.json`, Phases A and B, `harness-targets.md` | only the values that differ from the defaults, at most 150 lines and the guard's part 50: `project`, `home` (the one host the repository lives on), `mainline`, `registry`, `idPattern`, `gates`, `precommit` (a command under 2 minutes, never the full suite), `budgets` (`fullMin` 15 and `scopedMin` 3 by default), `paths` (`critical` from the risk map, `product`, `records`, `scoped`), `dirs`, `log`, `guard`, `models` only where the repository must differ from the host, and `bindings` for any other `[B]` name, by module. `harness bindings --check` prints `BINDINGS OK <source>` or `BINDINGS FAIL <n>` |
+| `AGENTS.md` — generated sections between `harness:begin`/`harness:end` markers (block ids in `upgrade.md`) | `templates/agents-rules.md` (the rules block, copied), `harness-targets.md`, Phase B | rules (rule + why + link) · the stakes line, policy, risk map and the `merge` block (the merge policy and the standing grant) · the pointer block, to the project page and the runtime's runner · the "do not adopt" list · the project's commands. The earned slots — Hot-small and tripwire numbers empty, the milestone cap at its starting figure — go in their own `earned` block of kind `reviewed`, so filling one never marks a generated block edited |
 | `docs/harness/rule-origins.md` | `rules.md` §1 | every shipped rule's full origin |
-| `CLAUDE.md` | `harness-targets.md` | line 1 `@AGENTS.md`, then only Claude specifics: model map, agents, skills, hooks. An existing `CLAUDE.md` keeps its project text; moving it to `AGENTS.md` is a proposal to the owner, never part of the install |
-| `.agents/skills/task-runner/SKILL.md`, with a committed relative symlink at `.claude/skills/task-runner` (a copy where the project refuses committed symlinks, `harness-targets.md`) | `runner.md` | the sequence with this project's front-end(s), bound to its plan or change documents. Edit the real file, never through the link |
-| `.claude/agents/plan-conformance-auditor.md` | `conformance-auditor.md` | lane A · `model: sonnet`, `effort: high`, `tools: Read, Grep, Glob`; states its bound |
-| `.claude/agents/blast-radius-auditor.md` | `blast-radius-auditor.md` | lane B's fallback when the second family is unavailable · `model: opus`, `effort: high`, `tools: Read, Grep, Glob` |
-| `.claude/agents/claim-auditor.md` | `claim-auditor.md` | lane C · `model: opus`, `effort: high`, `tools: Read, Grep, Glob, Bash`; the step 8c audit is dispatched on Sonnet, Full with critical code only; behaviour claims only, one round; states that it sabotages only in a worktree of its own and restores |
-| `.claude/agents/implementer.md` | `runner.md` | `model: opus` default, `sonnet` passed for cold slices, `effort: high`, `autoCompactWindow: 250000` |
-| every generated agent file | `context.md` | the **Tool discipline** section, verbatim |
-| `scripts/review-gate.mjs` + `scripts/lib/review-gate-core.mjs` + its test and golden matrix | `templates/scripts/review-gate.mjs`, `templates/scripts/lib/review-gate-core.mjs`, `templates/scripts/lib/review-gate-core.test.mjs`, `templates/scripts/lib/review-gate.golden.json` (the test reads it; `REVIEW_GATE_GOLDEN=write` regenerates it after a reviewed routing change) | names the reviewers at each review point (`gate-design.md` › Review lineup, Fix rounds); `--writer` names the role that wrote the diff, on the host `harness-host-core.mjs` detects (the harness-host row). Bind `CRITICAL` and `TRIGGERS` from the risk map — unbound, it says so in every result line — and `HARNESS` to the harness's own scripts and records (`--tier harness`, `runner.md` › The harness lane); `GUARDS` lists the paths only the owner merges |
-| `scripts/docs-drift.mjs` + `scripts/lib/docs-drift-core.mjs` + its test | `templates/scripts/docs-drift.mjs`, `templates/scripts/lib/docs-drift-core.mjs`, `templates/scripts/lib/docs-drift-core.test.mjs` | step 8a's stale-doc list; bind `DOC_GLOBS` to the doc tree |
-| `scripts/unit-step.mjs` + `scripts/lib/unit-step-core.mjs` + its test | `templates/scripts/unit-step.mjs`, `templates/scripts/lib/unit-step-core.mjs`, `templates/scripts/lib/unit-step-core.test.mjs` | each runner step's start and end, one line each in the unit's steps file beside its state file (`runner.md` › Step markers); bind `STEPS_DIR` to the state file's directory, and `MAIN_CHECKOUT_STEPS` to the runner's resume, claim and teardown steps |
-| `scripts/unit-record.mjs` + `scripts/lib/unit-record-core.mjs` + its test | `templates/scripts/unit-record.mjs`, `templates/scripts/lib/unit-record-core.mjs`, `templates/scripts/lib/unit-record-core.test.mjs` | step 8b's record fields and the log row, from git, the state file and the steps file (`scope-guard.md` › the state file's shape) |
-| `scripts/unit-cost.mjs` + `scripts/lib/unit-cost-core.mjs` + its test | `templates/scripts/unit-cost.mjs`, `templates/scripts/lib/unit-cost-core.mjs`, `templates/scripts/lib/unit-cost-core.test.mjs` | the log's Cost cell — the unit's Claude cost from its transcripts and the second family's meter from its ledger (`log-format.md`); with `--times` and `--by-step`, where the time and money went; bind the price table and the dollars-per-percent calibration |
-| `scripts/retro.mjs` + `scripts/lib/retro-core.mjs` + `scripts/lib/retro-gather.mjs` + its test | `templates/scripts/retro.mjs`, `templates/scripts/lib/retro-core.mjs`, `templates/scripts/lib/retro-gather.mjs`, `templates/scripts/lib/retro-core.test.mjs` | the week's digest, committed under retro-core's `REPORTS_DIR` (default `docs/harness/reports/`): KPIs against the four weeks before, outliers, where the money went by step, friction, the queue, at most five candidates (`learning.md` › The retro); bind the paths, the extra log columns, the outlier rule and the step words |
-| `scripts/harness-due.mjs` + `scripts/lib/harness-due-core.mjs` + its test | `templates/scripts/harness-due.mjs`, `templates/scripts/lib/harness-due-core.mjs`, `templates/scripts/lib/harness-due-core.test.mjs` | the due-checks (`runner.md` › Due-checks): at step 0, `--claim` prints only what blocks the claim, a missing preflight for the row that opens a phase (`DUE preflight`) and a harness unit while a product unit is held or parked (`WAIT`; `--owner` on the owner's word); once, at the end of the run, owed owner input, the parked inbox, a unit past its size, a report due (never a unit), the asking kinds and the digest each print (`OWED`, `INBOX`, `SPLIT`, `REPORT`, `ASK`, `DIGEST`); bind `MAIN`, `REGISTRY` (the guard's), `STATE_DIR`, the paths, `REPORTS`, `PHASE_OF`, `COMMANDS`, `CADENCE` and the limits |
-| `scripts/deploy-list.mjs` + `scripts/lib/deploy-list-core.mjs` + its test | `gate-design.md` › The deploy list, `templates/scripts/deploy-list.mjs`, `templates/scripts/lib/deploy-list-core.mjs`, `templates/scripts/lib/deploy-list-core.test.mjs` | the owner's deploy checkpoint: every never-auto land commit between the live commit and the one to deploy, from their `Never-auto:` trailers, with each landing, review and audit line, then the critical paths the range touched |
-| `scripts/lib/run-sources.mjs` | `templates/scripts/lib/run-sources.mjs` | where a run's transcripts, a Codex host's threads and the two run ledgers are, for `unit-cost.mjs` and `retro.mjs`; bind `LEDGER_DIR` as `codex-run.mjs` does and `CLAUDE_LEDGER_DIR` as `claude-run.mjs` does |
-| `scripts/estimate.mjs` + `scripts/lib/estimate-core.mjs` + its test | `templates/scripts/estimate.mjs`, `templates/scripts/lib/estimate-core.mjs`, `templates/scripts/lib/estimate-core.test.mjs` | Gate 1's estimate — p25–p75 ranges from the log, "no history" below three rows (`log-format.md` › Estimates); bind the log's column names |
-| `scripts/intake.mjs` + `scripts/lib/intake-core.mjs` + its test | `templates/scripts/intake.mjs`, `templates/scripts/lib/intake-core.mjs`, `templates/scripts/lib/intake-core.test.mjs` | the Intake type: `--check` holds a drafted request to the owner sheet's properties, and `--gate1` makes unit 1's Gate 1 automatic while its approval still matches the claim (`intake.md`); bind `STRAY` |
-| `scripts/harness-host.mjs` + `scripts/lib/harness-host-core.mjs` + its test, and `.agents/harness-models.json` | `gate-design.md` › Model and effort, `harness-targets.md`, `templates/scripts/harness-host.mjs`, `templates/scripts/lib/harness-host-core.mjs`, `templates/scripts/lib/harness-host-core.test.mjs`, `templates/harness-models.json` | names the host and each role's model on it, once a session (`runner.md` › Step 0); its `HAZARD` lines name an effort above `high`, a second family that cannot run, and a host with no models. The models file lists only the hosts the project runs (drop the template's others), each model re-derived from that host's CLI |
-| `.codex/agents/<name>.toml` for each generated agent, where Codex is a target | `harness-targets.md` › Codex | `name`, `description`, the agent's brief as `developer_instructions`, `model` and `model_reasoning_effort` from the models file; no `sandbox_mode`, which a TOML cannot bound |
+| `CLAUDE.md` | `harness-targets.md` | line 1 `@AGENTS.md`, then only Claude specifics: model map, the plugin agents' names, skills. An existing `CLAUDE.md` keeps its project text; moving it to `AGENTS.md` is a proposal to the owner, never part of the install |
+| `.agents/skills/task-runner/SKILL.md`, the project page, with a committed relative symlink at `.claude/skills/task-runner` (a copy where the project refuses committed symlinks, `harness-targets.md`) | `runner.md` | at most 80 lines: the plan or change documents, the id shape, the product rules, and one pointer to the runtime's runner (`$HARNESS_HOME/runtime/current/reference/runner.md`), which holds the sequence. `harness migrate --check` measures it. Edit the real file, never through the link |
+| `.githooks/pre-commit`, `.githooks/pre-merge-commit`, `.githooks/reference-transaction` **and** `.githooks/pre-push`, with `core.hooksPath` naming `.githooks` | `commit-guard.md`, `templates/harness-guard.sh`, `templates/scripts/lib/harness-guard.test.mjs` | four stubs of a few lines that hand each hook to `harness git-hook <name>`; a project's own hook goes beside its stub as `<name>.local`. On a host without the runtime a stub passes on a branch, and refuses a commit or move of the mainline with `install the harness runtime: harness install`; the owner form still passes. The guard's code, its tests and the landing check are the runtime's |
 | `.claude/registry.md` | `commit-guard.md` | the lock, with markers and a header row; gitignored; a `Worktree` column under `SCOPE=checkout`. Exclude it from the formatter |
-| `.githooks/pre-commit`, `.githooks/pre-merge-commit` **and** `.githooks/reference-transaction` (the same script) + `git config core.hooksPath "$(git rev-parse --show-toplevel)/.githooks"`, + `scripts/lib/harness-guard.test.mjs` | `commit-guard.md`, `templates/harness-guard.sh`, `templates/scripts/lib/harness-guard.test.mjs` | or chain into husky/lefthook. Set `SCOPE` and `ID_PATTERN`; the test runs the installed guard in throwaway repos, with `IDS` bound to every plan id (the id self-test, `commit-guard.md`) and `GUARD` to where it is installed. Its landing check runs the mainline's committed `scripts/review-gate.mjs` and `scripts/lib`, so commit them with it |
-| `.claude/hooks/command-guard.mjs` + settings entry + `scripts/lib/command-guard.test.mjs` | `harness-targets.md`, `templates/command-guard.mjs`, `templates/scripts/lib/command-guard.test.mjs` | refuses `--no-verify`, hook-path overrides, mainline force-pushes, a fast-forward merge onto the mainline, a git command that changes a host variable, a background wait no timeout bounds, a FULL verify in a subagent and a `&`-backgrounded Codex run, by parsing; turns the owner key and a deploying push into a permission prompt where it can ask, and refuses any other line that sets `HARNESS_LANDING` (`commit-guard.md` › The owner key); set `HOOKS_DIR`; a rule added to `EXTRA_RULES` gets its own case in the test |
-| `.claude/hooks/leftover-processes.mjs` + settings entries on SessionStart, Stop and UserPromptSubmit, each `"timeout": 30`, on every Claude Code install | `machine.md`, `harness-targets.md`, `templates/leftover-processes.mjs` | reaps orphaned and runaway shells, reports stuck tool shells, lists listeners, notifies a full disk; bind `WORKTREES`, `MACHINE_WIDE`, `REAP_MINUTES`, `LISTEN_HOURS`, `STUCK_MINUTES`, `DISK_NOTICE_GB` and `KEEP` |
-| `.claude/hooks/edit-guard.mjs` + settings entry, and `.codex/hooks.json` where Codex runs, + `scripts/lib/edit-guard.test.mjs` | `harness-targets.md`, `templates/edit-guard.mjs`, `templates/scripts/lib/edit-guard.test.mjs` | refuses an agent's edit of an env file or of installed packages, reading the paths from the hook's stdin on both hosts; bind `PROTECTED`, and the test's `REFUSED` and `ALLOWED` with it |
-| `scripts/check-agent-docs.mjs` + `scripts/lib/check-agent-docs.test.mjs`, run as a gate | `harness-targets.md`, `templates/scripts/check-agent-docs.mjs`, `templates/scripts/lib/check-agent-docs.test.mjs` | budgets ratcheted from today's sizes · `--rules-for` for briefs · the test is slow: a `full`-level gate |
 | the harness log, `docs/harness/log.md` | `log-format.md` | **the engine** — headers only, no seeded medians |
 | the follow-ups doc and the decision log | `scope-guard.md` | scaffolds at their default paths |
-| `.gitignore` entries | `runner.md`, `commit-guard.md` | `.claude/registry.md`, `.review-work/`, and `.codex-runs/` or `.claude-runs/` with each wrapper |
+| `docs/harness/upstream-notes.md` | `learning.md` › Phase F | one line per harness finding, in the line format there; the weekly `harness check` reads it, and it is never a queue |
+| `.gitignore` entries | `runner.md`, `commit-guard.md` | `.claude/registry.md`, `.review-work/`, and `.codex-runs/` or `.claude-runs/` with each wrapper, and `.agents/harness/daily/` for the daily note's copy |
 | `.gitattributes` entries | `commit-guard.md` › Record docs merge by union | `<LOG> merge=union` for the harness log and each other append-only log (`[B]` the paths), never the follow-ups doc or a plan |
 | `CODEOWNERS` + branch protection, where the platform supports it | Phase B | never-auto categories as required-review paths |
-| `.agents/harness-manifest.json` — **last** | `upgrade.md` | every entry with its kind, hashes taken after the formatter; `"stage": "foundation"` until the flip (`foundation.md`) |
 
-**Per mode:** plan mode binds the runner to the plan's path, columns and id
-pattern (`ID_PATTERN`, checked against the plan's real ids). Change mode binds it
-to the change-request and milestone documents — the project's own home for them,
-else `docs/changes/<unit>.md` — puts each unit's plan and state file at
+**Core — what the runtime provides.** Each of these was a copy in the repository up
+to v13; now the host holds it and the bindings feed it:
+
+| File | From | Notes |
+|---|---|---|
+| `.agents/skills/task-runner/process.md` — the run's blocks | `gate-design.md`, `scope-guard.md`, `context.md` (`harness-targets.md` › The run's blocks) | the runner's now; their project values are bindings and the page. A new install writes none, and an upgrade folds an old one into the page |
+| `.claude/agents/plan-conformance-auditor.md`, `blast-radius-auditor.md`, `claim-auditor.md`, `implementer.md`, and every generated agent file | `conformance-auditor.md`, `blast-radius-auditor.md`, `claim-auditor.md`, `runner.md`, `context.md` | plugin agents, with no per-install copy: `ecc:plan-conformance-auditor` (lane A, Sonnet), `ecc:blast-radius-auditor` (lane B's fallback, Opus), `ecc:claim-auditor` (lane C on Opus; the step 8c audit is dispatched on Sonnet, Full with critical code only; behaviour claims only, one round; it states that it sabotages only in a worktree of its own and restores), `ecc:implementer` (Opus by default, Sonnet passed for cold slices, `autoCompactWindow: 250000`) and `ecc:crosscheck-auditor` (lanes B and C in one, for a change install). Each pins `effort: high`, carries the **Tool discipline** section and reads the project's facts from the bindings, `AGENTS.md` and the page. ZCode has no user agents, so a ZCode install keeps per-repository copies |
+| `.codex/agents/<name>.toml` for each agent, where Codex is a target | `harness-targets.md` › Codex | `harness install` writes `~/.codex/agents/<name>.toml` for each own agent: `name`, `description`, the agent's brief as `developer_instructions`, `model` and `model_reasoning_effort` from the host file; no `sandbox_mode`, and no `ecc:` in the name |
+| `scripts/review-gate.mjs` + `scripts/lib/review-gate-core.mjs` + its test and golden matrix | `templates/scripts/review-gate.mjs`, `templates/scripts/lib/review-gate-core.mjs`, `templates/scripts/lib/review-gate-core.test.mjs`, `templates/scripts/lib/review-gate.golden.json` | `harness review-gate`: the reviewers at each review point (`gate-design.md` › Review lineup, Fix rounds) and the landing check. Bind `CRITICAL` (`paths.critical`) and `TRIGGERS` from the risk map, `HARNESS` to the harness's own paths and records, and `GUARDS` to the paths only the owner merges; unbound, it says so in every result line |
+| `scripts/docs-drift.mjs`, `unit-step.mjs`, `unit-record.mjs`, `unit-cost.mjs`, `estimate.mjs`, `intake.mjs`, `deploy-list.mjs` and `check-agent-docs.mjs`, each with its core and test | `gate-design.md` › The deploy list, `templates/scripts/docs-drift.mjs`, `templates/scripts/lib/docs-drift-core.mjs`, `templates/scripts/lib/docs-drift-core.test.mjs`, `templates/scripts/unit-step.mjs`, `templates/scripts/lib/unit-step-core.mjs`, `templates/scripts/lib/unit-step-core.test.mjs`, `templates/scripts/unit-record.mjs`, `templates/scripts/lib/unit-record-core.mjs`, `templates/scripts/lib/unit-record-core.test.mjs`, `templates/scripts/unit-cost.mjs`, `templates/scripts/lib/unit-cost-core.mjs`, `templates/scripts/lib/unit-cost-core.test.mjs`, `templates/scripts/estimate.mjs`, `templates/scripts/lib/estimate-core.mjs`, `templates/scripts/lib/estimate-core.test.mjs`, `templates/scripts/intake.mjs`, `templates/scripts/lib/intake-core.mjs`, `templates/scripts/lib/intake-core.test.mjs`, `templates/scripts/deploy-list.mjs`, `templates/scripts/lib/deploy-list-core.mjs`, `templates/scripts/lib/deploy-list-core.test.mjs`, `templates/scripts/check-agent-docs.mjs`, `templates/scripts/lib/check-agent-docs.test.mjs` | `harness run <script>`. Bind in `bindings.<module>` what each names: `DOC_GLOBS`; `STEPS_DIR` (`dirs.steps`) and `MAIN_CHECKOUT_STEPS`; the log's column names; the price table and the dollars-per-percent calibration; `STRAY`; the agent-docs budgets, ratcheted from today's sizes, run as a `full`-level gate. The deploy list is still the owner's deploy checkpoint (`gate-design.md` › The deploy list) |
+| `scripts/retro.mjs` + `scripts/lib/retro-core.mjs` + `scripts/lib/retro-gather.mjs` + its test | `templates/scripts/retro.mjs`, `templates/scripts/lib/retro-core.mjs`, `templates/scripts/lib/retro-gather.mjs`, `templates/scripts/lib/retro-core.test.mjs` | `harness run retro --dry-run`, by hand, a source: the digest on stdout, never again committed under retro-core's `REPORTS_DIR` (default `docs/harness/reports/`) as up to v13, which a run without `--dry-run` or `--export` still writes (`learning.md` › The retro). The daily note and the week review replace it (Phase E) |
+| `scripts/harness-due.mjs` + `scripts/lib/harness-due-core.mjs` + its test | `templates/scripts/harness-due.mjs`, `templates/scripts/lib/harness-due-core.mjs`, `templates/scripts/lib/harness-due-core.test.mjs` | `harness due`, the due-checks (`runner.md` › Due-checks): at step 0, `--claim` prints only what blocks the claim (`DUE preflight`, `WAIT`; `--owner` on the owner's word); once, at the end of the run, `OWED`, `INBOX`, `SPLIT`, `REPORT`, `ASK`, `DIGEST` and the daily note's `ALARM` lines; bind `MAIN`, `REGISTRY`, `STATE_DIR`, the paths, `REPORTS`, `PHASE_OF`, `COMMANDS`, `CADENCE` and the limits |
+| `scripts/lib/run-sources.mjs` | `templates/scripts/lib/run-sources.mjs` | where a run's transcripts, a Codex host's threads and the two run ledgers are; bind `dirs.codexLedger` and `dirs.claudeLedger` |
+| `scripts/harness-host.mjs` + `scripts/lib/harness-host-core.mjs` + its test, and `.agents/harness-models.json` | `gate-design.md` › Model and effort, `templates/scripts/harness-host.mjs`, `templates/scripts/lib/harness-host-core.mjs`, `templates/scripts/lib/harness-host-core.test.mjs`, `templates/harness-models.json` | `harness host`, from the host file, `$HARNESS_HOME/host.json`, that `harness install` writes: each role's model, re-derived from that host's CLI; `HAZARD` lines as before (`runner.md` › Step 0) |
+| `.claude/hooks/command-guard.mjs`, `edit-guard.mjs` and `leftover-processes.mjs`, their settings entries and tests, and `.codex/hooks.json` | `harness-targets.md`, `machine.md`, `templates/command-guard.mjs`, `templates/edit-guard.mjs`, `templates/leftover-processes.mjs`, `templates/scripts/lib/command-guard.test.mjs`, `templates/scripts/lib/edit-guard.test.mjs` | `harness hook <name>`, wired once per host into the user settings by `harness install`, and a no-op outside a harness repository. The command guard is the generic guard (`commit-guard.md`): the hooks-off words, the habit rules, the owner form and one ask for a remote change; it fails open and logs. A project's own values go in `guard` |
+| `.agents/harness-manifest.json` | `upgrade.md` | none from v14: the bindings file is the record, and `harness migrate --apply` deletes an older install's manifest once its copies are gone |
+
+**Per mode:** plan mode binds the page to the plan's path, columns and id pattern
+(`idPattern`, checked against the plan's real ids). Change mode binds it to the
+change-request and milestone documents — the project's own home for them, else
+`docs/changes/<unit>.md` — puts each unit's plan and state file at
 `docs/plans/<unit>.md` and `docs/plans/<unit>.state.md`, matches registry rows by
-the `Branch` cell with `ID_PATTERN` empty (unless changes carry ids), and takes
+the `Branch` cell with `idPattern` empty (unless changes carry ids), and takes
 `SCOPE=checkout`, the default in both modes.
 
 **Optional — ask first, each where the project earns it.** The default is the
-answer when the owner just accepts:
+answer when the owner just accepts. Since v14 each is the runtime's: `harness
+install` wires the two session hooks (context-budget on Claude Code only),
+`run-gates.sh` runs as `harness gates` with the gate commands in `gates`, and the
+wrappers as `harness codex-run` and `harness claude-run`. Asking decides whether the
+project binds and uses each:
 
 | Component | From | Needs | Default |
 |---|---|---|---|
@@ -340,58 +350,51 @@ answer when the owner just accepts:
 | segment runner | `segment.md` | several independent low-risk tasks; 2 runs | no |
 
 **The project's own model wins on names.** Where its documents define agent roles
-and working rules, the generated runner, agents and gate table use those names and
+and working rules, the page, the bindings and the gate table use those names and
 cite those rules; a harness role with no counterpart is added and said so. The
 harness's docs (`docs/harness/`, `docs/plans/`) move wherever Phase A agreed when
 `docs/` is a governed set.
 
 **Fit the project's tooling.** Run the project's own lint, format and type check over
-the generated files before hashing, and every other check its CI runs, the gates
-`run-gates.sh` binds (one project's structural check refused a module outside every
-workspace and turned the mainline red on the new scripts). Where the harness's Node
-scripts break its config (a strict TypeScript lint with no Node globals; a type-aware
-lint: the `.mjs` files are in no tsconfig, so typescript-eslint's project service reads
-each as a parse error — scope `tseslint.configs.disableTypeChecked` to the harness's
-script paths, one project had 46 such errors; with nothing to run yet, the
-flip does this — `foundation.md`), add one block scoped to those
-paths; keep the template scripts out of the formatter (a reformat breaks their hash,
-and the agent-docs test reads its CONFIG block); add `.review-work/`, `.codex-runs/` and
-`.claude-runs/` to the linter's ignores; record each change under the manifest's `notTracked`. Bind
-the commit-message style from `git log`, never a default. Add the `prepare` (or
-equivalent) line that sets `core.hooksPath` to its absolute path, and say in the commands block that a
-fresh clone is unguarded until it runs and the registry is recreated.
+what the install writes, and bind every other check its CI runs as a gate for
+`run-gates.sh`, now `harness gates` (one project's structural check turned the
+mainline red on the new scripts). The harness's scripts left the repository, so an
+install from v13 drops its lint block for them (a strict TypeScript lint with no Node
+globals, or `tseslint.configs.disableTypeChecked` scoped to their paths). Add `.review-work/`,
+`.codex-runs/` and `.claude-runs/` to the linter's ignores. Bind the commit-message
+style from `git log`, never a default. Add the `prepare` (or equivalent) line that
+sets `core.hooksPath`, and say in the commands block that a fresh clone is unguarded
+until it runs, and a host without the runtime until `harness install`.
 
 **Project rules tighten the defaults, never loosen them.** Where the project's
 documents require more than a tier's default steps — every change reviewed by
 another agent, every merge by a human, the owner's review of one kind of change
-(that kind is Full, its Gate 2 the owner's) — the generated tiers and runner carry the
-stricter rule, Trivial included. Units that are not plan items (harness work,
-vendor-trap skills, follow-ups no unit owns) run on `harness/<slug>` branches matched
-by the registry's `Branch` cell; write paths with `<unit>`, never the plan's id
-shape alone. The harness's own paths go on the risk map as critical
-(`policy-derivation.md` › The harness's own paths: the one list) and on the
-coverage map, covered by the tests that ship with them in `scripts/lib/`, which the
-counted `harness` gate runs.
+(that kind is Full, its Gate 2 the owner's) — the page and the bindings carry the
+stricter rule, Trivial included. Units that are not plan items (vendor-trap skills,
+follow-ups no unit owns, a fix to the project's own bindings) run on
+`harness/<slug>` branches matched by the registry's `Branch` cell; write paths with
+`<unit>`, never the plan's id shape alone. The harness's own paths go on the risk
+map as critical (`policy-derivation.md` › The harness's own paths: the one list);
+their code's tests run in this skill's repository, never inside a product run.
 
 **Review the install before committing it.** A fresh agent that did not write it
 (the judgment model, read-only) checks that every path, command, flag, agent and section reference
-resolves; that `AGENTS.md`, the runner, the agents, the guard and `run-gates.sh`
-agree with one another; that no generated line contradicts the project's own rules or
-the reviewed policy; and that the core table is complete. One fix round, one
-re-review, both in the install report. The install then lands like a harness unit:
-its own `harness/<slug>` branch, `--no-ff` on the owner's word, a log row, push the
-owner's. On its first run this review found five P1
-defects the generator could not see in its own output. Once it lands, register the
-repository for the weekly job: `node <skill dir>/scripts/retro-weekly.mjs --register
-<repo>` writes only `~/.agents/harness/repos.json`, and `--dry-run` shows what the
-next run will read (`learning.md` › The weekly job). Once per machine, offer the
-owner the machine sweep: `node <skill dir>/scripts/machine-sweep.mjs` reports and
-changes nothing, the owner approves the categories they want with `--approve <ids>`,
-and from then on `DIGEST disk` starts them (`machine.md`).
+resolves; that `AGENTS.md`, the page, the bindings and the stubs agree with one
+another; that no line contradicts the project's own rules or the reviewed policy; and
+that `harness bindings --check` and `harness migrate --check` pass. One fix round, one
+re-review, both in the install report; on its first run this review found five P1
+defects the generator could not see. The install lands on its own `harness/<slug>`
+branch, `--no-ff` on the owner's word, with a log row. Register the repository on its
+home host with `node <skill dir>/scripts/retro-weekly.mjs --register <repo>`, which
+writes only `$HARNESS_HOME/repos.json` (`learning.md` › The iteration review). Once per
+machine, offer the owner the machine sweep: `node <skill dir>/scripts/machine-sweep.mjs`
+reports and changes nothing, the owner approves the categories they want with
+`--approve <ids>`, and from then on `DIGEST disk` starts them (`machine.md`).
 
-**Local skills, not global.** They live in the project so they can name its facts
-and grow from its runs. `.claude/skills/`, `.claude/agents/` and `.agents/skills/`
-register on their own — no further wiring.
+**Facts in the project, code in user scope.** The page, the bindings and the project's
+own skills live in the repository, where they name its facts and grow from its runs.
+The code, the agents and the hooks are the host's; a project never edits them, and a
+defect is one line in `docs/harness/upstream-notes.md`, fixed upstream (Phase F).
 
 ### Phase D — Calibrate, and let the project write its own rules
 
@@ -419,22 +422,27 @@ makes, and none could have been generated up front.
 
 **Rules from the log.** Each incident that produces a rule adds it to `AGENTS.md`
 (rule + why + link) and its story to `docs/harness/rule-origins.md`. Over time earned rules
-outnumber generated ones — which is the point. Once a quarter, or when a weekly review
-proposes it, a fresh agent audits every rule against the log: which fired, which never
-did, which the log contradicts.
+outnumber generated ones — which is the point. Once a quarter, or when the week
+review flags it, a fresh agent audits every rule against the log: which fired, which
+never did, which the log contradicts.
 
-**The retro, weekly.** `scripts/retro.mjs` writes the week's digest; the weekly job
-exports every registered project's and has a fresh Opus review them, read-only and
-capped. Its proposals are routed, never asked and never a unit: a T proposal goes
-to `docs/harness/upstream-notes.md`, a C proposal into the weekly report
-(`learning.md`).
+**The iteration review, daily.** `harness review daily` writes each registered
+repository's note at 06:00 on its home host, by script and at $0: product delivered,
+where each unit's time went, test time, the harness share, the guard, spend, quality
+and the owner's touches, each against the repository's own last 14 days.
+`harness review week` reads every host's notes on Monday and Wednesday, and
+`harness install` schedules both (`learning.md` › Schedule). It never writes a
+tracked file or opens a unit: its alarms print in `harness due`, and its candidates
+go only to `harness check` (`learning.md` › The iteration review).
 
 ### Phase F — Across projects
 
-Run in this skill's own repository when a weekly review proposes a promotion, or
-monthly. Promote mechanism that two or more projects found, or a template logic
-error found once — never one project's thresholds — and cite the digests it rests
-on. The output is the next harness round's plan (`learning.md` › Phase F).
+Weekly, in this skill's own repository, with no owner approval: `harness check`
+reads each registered repository's `docs/harness/upstream-notes.md` and the daily
+notes' alarms, and gives each item one verdict, `BUILD`, `KNOWN-LIMIT`, `EXPIRE`
+or `OPEN`. What passes is built, removal first, inside 15% of the spend over the last 7 days:
+mechanism, never one project's thresholds. The owner reads a weekly digest, not a
+card (`learning.md` › Phase F).
 
 ## Examples
 
@@ -458,9 +466,8 @@ and its named owner; row 6 is whatever the documents say needs the owner's appro
 The closing line offers the **foundation stage** (default) beside the readiness
 plan. The owner takes it: Phase B derives the never-auto categories and a risk map
 of planned paths from the documents, and asks which story is the pass-signal unit;
-Phase C installs the guard bound to the plan's own id shape, the runner, the
-auditors and `run-gates.sh` with the agent-docs lint, the only gate that exists yet.
-The plan's foundation stories run as Full units merged by the owner, up to the
+Phase C writes the stubs, the page and bindings with the plan's own id shape and
+the agent-docs lint, the only gate that exists yet. The plan's foundation stories run as Full units merged by the owner, up to the
 pass-signal unit — "done when the test command runs at least one test and was seen
 red once". A `harness/` unit then flips the stage: counted test gates, the first
 covered rows, Small unlocked.
@@ -468,14 +475,13 @@ covered rows, Small unlocked.
 **Change-mode install.** A production repository with CI, change requests and no
 plan: Phase A routes to change mode with `SCOPE=checkout` (units run in worktrees);
 Phase B drafts four never-auto categories, a risk map of nine hot modules and the
-default merge policy; the owner flips the line; Phase C writes the core set,
-`run-gates.sh` and `codex-run.mjs`; Phase D runs one Small change end to end.
+default merge policy; the owner flips the line; Phase C writes the core set and binds
+`harness gates` and `harness codex-run`; Phase D runs one Small change end to end.
 
-**Upgrade.** A plan install from the first version: `harness-status.js` reports
-`plan` lineage, `registry-no-markers`, `guard-snippet-only` and `policy-no-status`.
-The sheet proposes markers, the git hook, a one-time policy confirmation, lane B and
-the new context rule, and keeps the runner, the log and every earned rule. The owner
-approves; the upgrade lands between runs and writes the manifest.
+**Upgrade.** A v13 install: `harness migrate --dry-run` lists each binding it carries
+into `.agents/harness.json` and each copy it deletes, `--apply` does it and prints
+the checklist that builds the page, and `--check` ends `MIGRATE READY`. An install
+with no manifest takes the sheet first (`upgrade.md` › Step 1).
 
 ## Constraints
 

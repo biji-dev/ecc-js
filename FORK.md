@@ -18,8 +18,8 @@ upstream README/AGENTS edits merge without conflicts.
 
 | Surface | Count | Source of truth |
 | --- | --- | --- |
-| Skills | 140 upstream + 3 own | `fork/slim.json` `skills.keep`, `skills.own` |
-| Agents | 36 | `fork/slim.json` `agents.keep` |
+| Skills | 140 upstream + 12 own | `fork/slim.json` `skills.keep`, `skills.own` |
+| Agents | 36 upstream + 5 own | `fork/slim.json` `agents.keep`, `agents.own` |
 | Commands | 66 | `fork/slim.json` `commands.keep` |
 | Rule packs | 5 (common, typescript, web, react, react-native) | `fork/slim.json` `rules.keep` |
 | Hooks | 12 top-level entries, gated by an allowlist | `fork/slim.json` `hooks`, `ecc/setup.json` |
@@ -225,9 +225,21 @@ keeping it again restores both. Drop a name out of `pinned` as well, or
 List them under `own` in `fork/slim.json`. The `biji-` prefix is optional: every
 own name is fork-owned, and `verify.js` and the sync refuse an upstream item with
 the same name. Own skills are claimed by the `fork-own` install module
-automatically. Current own skills: `skill-advisor`, `harness-bootstrap`,
-`delegate-tasks`, `coordinate-sessions`. [docs/HARNESS.md](docs/HARNESS.md)
-documents the last three.
+automatically. Current own items:
+
+- skills: `skill-advisor`; the harness skills `harness-bootstrap`,
+  `delegate-tasks`, `coordinate-sessions`, `iteration-review` and `guard-audit`;
+  and six vendor-trap skills, `bun-traps`, `drizzle-traps`, `hono-traps`,
+  `pnpm-traps`, `postgres-traps` and `tanstack-traps`;
+- agents: `implementer`, `plan-conformance-auditor`, `blast-radius-auditor`,
+  `claim-auditor` and `crosscheck-auditor`, which the harness dispatches as
+  `ecc:<name>`.
+
+`skills/harness-bootstrap/runtime/` is the `harness` command: `harness install`
+copies the skill from there into `~/.agents/harness/runtime/<version>/` once per
+host, so a plugin update never changes a running repository's harness. Its
+tests run here only. [docs/HARNESS.md](docs/HARNESS.md) documents the harness
+skills, the agents and the runtime.
 
 ## Releases and versions
 

@@ -221,6 +221,14 @@ unit): a unit waiting on the owner moves its row there, so it holds nothing. The
 guard reads the active table only; `harness-due.mjs` prints the parked rows as the
 inbox and keeps their worktrees.
 
+`[M]` **The ready table follows the parked one** (v14): `<!-- harness:ready -->`
+to `<!-- /harness:ready -->`, one row per product row ready to claim, with at least
+a `Unit` column, in queue order. The runner rewrites it from the plan at teardown
+and when intake queues a row (`runner.md` › Shape). `harness due` counts it,
+leaving out held, parked and harness units: its `WAIT` holds a harness claim
+while a row is ready, and its `--json` gives `readyRows` to the daily note. A
+missing table counts as no ready row, so it never blocks.
+
 `[M]` If the project insists on tracking the registry, the guard allows the land
 step's **release commit** — one that touches only the registry and removes this
 task's row. Exclude the file from the formatter either way.

@@ -130,6 +130,7 @@ function runtimeCopy() {
     "import fs from 'node:fs';",
     'const [mode, ...rest] = process.argv.slice(2);',
     "if (mode === 'signal') process.kill(process.pid, 'SIGTERM');",
+    "if (mode === 'env') { process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(HARNESS_CALLER_)?NODE_/.test(k))))); process.exit(0); }",
     "const input = mode === 'stdin' ? fs.readFileSync(0, 'utf8') : '';",
     'process.stdout.write(JSON.stringify({ cwd: process.cwd(), rest, input }));',
     "process.exitCode = /^[0-9]+$/.test(mode) ? Number(mode) : 0;",
@@ -502,6 +503,30 @@ test('harness run: cwd at the repository top, args, stdin and any exit code pass
   assert.strictEqual(JSON.parse(stdin.out).input, 'from the caller\n');
   const sig = harness(['run', 'probe', 'signal'], { bin });
   assert.strictEqual(sig.status, 1, `exit ${sig.status} ${sig.signal}\n${sig.err}`);
+});
+
+test("harness run gives the script the caller's NODE_* the shim saved, as NODE_* only; one set after the shim wins (DEC-34)", () => {
+  const bin = path.join(runtimeCopy(), 'runtime', 'harness.mjs');
+  const saved = { HARNESS_CALLER_NODE_OPTIONS: '--max-old-space-size=123', HARNESS_CALLER_NODE_ENV: 'test' };
+  const r = harness(['run', 'probe', 'env'], { bin, env: saved });
+  assert.strictEqual(r.status, 0, r.err);
+  assert.deepStrictEqual(JSON.parse(r.out), { NODE_OPTIONS: '--max-old-space-size=123', NODE_ENV: 'test' });
+  const later = harness(['run', 'probe', 'env'], { bin, env: { ...saved, NODE_ENV: 'production' } });
+  assert.strictEqual(JSON.parse(later.out).NODE_ENV, 'production');
+  const none = harness(['run', 'probe', 'env'], { bin });
+  assert.deepStrictEqual(JSON.parse(none.out), {});
+});
+
+test('callerNodeEnv: only HARNESS_CALLER_NODE_ names come back, and the input is not changed', () => {
+  const body = `import { callerNodeEnv } from ${JSON.stringify(url(path.join(RUNTIME, 'lib', 'spawn.mjs')))};
+const env = { PATH: '/bin', HARNESS_CALLER_NODE_EXTRA_CA_CERTS: '/ca.pem', HARNESS_CALLER_OTHER: 'x', NODE_PATH: '/keep' };
+const out = callerNodeEnv(env);
+process.stdout.write(JSON.stringify({ out, env }));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', body], { cwd: CWD, env: ENV, encoding: 'utf8', timeout: 30000 });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const { out, env } = JSON.parse(r.stdout);
+  assert.deepStrictEqual(out, { PATH: '/bin', HARNESS_CALLER_OTHER: 'x', NODE_PATH: '/keep', NODE_EXTRA_CA_CERTS: '/ca.pem' });
+  assert.strictEqual(env.HARNESS_CALLER_NODE_EXTRA_CA_CERTS, '/ca.pem');
 });
 
 test('harness run: no script, a bad name or a missing script is exit 2 with one line on stderr', () => {

@@ -69,7 +69,7 @@ function checkVersions(text) {
 
 const codeSpans = text => [...text.matchAll(/`([^`\n]+)`/g)].map(m => m[1]);
 
-/** What each backticked skill path resolves to, with any `:line` and any glob or placeholder path left out. */
+/** What each backticked skill path (a `reference/`, `templates/` or `runtime/` path included) resolves to, with any `:line` and any glob or placeholder path left out. */
 function namedSkillPaths(text) {
   const named = new Set();
   for (const span of codeSpans(text)) {
@@ -77,7 +77,7 @@ function namedSkillPaths(text) {
     const bare = span.replace(/:\d+$/, '');
     if (/^skills\/(harness-bootstrap|delegate-tasks)\//.test(bare)) named.add(bare);
     else if (/^delegate-tasks\/reference\/[\w.-]+$/.test(bare)) named.add(`skills/${bare}`);
-    else if (/^reference\/[\w.-]+\.md$/.test(bare) || /^templates\/[\w./-]+$/.test(bare)) named.add(`skills/harness-bootstrap/${bare}`);
+    else if (/^reference\/[\w.-]+\.md$/.test(bare) || /^(templates|runtime)\/[\w./-]+$/.test(bare)) named.add(`skills/harness-bootstrap/${bare}`);
   }
   return [...named];
 }
@@ -139,6 +139,7 @@ test('each check fails on a wrong copy of the doc', () => {
     [checkVersions, doc.replace(describes, describes.replace(/plugin `[^`]+`/, 'plugin `next`')), /not a fork plugin version/],
     [checkSkillPaths, `${doc}\n\`reference/no-such-file.md\`\n`, /missing skill paths/],
     [checkSkillPaths, `${doc}\n\`templates/no-such-file.mjs:12\`\n`, /missing skill paths/],
+    [checkSkillPaths, `${doc}\n\`runtime/no-such-file.mjs\`\n`, /missing skill paths/],
     [checkRelativeLinks, `${doc}\n[gone](../no-such-file.md)\n`, /broken relative links/],
     [checkAnchors, `${doc}\n[gone](#no-such-heading)\n`, /broken anchors/],
     [checkNoMachinePaths, `${doc}\nsee /Users/someone/plan.md\n`, /machine paths/],

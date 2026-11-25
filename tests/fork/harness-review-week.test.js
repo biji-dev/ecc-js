@@ -244,7 +244,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.strictEqual(brakes[silentRow], '| silent | 1 | shop 1 | 0 | 1 |');
     assert.ok(brakes.includes('| hooks | 0 | - | 0 | 0 |'));
     assert.ok(lines.includes('| shop | 0.25 | 25 | 100 | 1 | 0 |'), 'harness 25 / spend 100');
-    assert.ok(lines.includes('- shop: ALARM week share 0.25 > 0.20'));
+    assert.ok(lines.includes('- shop: ALARM week share 0.25 > 0.15'));
     assert.ok(!lines.some((l) => l.includes('ledger: ALARM')), 'ledger at 0.01 has no alarm');
     assert.ok(lines.some((l) => l.startsWith('| shop | 0 | 0 | 0 | 0 | 0 | 0 | 1 |')), 'one budget breach');
     assert.ok(lines.includes('| shop | 0 | 0 | 2=n/a 8=1 |'), 'p0p1ByStep per step, a null-only step n/a');

@@ -1,0 +1,242 @@
+// What the four git hooks share (harness v14, slice S4, C4 and DEC-42). [M] mechanism (ships as-is).
+/**
+ *   repoOf(cwd)                      the repository top, or null
+ *   guardValues(runtimeDir, top)     the commit guard's values: its [B] defaults, rebound by .agents/harness.json
+ *   boundScript(text, values, dir)   templates/harness-guard.sh with its five binding lines set
+ *   runGuard({...})                  runs that script as the named hook -> {code, stderr, signal}
+ *   ruleOf(stderr)                   the rule word and message of the guard's REFUSE line
+ *   homeBlocked({home, host, env})   is this host barred from moving the mainline (G5)
+ *   runLocal({...})                  <top>/.githooks/<name>.local, when it is an executable file
+ *   currentBranch(cwd)               the branch HEAD names, '' when detached
+ *   refuse(rule, message)            the stderr line of a refusal written in node
+ *   isZero(sha)                      an all-zero object name
+ *
+ * git runs here with the caller's environment as is: nothing here sets GIT_CONFIG_* or HARNESS_*.
+ * The bindings come from the repository's .agents/harness.json only, never from HARNESS_BINDINGS or
+ * HARNESS_BINDINGS_REF: a variable on a git command line must not rebind the guard.
+ */
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { bindingFrom, loadBindings } from '../lib/bindings.mjs';
+import { callerNodeEnv } from '../lib/spawn.mjs';
+
+const HARNESS_JSON = path.join('.agents', 'harness.json');
+const DEFAULT_NAMES = ['REGISTRY', 'ID_PATTERN', 'SCOPE', 'MAINLINE'];
+const BOUND_NAMES = [...DEFAULT_NAMES, 'RUNTIME_DIR'];
+const MAINLINE_NAME = /^[A-Za-z0-9._/-]+$/;
+const DEFAULT_RECORDS = /(^|\/)[^/]+\.(state\.md|steps\.jsonl)$/;
+const REFUSE_MARK = 'harness guard: REFUSE - ';
+const FORWARDED = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
+/** `git <args>` in cwd: its trimmed stdout, or null when it fails. */
+export function gitOut(cwd, args) {
+  try {
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch {
+    return null;
+  }
+}
+
+/** Does `git <args>` exit 0 in cwd. */
+export function gitOk(cwd, args) {
+  return gitOut(cwd, args) !== null;
+}
+
+export const isZero = (sha) => /^0+$/.test(String(sha || ''));
+
+/** The stderr line of a refusal a hook writes in node. */
+export function refuse(rule, message) {
+  process.stderr.write(`harness: ${rule}: ${message}\n`);
+}
+
+/** The repository top: --show-toplevel, else the parent of a common dir named .git (git run inside .git); else null. */
+export function repoOf(cwd) {
+  const top = gitOut(cwd, ['rev-parse', '--show-toplevel']);
+  if (top !== null && top.trim()) return top.trim();
+  const common = gitOut(cwd, ['rev-parse', '--git-common-dir']);
+  if (common !== null && common.trim()) {
+    const abs = path.resolve(cwd, common.trim());
+    if (path.basename(abs) === '.git') return path.dirname(abs);
+  }
+  return null;
+}
+
+const bindError = (name) => new Error(`harness-guard.sh: the ${name} line is not where the runtime binds it`);
+
+/** The quoted value of the guard's own `NAME="..."` or `NAME='...'` line. */
+function defaultOf(text, name) {
+  const m = text.match(new RegExp(`^${name}=("[^"\\n]*"|'[^'\\n]*')`, 'm'));
+  if (!m) throw bindError(name);
+  return m[1].slice(1, -1);
+}
+
+function isFile(p) {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The guard's values for the repository at top (null: none). -> {harness, text, values: {REGISTRY,
+ * ID_PATTERN, SCOPE, MAINLINE}, records, home, project, loaded}. Throws when MAINLINE is no branch name
+ * or a value holds a newline or NUL.
+ */
+export function guardValues(runtimeDir, top) {
+  const text = fs.readFileSync(path.join(runtimeDir, 'templates', 'harness-guard.sh'), 'utf8');
+  const defaults = Object.fromEntries(DEFAULT_NAMES.map((n) => [n, defaultOf(text, n)]));
+  const harness = Boolean(top) && isFile(path.join(top, HARNESS_JSON));
+  let loaded = null;
+  let data = null;
+  if (harness) {
+    loaded = loadBindings({ cwd: top, file: '', ref: '' });
+    data = loaded.data;
+  }
+  const values = {};
+  for (const name of DEFAULT_NAMES) {
+    if (name === 'MAINLINE') {
+      const v = bindingFrom(data, 'harness-guard', name, [defaults[name]]);
+      values[name] = Array.isArray(v) ? v[0] : v;
+    } else {
+      values[name] = bindingFrom(data, 'harness-guard', name, defaults[name]);
+    }
+  }
+  for (const [name, v] of Object.entries(values)) {
+    if (typeof v !== 'string') throw new Error(`harness-guard ${name}: ${JSON.stringify(v)} is not a string`);
+    if (/[\n\0]/.test(v)) throw new Error(`harness-guard ${name}: the value holds a newline or NUL`);
+  }
+  if (!MAINLINE_NAME.test(values.MAINLINE)) {
+    throw new Error(`harness-guard MAINLINE: ${JSON.stringify(values.MAINLINE)} is not a branch name matching ${MAINLINE_NAME}`);
+  }
+  const records = bindingFrom(data, 'harness-guard', 'RECORDS', DEFAULT_RECORDS);
+  const str = (v) => (typeof v === 'string' && v ? v : null);
+  return {
+    harness,
+    text,
+    values,
+    records,
+    home: data ? str(data.home) : null,
+    project: data ? str(data.project) : null,
+    loaded,
+  };
+}
+
+const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+/** The guard text with REGISTRY, ID_PATTERN, SCOPE, MAINLINE and RUNTIME_DIR each set to NAME='<value>'. */
+export function boundScript(text, values, runtimeDir) {
+  if (/[\n\0]/.test(String(runtimeDir))) throw new Error('harness-guard RUNTIME_DIR: the runtime path holds a newline or NUL');
+  const all = { ...values, RUNTIME_DIR: runtimeDir };
+  let out = text;
+  for (const name of BOUND_NAMES) {
+    const re = new RegExp(`^${name}=.*$`, 'gm');
+    if ((out.match(re) || []).length !== 1) throw bindError(name);
+    const line = `${name}=${shQuote(all[name])}`;
+    out = out.replace(re, () => line);
+  }
+  return out;
+}
+
+/**
+ * Spawns file in its own process group, passes SIGINT, SIGTERM and SIGHUP on to the group while it
+ * runs and kills what is left of the group when it ends. -> the child.
+ */
+function spawnGroup(file, args, options) {
+  const child = spawn(file, args, { ...options, detached: true });
+  const pass = (sig) => () => {
+    try { process.kill(-child.pid, sig); } catch { /* the group is gone */ }
+  };
+  const handlers = FORWARDED.map((sig) => [sig, pass(sig)]);
+  for (const [sig, h] of handlers) process.on(sig, h);
+  child.once('close', () => {
+    for (const [sig, h] of handlers) process.off(sig, h);
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { /* the group is gone */ }
+  });
+  if (child.stdin) child.stdin.on('error', () => { /* the hook may exit before it reads */ });
+  return child;
+}
+
+/**
+ * Runs script with /bin/sh as the hook `name` ($0, which the guard reads), args as $1..., stdin the buffer.
+ * stdout passes through; stderr passes through and is kept. -> {code, stderr, signal}; a signal or a
+ * spawn error rejects (G9).
+ */
+export function runGuard({ name, args = [], stdin = Buffer.alloc(0), script, env = process.env, cwd = process.cwd() }) {
+  return new Promise((resolve, reject) => {
+    const child = spawnGroup('/bin/sh', ['-c', script, name, ...args], { cwd, env, stdio: ['pipe', 'inherit', 'pipe'] });
+    const chunks = [];
+    child.stderr.on('data', (c) => {
+      chunks.push(c);
+      process.stderr.write(c);
+    });
+    child.once('error', (e) => reject(new Error(`the commit guard did not start: ${e.message}`)));
+    child.once('close', (code, signal) => {
+      const stderr = Buffer.concat(chunks).toString('utf8');
+      if (signal || code === null) reject(new Error(`the commit guard ended on ${signal || 'no exit code'}`));
+      else resolve({ code, stderr, signal: null });
+    });
+    child.stdin.end(stdin);
+  });
+}
+
+/** {rule, reason} from the first `harness guard: REFUSE - ` line of the guard's stderr. */
+export function ruleOf(stderr) {
+  const line = String(stderr || '').split('\n').find((l) => l.includes(REFUSE_MARK));
+  if (line === undefined) return { rule: 'scope', reason: String(stderr || '').split('\n')[0] };
+  const reason = line.slice(line.indexOf(REFUSE_MARK) + REFUSE_MARK.length);
+  let rule = 'scope';
+  if (reason.startsWith('mainline-rewind: ')) rule = 'mainline-rewind';
+  else if (reason.startsWith('delete-mainline: ')) rule = 'delete-mainline';
+  else if (reason.includes('landing check')) rule = 'landing-check';
+  else if (reason.includes('outside the working tree')) rule = 'outside-worktree';
+  return { rule, reason };
+}
+
+let unnamedTold = false;
+
+/** True when this host may not move the mainline: harness.json names a home and this host is another (G5). */
+export function homeBlocked({ home, host, env = process.env }) {
+  if (env.HARNESS_LANDING === 'owner' || !home || home === host) return false;
+  if (!host) {
+    if (!unnamedTold) {
+      unnamedTold = true;
+      process.stderr.write(`harness: this host has no name in host.json, so the home-host check (home ${home}) is off: harness install --host <name>\n`);
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * <top>/.githooks/<name>.local when it is a regular file (links followed) with an execute bit: runs it with
+ * args and the same stdin, the caller's NODE_* back in its env. -> its exit code (a signal: 1), 0 when there
+ * is none.
+ */
+export function runLocal({ top, name, args = [], stdin = Buffer.alloc(0), env = process.env, cwd = process.cwd() }) {
+  if (!top) return Promise.resolve(0);
+  const file = path.join(top, '.githooks', `${name}.local`);
+  let st;
+  try {
+    st = fs.statSync(file);
+  } catch {
+    return Promise.resolve(0);
+  }
+  if (!st.isFile() || (st.mode & 0o111) === 0) return Promise.resolve(0);
+  return new Promise((resolve) => {
+    const child = spawnGroup(file, args, { cwd, env: callerNodeEnv(env), stdio: ['pipe', 'inherit', 'inherit'] });
+    child.once('error', (e) => {
+      process.stderr.write(`harness: .githooks/${name}.local did not start: ${e.message}\n`);
+      resolve(1);
+    });
+    child.once('close', (code, signal) => resolve(signal || code === null ? 1 : code));
+    child.stdin.end(stdin);
+  });
+}
+
+/** The branch HEAD names, or '' when it is detached. */
+export function currentBranch(cwd) {
+  const out = gitOut(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  return out === null ? '' : out.trim();
+}

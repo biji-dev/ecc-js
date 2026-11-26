@@ -260,6 +260,15 @@ export async function applyMigration({
       // DEC-39 (c): a stub hook husky runs calls its stub; one husky wraps and the project lacks is written
       const file = abs(top, h.path);
       const runs = h.stubCall ? `, runs ${h.stubCall.split(' ')[0]}` : '';
+      if (h.create && h.replacesCopy) {
+        // DEC-41 (F-33): a harness copy at the path is never edited; the stub call takes its place (the snapshot holds it)
+        if (!inSnap.has(h.path) || !lstatOf(file)?.isFile()) throw new Error(`husky hook ${h.path}: the harness copy changed since the plan`);
+        const r = editOwnHook('', { stubCall: h.stubCall, date });
+        if (!r.ok) throw new Error(`husky hook ${h.path}: ${r.why}`);
+        writeAtomic(file, r.text, 0o755);
+        lines.push(`MIGRATE hooks OK ${h.name} replaced ${h.path} (a harness copy)${runs}`);
+        continue;
+      }
       if (h.create) {
         if (lstatOf(file)) throw new Error(`husky hook ${h.path} appeared since the plan, never overwritten`);
         const r = editOwnHook('', { stubCall: h.stubCall, date });
@@ -322,10 +331,14 @@ export async function applyMigration({
     }
 
     // 8. the provided copies, then the directories they leave empty. A copy at a stub path that the stubs
-    // writer replaced (listed as created, or no longer the snapshot's bytes) is the stub now and stays.
+    // writer replaced (listed as created, or no longer the snapshot's bytes) is the stub now and stays, and
+    // so does a husky hook that replaced a copy (DEC-41, F-33).
     const shaOf = new Map(snap.index.files.map((f) => [f.path, f.sha256]));
     const isStubPath = (p) => STUB_HOOKS.some((n) => p === `${HOOKS_DIR}/${n}`);
-    const keepStub = new Set(provided.filter((p) => isStubPath(p) && (stubCreated.includes(p) || replaced(top, p, shaOf.get(p)))));
+    const keepStub = new Set([
+      ...provided.filter((p) => isStubPath(p) && (stubCreated.includes(p) || replaced(top, p, shaOf.get(p)))),
+      ...ownHooks.filter((h) => h.husky && h.replacesCopy).map((h) => h.path),
+    ]);
     let deleted = 0;
     for (const p of provided) {
       if (keepStub.has(p)) continue;

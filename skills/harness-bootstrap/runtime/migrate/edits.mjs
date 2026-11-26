@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizeGrant } from './history.mjs';
-import { isHarnessHookCommand, simpleCommands, V14_GRANT } from './files-plan.mjs';
+import { DOC_GUARD, firstCommandLine, isHarnessHookCommand, simpleCommands, V14_GRANT } from './files-plan.mjs';
 
 const KINDS = new Set(['claude', 'codex', 'zcode']);
 const SH_CHECK_MS = 5000;
@@ -157,9 +157,10 @@ function syntaxError(shell, text) {
  * Neutralizes a project's own git hook (N8 T2, as amended): each planned full-suite and guard-call `cmd`
  * on its 1-based line becomes `true`, nothing else on the line changes, and one comment line per
  * replacement goes after the shebang. The result must pass `sh -n` (`bash -n` under a bash shebang).
- * DEC-39: with `stubCall` (a husky hook), the first guard call becomes the stub call instead of `true`;
- * a hook with no guard call gets `<stubCall> || exit 1` as its first command, after the notes, and an
- * empty text is a new hook holding only that.
+ * DEC-39, DEC-41 (b): with `stubCall` (a husky hook), the one guard call must be the documented guard line
+ * (DOC_GUARD) and the hook's first command: that whole line becomes `<stubCall> || exit 1`, or `exec
+ * <stubCall>` for the exec form. Any other shape (no guard call, two, one inside a compound command or not
+ * first) fails and nothing changes. An empty text is a new hook holding only `<stubCall> || exit 1`.
  * -> { text, changed, replaced: [{ line, was }], ok, why }; on a failure the text comes back unchanged.
  */
 export function editOwnHook(text, { fullSuite = [], guardCalls = [], date = today(), stubCall = null } = {}) {
@@ -171,8 +172,20 @@ export function editOwnHook(text, { fullSuite = [], guardCalls = [], date = toda
   if (!items.length && !stubCall) return { text, changed: false, replaced: [], ok: true, why: null };
 
   const lines = String(text).split('\n');
+  // DEC-41 (b): under husky only the documented guard line is rewritten, the whole line
+  let stubLine = null;
+  if (stubCall && String(text) !== '') {
+    const guards = items.filter((it) => it.guard);
+    const first = firstCommandLine(text);
+    const g = guards[0];
+    if (guards.length !== 1 || first === null || g.line !== first.n || !DOC_GUARD.test(first.line)) {
+      return fail(`not the one documented guard line as the first command: rewrite the hook by hand or as \`sh .githooks/harness-guard.sh "$@" || exit 1\` first`);
+    }
+    stubLine = g;
+  }
   const edits = new Map(); // line index -> [{start, end}]
   for (const it of items) {
+    if (it === stubLine) continue;
     const n = it.line;
     const cmd = typeof it.cmd === 'string' ? it.cmd : '';
     if (!Number.isInteger(n) || n < 1 || n > lines.length) return fail(`line ${n} changed since the plan`);
@@ -187,27 +200,22 @@ export function editOwnHook(text, { fullSuite = [], guardCalls = [], date = toda
     edits.set(n - 1, list);
   }
   const order = items.map((it, k) => ({ it, k })).sort((a, b) => a.it.line - b.it.line || a.k - b.k).map((x) => x.it);
-  // DEC-39: under husky the first guard call (by line, then by its place on the line) runs the stub
-  const first = stubCall ? order.find((it) => it.guard) : undefined;
-  let stubSpan = null;
-  if (first) {
-    const spans = commandSpans(lines[first.line - 1], first.cmd);
-    stubSpan = { i: first.line - 1, start: spans[0].start };
-  }
   for (const [i, list] of edits) {
     let line = lines[i];
-    for (const s of [...list].sort((a, b) => b.start - a.start)) {
-      const by = stubSpan && stubSpan.i === i && stubSpan.start === s.start ? stubCall : 'true';
-      line = `${line.slice(0, s.start)}${by}${line.slice(s.end)}`;
-    }
+    for (const s of [...list].sort((a, b) => b.start - a.start)) line = `${line.slice(0, s.start)}true${line.slice(s.end)}`;
     lines[i] = line;
+  }
+  if (stubLine) {
+    const i = stubLine.line - 1;
+    const m = /^([ \t]*)(exec[ \t]+)?.*?(\r?)$/.exec(lines[i]);
+    lines[i] = `${m[1]}${m[2] ? `exec ${stubCall}` : `${stubCall} || exit 1`}${m[3]}`;
   }
 
   const cr = lines[0].endsWith('\r') ? '\r' : '';
   const notes = order.map((it) => (it.guard
-    ? `# harness migrate ${date}: ${it === first ? 'husky runs the stub' : 'the stub runs the guard'}; line ${it.line} was: ${it.cmd}${cr}`
+    ? `# harness migrate ${date}: ${it === stubLine ? 'husky runs the stub' : 'the stub runs the guard'}; line ${it.line} was: ${it.cmd}${cr}`
     : `# harness migrate (T2) ${date}: line ${it.line} was: ${it.cmd}${cr}`));
-  if (stubCall && !first) notes.push(`# harness migrate ${date}: husky runs the harness stub${cr}`, `${stubCall} || exit 1${cr}`);
+  if (stubCall && !stubLine) notes.push(`# harness migrate ${date}: husky runs the harness stub${cr}`, `${stubCall} || exit 1${cr}`);
   const at = lines[0].startsWith('#!') ? 1 : 0;
   lines.splice(at, 0, ...notes);
   const out = lines.join('\n');

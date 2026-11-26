@@ -98,6 +98,27 @@ function mainlineOf(obj) {
   return 'main';
 }
 
+/**
+ * F-39 (DEC-41): the mainline a linked worktree's block names, read best effort from harness.json, else from
+ * the old install's bindings, else main: nothing that fails to parse here hides the block.
+ */
+function worktreeMainline({ top, ctx, host }) {
+  try {
+    const text = readFileSync(join(top, ...FILE.split('/')), 'utf8');
+    return mainlineOf(JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text));
+  } catch { /* none, or not JSON */ }
+  try {
+    const m = readManifest(top);
+    if (m) {
+      const b = planBindings({
+        top, manifest: m.manifest, history: loadHistory(), runtimeDir: ctx.runtimeDir, aliasOf, host, project: projectOf(top, ctx.home, null), accept: [], existing: null, validate,
+      });
+      return mainlineOf(b.harnessJson);
+    }
+  } catch { /* unread */ }
+  return 'main';
+}
+
 const aliasOf = (m, n) => (ALIASES[`${m}:${n}`] || ALIASES[n] || null)?.field ?? null;
 const validate = (obj) => validateBindings(obj, `${JSON.stringify(obj, null, 2)}\n`);
 
@@ -196,6 +217,9 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
   if (host === null) return blocked(`no host.json under ${ctx.home}: run harness install first`);
 
   if (mode === 'check') return done(await check({ top, ctx }));
+  // DEC-39 (b), F-39: a linked worktree takes the migration from its main checkout; it blocks before any
+  // file of the repository is parsed, and nothing is written
+  if (linkedWorktreeBlock(top) !== null) return blocked(linkedWorktreeBlock(top, worktreeMainline({ top, ctx, host })));
 
   // the plan
   let existing = null;
@@ -220,10 +244,7 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
   const reg = { top, ctx, host, project };
   const regBlocked = (lines, line) => done({ code: 1, lines: [...lines, line, 'MIGRATE BLOCKED register'] });
 
-  // DEC-39 (b): a linked worktree takes the migration from its main checkout; nothing else is read or written
   if (!m) {
-    const worktree = linkedWorktreeBlock(top, mainlineOf(existing));
-    if (worktree !== null) return blocked(worktree);
     const report = formatPlan({ manifest: null, harnessJson: existing });
     if (!report.ready) return done({ code: 1, lines: report.lines });
     const home = existing.home;
@@ -246,8 +267,6 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
     bindings = planBindings({
       top, manifest: m.manifest, history, runtimeDir: ctx.runtimeDir, aliasOf, host, project, accept, existing, validate,
     });
-    const worktree = linkedWorktreeBlock(top, mainlineOf(bindings.harnessJson));
-    if (worktree !== null) return blocked(worktree);
     files = planFiles({
       top,
       manifest: m.manifest,

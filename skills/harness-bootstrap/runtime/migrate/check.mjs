@@ -12,7 +12,7 @@ import { stubsState, STUB_NAMES } from '../stubs/index.mjs';
 import { OWN_AGENTS } from '../install/copy.mjs';
 import { AGENTS_KEEP, lineCount, PAGE, PAGE_MAX_LINES, POINTER_BLOCK, PROCESS } from './checklist.mjs';
 import {
-  callsStub, guardCallLines, hooksPathKind, HUSKY_DIR, isHarnessHookCommand, MANIFEST_PATH, pathRefs, SETTINGS_FILES, UPSTREAM_NOTES,
+  guardCallLines, huskyRunsStub, hooksPathKind, HUSKY_DIR, isHarnessHookCommand, MANIFEST_PATH, pathRefs, SETTINGS_FILES, UPSTREAM_NOTES,
 } from './files-plan.mjs';
 import { loadHistory } from './history.mjs';
 
@@ -152,7 +152,7 @@ function checkHooksPath(top, r) {
   else if (kind.kind === 'unset') r('FAIL', `core.hooksPath is unset, not ${HOOKS_DIR}`);
   else if (kind.why) r('FAIL', kind.why);
   if (kind.kind !== 'husky') return kind;
-  // DEC-39 (c): husky runs .husky/<name> for each hook it wraps; that file must call the stub
+  // DEC-39 (c), DEC-41 (b): husky runs .husky/<name> for each hook it wraps; its first command runs the stub
   r('OK', `core.hooksPath husky ${HUSKY_DIR}/_`);
   for (const n of STUB_NAMES) {
     if (!isFile(abs(top, `${HUSKY_DIR}/_/${n}`))) {
@@ -160,7 +160,7 @@ function checkHooksPath(top, r) {
       continue;
     }
     const text = readText(abs(top, `${HUSKY_DIR}/${n}`));
-    if (text === null || !callsStub(text, n)) r('FAIL', `husky ${HUSKY_DIR}/${n} does not run ${HOOKS_DIR}/${n}`);
+    if (text === null || !huskyRunsStub(text, n)) r('FAIL', `husky ${HUSKY_DIR}/${n} does not run ${HOOKS_DIR}/${n}`);
   }
   return kind;
 }

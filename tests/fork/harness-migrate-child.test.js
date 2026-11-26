@@ -47,6 +47,11 @@ import { join } from 'node:path';
 const [mode, dir] = process.argv.slice(2);
 const idle = () => setInterval(() => {}, 1000);
 const marker = () => writeFileSync(join(dir, 'term'), 'term\\n');
+// one write, then the exit code: the pipe drains before the process ends
+const out = (code, ls) => {
+  process.stdout.write(ls.join('\\n') + '\\n');
+  process.exitCode = code;
+};
 function grandchild() {
   const g = spawn('sleep', ['60'], { stdio: 'ignore' });
   writeFileSync(join(dir, 'pids.json'), JSON.stringify({ child: process.pid, grandchild: g.pid }));
@@ -96,6 +101,45 @@ if (mode === 'ok') {
     process.exit(0);
   });
   idle();
+} else if (mode === 'replay-ok') {
+  out(0, ['REPLAY SKIP cells decide (old core has no decide)', 'REPLAY DIFF m2 gates old=a new=b INTENDED template-default', 'REPLAY SAME 7']);
+} else if (mode === 'replay-skip') {
+  out(0, ['REPLAY SKIP gates (scripts/run-gates.sh not found)', 'REPLAY SKIP cells (scripts/lib/review-gate-core.mjs not found)', 'REPLAY SAME 0']);
+} else if (mode === 'replay-order') {
+  out(1, [
+    'REPLAY DIFF m1 gates old=a new=b INTENDED r1',
+    'REPLAY DIFF m2 gates old=a new=c',
+    'REPLAY SKIP cells decide (old core has no decide)',
+    'REPLAY DIFF m3 cells old=x new=y',
+    'REPLAY SAME 4',
+  ]);
+} else if (mode === 'replay-many') {
+  const ls = [];
+  for (let j = 1; j <= 3; j += 1) ls.push('REPLAY DIFF i' + j + ' gates old=a new=b INTENDED r');
+  for (let i = 1; i <= 25; i += 1) ls.push('REPLAY DIFF m' + i + ' gates old=a new=b');
+  ls.push('REPLAY SAME 2');
+  out(1, ls);
+} else if (mode === 'replay-nosame') {
+  process.stderr.write('oops\\n');
+  out(0, ['hello']);
+} else if (mode === 'replay-release') {
+  out(0, ['REPLAY DIFF m1 gates old=a new=b INTENDED template-default', 'REPLAY RELEASE v12 manifest', 'REPLAY SAME 3']);
+} else if (mode === 'replay-release-diff') {
+  out(1, ['REPLAY RELEASE v11 best-match', 'REPLAY DIFF m4 gates old=a new=b', 'REPLAY SAME 1']);
+} else if (mode === 'replay-release-odd') {
+  out(0, ['REPLAY RELEASE twelve', 'REPLAY SAME 2']);
+} else if (mode === 'replay-release-flag') {
+  out(0, ['REPLAY RELEASE v9 flag', 'REPLAY SAME 4']);
+} else if (mode === 'matrix-ok') {
+  out(0, ['MATRIX 76/76']);
+} else if (mode === 'matrix-diff') {
+  out(1, ['MATRIX FAIL g1 want refuse no-verify got null', 'MATRIX 75/76']);
+} else if (mode === 'tests-ok') {
+  out(0, ['TESTTIME 900 a.test.js', 'TESTTIME 100 b.test.js', 'TESTTIME total 1000 2 files', 'TESTTIME skipped lint (not a run-counted call)']);
+} else if (mode === 'tests-none') {
+  out(1, ['TESTTIME no bound gates']);
+} else if (mode === 'tests-skipped') {
+  out(1, ['TESTTIME total 0 0 files', 'TESTTIME skipped unit (timed out after 600 s)', 'TESTTIME skipped e2e (no junit)']);
 } else {
   process.stderr.write('unknown mode ' + mode + '\\n');
   process.exitCode = 9;
@@ -158,7 +202,9 @@ async function assertGone(p) {
 }
 
 async function main() {
-  const { childCheck, KILL_GRACE_MS } = await import(pathToFileURL(RUN).href);
+  const { childCheck, KILL_GRACE_MS, CHECKS, AFTER_CHECKS } = await import(pathToFileURL(RUN).href);
+  // the REAL table entry (its summary) with the stand-in's args
+  const fromTable = (table, name, mode, dir) => ({ ...table.find((c) => c.name === name), args: () => [mode, dir], timeoutMs: 30000 });
 
   console.log('\nharness migrate: childCheck');
 
@@ -238,6 +284,118 @@ async function main() {
       assert.ok(fs.existsSync(path.join(dir, 'term')), 'no term marker');
       assert.ok(elapsed >= 1000 + KILL_GRACE_MS - 200, `elapsed ${elapsed} ms: settled before the KILL`);
       assert.ok(elapsed < 1000 + KILL_GRACE_MS + 4000, `elapsed ${elapsed} ms`);
+      await assertGone(pids());
+    });
+  });
+
+  await test('replay: OK SAME/INTENDED; SKIP with the first reason when nothing was compared; DIFF with the open diffs first', async () => {
+    await withRuntime('replay', async ({ base, dir }) => {
+      const replay = (mode) => childCheck(fromTable(CHECKS, 'replay', mode, dir), base);
+      assert.deepStrictEqual(await replay('replay-ok'), {
+        status: 'OK',
+        lines: [
+          'MIGRATE replay OK SAME 7 INTENDED 1 SKIP 1',
+          'REPLAY SKIP cells decide (old core has no decide)',
+          'REPLAY DIFF m2 gates old=a new=b INTENDED template-default',
+        ],
+      });
+      assert.deepStrictEqual(await replay('replay-skip'), {
+        status: 'SKIP',
+        lines: [
+          'MIGRATE replay SKIP gates (scripts/run-gates.sh not found)',
+          'REPLAY SKIP cells (scripts/lib/review-gate-core.mjs not found)',
+        ],
+      });
+      assert.deepStrictEqual(await replay('replay-order'), {
+        status: 'DIFF',
+        lines: [
+          'MIGRATE replay DIFF SAME 4 INTENDED 1 DIFF 2',
+          'REPLAY DIFF m2 gates old=a new=c',
+          'REPLAY DIFF m3 cells old=x new=y',
+          'REPLAY SKIP cells decide (old core has no decide)',
+          'REPLAY DIFF m1 gates old=a new=b INTENDED r1',
+        ],
+      });
+    });
+  });
+
+  await test('replay: at most 20 details, the open diffs first; no SAME line is a FAIL', async () => {
+    await withRuntime('replay-many', async ({ base, dir }) => {
+      const r = await childCheck(fromTable(CHECKS, 'replay', 'replay-many', dir), base);
+      assert.strictEqual(r.status, 'DIFF', JSON.stringify(r));
+      assert.strictEqual(r.lines[0], 'MIGRATE replay DIFF SAME 2 INTENDED 3 DIFF 25');
+      assert.strictEqual(r.lines.length, 21, JSON.stringify(r));
+      assert.deepStrictEqual(r.lines.slice(1), Array.from({ length: 20 }, (_, i) => `REPLAY DIFF m${i + 1} gates old=a new=b`));
+      assert.deepStrictEqual(await childCheck(fromTable(CHECKS, 'replay', 'replay-nosame', dir), base), {
+        status: 'FAIL',
+        lines: ['no REPLAY SAME line (exit 0)', 'oops'],
+      });
+    });
+  });
+
+  await test('replay: RELEASE when the per-release rule was used; a malformed RELEASE line is a detail', async () => {
+    await withRuntime('release', async ({ base, dir }) => {
+      const replay = (mode) => childCheck(fromTable(CHECKS, 'replay', mode, dir), base);
+      assert.deepStrictEqual(await replay('replay-release'), {
+        status: 'OK',
+        lines: ['MIGRATE replay OK SAME 3 INTENDED 1 RELEASE v12 manifest', 'REPLAY DIFF m1 gates old=a new=b INTENDED template-default'],
+      });
+      assert.deepStrictEqual(await replay('replay-release-diff'), {
+        status: 'DIFF',
+        lines: ['MIGRATE replay DIFF SAME 1 INTENDED 0 DIFF 1 RELEASE v11 best-match', 'REPLAY DIFF m4 gates old=a new=b'],
+      });
+      assert.deepStrictEqual(await replay('replay-release-odd'), {
+        status: 'OK',
+        lines: ['MIGRATE replay OK SAME 2 INTENDED 0', 'REPLAY RELEASE twelve'],
+      });
+      // replay's --release <k> override: migrate never passes it, but the line reads the same
+      assert.deepStrictEqual(await replay('replay-release-flag'), { status: 'OK', lines: ['MIGRATE replay OK SAME 4 INTENDED 0 RELEASE v9 flag'] });
+    });
+  });
+
+  await test('matrix and tests time: the same shape', async () => {
+    await withRuntime('shape', async ({ base, dir }) => {
+      const matrix = (mode) => childCheck(fromTable(CHECKS, 'matrix', mode, dir), base);
+      const tests = (mode) => childCheck(fromTable(AFTER_CHECKS, 'tests', mode, dir), base);
+      assert.deepStrictEqual(await matrix('matrix-ok'), { status: 'OK', lines: ['MIGRATE matrix OK 76/76'] });
+      assert.deepStrictEqual(await matrix('matrix-diff'), {
+        status: 'DIFF',
+        lines: ['MIGRATE matrix DIFF 75/76', 'MATRIX FAIL g1 want refuse no-verify got null'],
+      });
+      assert.deepStrictEqual(await tests('tests-ok'), {
+        status: 'OK',
+        lines: [
+          'MIGRATE tests OK FILES 2 MS 1000 SKIPPED 1',
+          'TESTTIME skipped lint (not a run-counted call)',
+          'TESTTIME 900 a.test.js',
+          'TESTTIME 100 b.test.js',
+        ],
+      });
+      assert.deepStrictEqual(await tests('tests-none'), { status: 'SKIP', lines: ['MIGRATE tests SKIP no bound gates'] });
+      assert.deepStrictEqual(await tests('tests-skipped'), {
+        status: 'SKIP',
+        lines: ['MIGRATE tests SKIP unit (timed out after 600 s)', 'TESTTIME skipped e2e (no junit)'],
+      });
+    });
+  });
+
+  await test('onOutput: one call with the whole output, on a close and on a timeout', async () => {
+    await withRuntime('output', async ({ base, dir }) => {
+      const calls = [];
+      await childCheck(fromTable(CHECKS, 'replay', 'replay-many', dir), { ...base, onOutput: (o) => calls.push(o) });
+      assert.strictEqual(calls.length, 1, JSON.stringify(calls));
+      const o = calls[0];
+      assert.deepStrictEqual(Object.keys(o), ['status', 'code', 'signal', 'stopped', 'stdout', 'stderr']);
+      assert.deepStrictEqual([o.status, o.code, o.stopped], ['DIFF', 1, null], JSON.stringify(o));
+      assert.strictEqual(o.stdout.split('\n').filter(Boolean).length, 29, o.stdout);
+    });
+    await withRuntime('output-timeout', async ({ base, dir, pids }) => {
+      const calls = [];
+      await childCheck(check('stderr', dir, 1000), { ...base, onOutput: (o) => calls.push(o) });
+      assert.strictEqual(calls.length, 1, JSON.stringify(calls));
+      assert.strictEqual(calls[0].status, 'FAIL', JSON.stringify(calls[0]));
+      assert.strictEqual(calls[0].stopped, 'timeout', JSON.stringify(calls[0]));
+      assert.ok(calls[0].stderr.includes('cleaning up'), JSON.stringify(calls[0]));
       await assertGone(pids());
     });
   });

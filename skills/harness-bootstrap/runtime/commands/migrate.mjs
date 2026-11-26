@@ -4,7 +4,8 @@
  *
  * moves the repository holding cwd onto the host runtime (runtime/migrate/run.mjs runMigrate()).
  * Prints `MIGRATE <step> OK|DIFF|FAIL|SKIP ...` lines, then `MIGRATE READY` or `MIGRATE BLOCKED <reason>`
- * (C6). --json prints one object {mode, code, ready, lines, snapshotDir} instead. --accept takes an
+ * (C6). --json prints one object {mode, code, ready, lines, snapshotDir, checks} instead, where checks holds
+ * each check child's whole output: {name, status, code, signal, stopped, stdout, stderr}. --accept takes an
  * unparsed binding's key (module.NAME) as accepted; it repeats, and each value may be a comma list.
  * exit: 0 READY; 1 BLOCKED; 2 usage.
  */
@@ -54,7 +55,7 @@ export async function run(argv, ctx) {
   if (modes.length !== 1) return usageExit('migrate', USAGE, { error: 'give exactly one of --dry-run, --apply, --check' });
   const r = await runMigrate({ mode: modes[0], accept: [...new Set(taken.accept)], cwd: process.cwd(), ctx });
   if (values.json) {
-    const obj = { mode: r.mode, code: r.code, ready: r.ready, lines: r.lines, snapshotDir: r.snapshotDir };
+    const obj = { mode: r.mode, code: r.code, ready: r.ready, lines: r.lines, snapshotDir: r.snapshotDir, checks: r.checks };
     process.stdout.write(`${JSON.stringify(obj)}\n`);
   } else {
     for (const line of r.lines) process.stdout.write(`${line}\n`);

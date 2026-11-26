@@ -20,6 +20,9 @@ const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
 const RUNTIME = path.join(SKILL, 'runtime');
 const HARNESS = path.join(RUNTIME, 'harness.mjs');
 const load = (rel) => import(pathToFileURL(path.join(SKILL, rel)).href);
+// each apply check and the runtime command it runs; a command file still NOT BUILT here gives the not-built SKIP
+const CHECK_COMMANDS = [['replay', 'replay'], ['matrix', 'guard'], ['tests', 'tests']];
+const notBuilt = (command) => fs.readFileSync(path.join(RUNTIME, 'commands', `${command}.mjs`), 'utf8').includes('NOT BUILT');
 
 // git reads no user or system config, and finds no repository above a temp dir.
 const TMP = fs.realpathSync(os.tmpdir());
@@ -283,12 +286,13 @@ async function main() {
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     assert.ok(r.stdout.endsWith('}\n') && linesOf(r.stdout).length === 1, r.stdout);
     const obj = JSON.parse(r.stdout);
-    assert.deepStrictEqual(Object.keys(obj), ['mode', 'code', 'ready', 'lines', 'snapshotDir']);
+    assert.deepStrictEqual(Object.keys(obj), ['mode', 'code', 'ready', 'lines', 'snapshotDir', 'checks']);
+    assert.deepStrictEqual(obj.checks, []);
     assert.deepStrictEqual([obj.mode, obj.code, obj.ready, obj.snapshotDir], ['dry-run', 0, true, null]);
     assert.deepStrictEqual(obj.lines, dryLines);
   });
 
-  await test('--apply: exit 0, harness.json valid, manifest gone, real stubs, three SKIP checks, checklist, registered, READY', async () => {
+  await test('--apply: exit 0, harness.json valid, manifest gone, real stubs, three checks OK or SKIP, checklist, registered, READY', async () => {
     const r = await migrate(H, top, ['--apply']);
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     const out = linesOf(r.stdout);
@@ -307,8 +311,11 @@ async function main() {
     for (const n of ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push']) assert.ok(exists(top, `.githooks/${n}`), n);
     assert.ok(allOk(stubsState({ top })), JSON.stringify(stubsState({ top })));
     assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), path.join(fs.realpathSync(top), '.githooks'));
-    const skips = out.filter((l) => /^MIGRATE (replay|matrix|tests) .*SKIP not built in this runtime$/.test(l));
-    assert.deepStrictEqual(skips.map((l) => l.split(' ')[1]), ['replay', 'matrix', 'tests'], r.stdout);
+    for (const [name, command] of CHECK_COMMANDS) {
+      const line = out.find((l) => l.startsWith(`MIGRATE ${name} `));
+      if (notBuilt(command)) assert.strictEqual(line, `MIGRATE ${name} SKIP not built in this runtime`, r.stdout);
+      else assert.match(line || '', new RegExp(`^MIGRATE ${name} (OK|SKIP) \\S`), r.stdout);
+    }
     assert.ok(out.some((l) => l.startsWith('MIGRATE checklist ')), r.stdout);
     const snap = out.find((l) => l.startsWith('MIGRATE snapshot OK '));
     assert.ok(snap && snap.startsWith(`MIGRATE snapshot OK ${path.join(H.hh, 'migrate', 'shop')}${path.sep}`), snap);
@@ -324,8 +331,32 @@ async function main() {
     assert.deepStrictEqual(walk(top), tree);
     assert.strictEqual(git(top, ['status', '--porcelain']), status);
     const j = await migrate(H, top, ['--apply', '--json']);
-    assert.deepStrictEqual(JSON.parse(j.stdout), { mode: 'apply', code: 0, ready: true, lines: ['MIGRATE register OK', 'MIGRATE READY nothing to do'], snapshotDir: null });
+    assert.deepStrictEqual(JSON.parse(j.stdout), { mode: 'apply', code: 0, ready: true, lines: ['MIGRATE register OK', 'MIGRATE READY nothing to do'], snapshotDir: null, checks: [] });
     assert.strictEqual(read(H.hh, 'repos.json'), repos);
+  });
+
+  await test('--apply --json: the checks carry each check child\'s whole output, in run order', async () => {
+    const HJ = await makeHome('json');
+    const topJ = buildInstall('json');
+    const r = await migrate(HJ, topJ, ['--apply', '--json']);
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.ok(r.stdout.endsWith('}\n') && linesOf(r.stdout).length === 1, r.stdout);
+    const obj = JSON.parse(r.stdout);
+    assert.deepStrictEqual(Object.keys(obj), ['mode', 'code', 'ready', 'lines', 'snapshotDir', 'checks']);
+    assert.strictEqual(obj.code, 0);
+    assert.deepStrictEqual(obj.checks.map((c) => c.name), ['replay', 'matrix', 'tests'], r.stdout);
+    const commandOf = Object.fromEntries(CHECK_COMMANDS);
+    for (const c of obj.checks) {
+      assert.deepStrictEqual(Object.keys(c), ['name', 'status', 'code', 'signal', 'stopped', 'stdout', 'stderr']);
+      const line = obj.lines.find((l) => l.startsWith(`MIGRATE ${c.name} `));
+      assert.ok(line, `no MIGRATE ${c.name} line: ${r.stdout}`);
+      assert.strictEqual(c.status, line.split(' ')[2], line);
+      if (notBuilt(commandOf[c.name])) {
+        assert.strictEqual(c.code, 3, JSON.stringify(c));
+        assert.strictEqual(c.stdout, '', JSON.stringify(c));
+        assert.ok(c.stderr.includes('NOT BUILT'), JSON.stringify(c));
+      }
+    }
   });
 
   await test('DEC-36: a fresh install (harness.json, no old harness): --dry-run says ADD and writes nothing, --apply writes the stubs and registers; homed elsewhere SKIP; a schema 1 registry blocks', async () => {

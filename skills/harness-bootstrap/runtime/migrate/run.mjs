@@ -21,21 +21,118 @@ import { readManifest } from './manifest.mjs';
 import { formatPlan } from './report.mjs';
 
 export const MODES = ['dry-run', 'apply', 'check'];
-// The checks apply runs as children of this runtime's own CLI: before anything is deleted (a DIFF or FAIL
-// restores), and after (anything but OK is a DIFF).
-const CHECKS = [
-  { name: 'replay', args: (oldDir) => ['replay', '--old', oldDir], timeoutMs: 600 * 1000 },
-  { name: 'matrix', args: () => ['guard', 'matrix'], timeoutMs: 600 * 1000 },
-];
-const AFTER_CHECKS = [
-  { name: 'tests', args: () => ['tests', 'time', '--top', '10'], timeoutMs: 1800 * 1000 },
-];
-const MAX_DIFF_LINES = 20;
+const MAX_DETAIL_LINES = 20;
 
 const one = (s) => String(s).replace(/\r?\n/g, '\\n');
 const nonEmpty = (text) => String(text ?? '').split(/\r?\n/).filter((l) => l.trim() !== '');
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const firstLine = (e) => one(String((e && e.message) || e).split('\n')[0]);
+
+// DEC-47: each check's summary, (code 0|1, the child's stdout lines, the last stderr line or null) ->
+// {status, lines}. lines[0] is `MIGRATE <name> <status> ...`; then at most MAX_DETAIL_LINES of the child's own
+// lines, unchanged. A FAIL gives plain lines: the reason, then the last stderr line.
+const failOf = (reason, errLast) => ({ status: 'FAIL', lines: [reason, ...(errLast === null || errLast === undefined ? [] : [errLast])] });
+const detailsOf = (...groups) => groups.flat().slice(0, MAX_DETAIL_LINES);
+/** The last line of `out` that matches `re`, as its match, or null. */
+const lastMatch = (out, re) => {
+  let m = null;
+  for (const l of out) m = re.exec(l) ?? m;
+  return m;
+};
+
+const SAME_RE = /^REPLAY SAME (\d+)$/;
+const SKIP_RE = /^REPLAY SKIP (.+)$/;
+const RELEASE_RE = /^REPLAY RELEASE (v\d+) (manifest|best-match|flag)$/;
+
+/** `harness replay --old <dir>` (C6, Amendment A): DIFF, SKIP when nothing was compared, else OK. */
+export function replaySummary(code, out, errLast) {
+  const same = lastMatch(out, SAME_RE);
+  if (!same) return failOf(`no REPLAY SAME line (exit ${code})`, errLast);
+  const n = Number(same[1]);
+  const release = lastMatch(out, RELEASE_RE);
+  const tail = release ? ` RELEASE ${release[1]} ${release[2]}` : '';
+  const open = [];
+  const intended = [];
+  const skips = [];
+  const others = [];
+  for (const l of out) {
+    if (SAME_RE.test(l) || RELEASE_RE.test(l)) continue;
+    if (l.startsWith('REPLAY DIFF ')) (/ INTENDED \S+$/.test(l) ? intended : open).push(l);
+    else if (SKIP_RE.test(l)) skips.push(l);
+    else others.push(l);
+  }
+  const m = intended.length;
+  const k = open.length;
+  if (code === 1 || k > 0) {
+    return { status: 'DIFF', lines: [`MIGRATE replay DIFF SAME ${n} INTENDED ${m} DIFF ${k}${tail}`, ...detailsOf(open, skips, intended, others)] };
+  }
+  if (n === 0 && m === 0 && skips.length) {
+    const reason = SKIP_RE.exec(skips[0])[1];
+    return { status: 'SKIP', lines: [`MIGRATE replay SKIP ${reason}${tail}`, ...detailsOf(skips.slice(1), intended, others)] };
+  }
+  const s = skips.length ? ` SKIP ${skips.length}` : '';
+  return { status: 'OK', lines: [`MIGRATE replay OK SAME ${n} INTENDED ${m}${s}${tail}`, ...detailsOf(skips, intended, others)] };
+}
+
+const TOTAL_RE = /^MATRIX (\d+)\/(\d+)$/;
+
+/** `harness guard matrix` (C6): DIFF below 100%, SKIP with no rows, else OK. */
+export function matrixSummary(code, out, errLast) {
+  const total = lastMatch(out, TOTAL_RE);
+  if (!total) return failOf(`no MATRIX <pass>/<total> line (exit ${code})`, errLast);
+  const pass = Number(total[1]);
+  const all = Number(total[2]);
+  const fails = out.filter((l) => l.startsWith('MATRIX FAIL '));
+  const others = out.filter((l) => !l.startsWith('MATRIX FAIL ') && !TOTAL_RE.test(l));
+  const details = detailsOf(fails, others);
+  if (code === 1 || pass < all) return { status: 'DIFF', lines: [`MIGRATE matrix DIFF ${pass}/${all}`, ...details] };
+  if (all === 0) return { status: 'SKIP', lines: ['MIGRATE matrix SKIP no rows', ...details] };
+  return { status: 'OK', lines: [`MIGRATE matrix OK ${pass}/${all}`, ...details] };
+}
+
+const TT_TOTAL_RE = /^TESTTIME total (\d+) (\d+) files$/;
+const TT_SKIPPED_RE = /^TESTTIME skipped (.+)$/;
+const TT_NONE = 'TESTTIME no bound gates';
+const TT_FILE_RE = /^TESTTIME \d+ /;
+
+/** `harness tests time --top 10` (C6): OK when a file was timed; exit 1 is SKIP when it names a reason. */
+export function testsSummary(code, out, errLast) {
+  const total = lastMatch(out, TT_TOTAL_RE);
+  const skipped = [];
+  const files = [];
+  const others = [];
+  let none = false;
+  for (const l of out) {
+    if (TT_TOTAL_RE.test(l)) continue;
+    if (l === TT_NONE) none = true;
+    else if (TT_SKIPPED_RE.test(l)) skipped.push(l);
+    else if (TT_FILE_RE.test(l)) files.push(l);
+    else others.push(l);
+  }
+  if (code === 0) {
+    if (!total) return failOf('no TESTTIME total line (exit 0)', errLast);
+    return {
+      status: 'OK',
+      lines: [`MIGRATE tests OK FILES ${Number(total[2])} MS ${Number(total[1])} SKIPPED ${skipped.length}`, ...detailsOf(skipped, files, others)],
+    };
+  }
+  if (none) return { status: 'SKIP', lines: ['MIGRATE tests SKIP no bound gates', ...detailsOf(skipped, files, others)] };
+  if (skipped.length) {
+    const reason = TT_SKIPPED_RE.exec(skipped[0])[1];
+    return { status: 'SKIP', lines: [`MIGRATE tests SKIP ${reason}`, ...detailsOf(skipped.slice(1), files, others)] };
+  }
+  return failOf('no TESTTIME reason (exit 1)', errLast);
+}
+
+// The checks apply runs as children of this runtime's own CLI: before anything is deleted (a DIFF or FAIL
+// restores), and after (anything but OK is a DIFF). Each one's summary reads its exit 0 or 1.
+export const CHECKS = [
+  { name: 'replay', args: (oldDir) => ['replay', '--old', oldDir], timeoutMs: 600 * 1000, summary: replaySummary },
+  { name: 'matrix', args: () => ['guard', 'matrix'], timeoutMs: 600 * 1000, summary: matrixSummary },
+];
+export const AFTER_CHECKS = [
+  { name: 'tests', args: () => ['tests', 'time', '--top', '10'], timeoutMs: 1800 * 1000, summary: testsSummary },
+];
 
 /** The git environment of files-plan.mjs and apply.mjs: GIT_* dropped but the config and ceiling switches. */
 function gitEnv() {
@@ -131,10 +228,12 @@ const MAX_OUTPUT = 64 * 1024 * 1024;
  * The child leads its own process group: at c.timeoutMs (or one stream past 64 MiB) the group gets SIGTERM,
  * then SIGKILL KILL_GRACE_MS later if the check has not ended. After a stop the check settles only when the
  * group is gone (at close, else right after the SIGKILL), or KILL_GRACE_MS after the SIGKILL with what was
- * read while a pipe is still open.
+ * read while a pipe is still open. An exit 0 or 1 goes to c.summary when the check has one. onOutput, when
+ * given, is called once before the promise settles with {status, code, signal, stopped, stdout, stderr}: the
+ * whole text read (capped at MAX_OUTPUT).
  * -> Promise<{status: OK|DIFF|FAIL|SKIP, lines}>
  */
-export function childCheck(c, { runtimeDir, home, top, oldDir }) {
+export function childCheck(c, { runtimeDir, home, top, oldDir, onOutput }) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('NODE_')) env[k] = v;
   env.HARNESS_HOME = home;
@@ -156,6 +255,13 @@ export function childCheck(c, { runtimeDir, home, top, oldDir }) {
       if (settled) return;
       settled = true;
       for (const t of timers) clearTimeout(t);
+      if (typeof onOutput === 'function') {
+        try {
+          onOutput({ status: r.status, code: exit.code, signal: exit.signal, stopped, stdout: text.stdout, stderr: text.stderr });
+        } catch {
+          // a sink that throws never keeps the check from settling
+        }
+      }
       resolve(r);
     };
     const killGroup = (sig) => {
@@ -173,8 +279,15 @@ export function childCheck(c, { runtimeDir, home, top, oldDir }) {
       if (stopped === 'overflow') return { status: 'FAIL', lines: ['output over 64 MiB'] };
       const { code, signal } = exit;
       if (code === 3 && text.stderr.includes('NOT BUILT')) return { status: 'SKIP', lines: ['not built in this runtime'] };
+      if (c.summary && (code === 0 || code === 1)) {
+        try {
+          return c.summary(code, nonEmpty(text.stdout), lastErr());
+        } catch (error) {
+          return { status: 'FAIL', lines: [`summary threw: ${firstLine(error)}`] };
+        }
+      }
       if (code === 0) return { status: 'OK', lines: nonEmpty(text.stdout) };
-      if (code === 1) return { status: 'DIFF', lines: [...nonEmpty(text.stdout), ...err()].slice(0, MAX_DIFF_LINES) };
+      if (code === 1) return { status: 'DIFF', lines: [...nonEmpty(text.stdout), ...err()].slice(0, MAX_DETAIL_LINES) };
       return { status: 'FAIL', lines: [lastErr() ?? (code === null ? `killed by ${signal}` : `exit ${code}`)] };
     };
     const groupAlive = () => {
@@ -235,7 +348,11 @@ export function childCheck(c, { runtimeDir, home, top, oldDir }) {
   });
 }
 
-const asCheck = (c, base) => ({ name: c.name, run: async ({ top, oldDir }) => childCheck(c, { ...base, top, oldDir }) });
+/** One table entry as an apply check; each child's whole output goes to sink as {name, ...output}. */
+const asCheck = (c, base, sink) => ({
+  name: c.name,
+  run: async ({ top, oldDir }) => childCheck(c, { ...base, top, oldDir, onOutput: (o) => sink.push({ name: c.name, ...o }) }),
+});
 
 /** `harness migrate --check`: runtime/migrate/check.mjs's checkMigration, or SKIP when that file is not built. */
 async function check({ top, ctx }) {
@@ -292,11 +409,14 @@ const beforeLast = (lines, line) => [...lines.slice(0, -1), line, ...lines.slice
 
 /**
  * Runs one migrate mode for the repository holding cwd.
- * {mode: 'dry-run'|'apply'|'check', accept: [key], cwd, ctx: {home, runtimeDir}} -> {mode, code, ready, lines, snapshotDir}
+ * {mode: 'dry-run'|'apply'|'check', accept: [key], cwd, ctx: {home, runtimeDir}}
+ * -> {mode, code, ready, lines, snapshotDir, checks}; checks holds each check child's whole output, in run
+ * order ([] when none ran).
  */
 export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }) {
   if (!MODES.includes(mode)) throw new Error(`migrate: unknown mode ${JSON.stringify(mode)}`);
-  const done = ({ code, lines, snapshotDir = null }) => ({ mode, code, ready: code === 0, lines, snapshotDir });
+  const reports = [];
+  const done = ({ code, lines, snapshotDir = null }) => ({ mode, code, ready: code === 0, lines, snapshotDir, checks: reports });
   const blocked = (why, lines = []) => done({ code: 1, lines: [...lines, `MIGRATE BLOCKED ${one(why)}`] });
 
   const top = gitTop(cwd);
@@ -395,8 +515,8 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
     project,
     plan: { manifest: m.manifest, bindings, files, ready: true },
     writeStubs: ({ top: t }) => writeStubs({ top: t, mainline }),
-    checks: CHECKS.map((c) => asCheck(c, base)),
-    afterChecks: AFTER_CHECKS.map((c) => asCheck(c, base)),
+    checks: CHECKS.map((c) => asCheck(c, base, reports)),
+    afterChecks: AFTER_CHECKS.map((c) => asCheck(c, base, reports)),
     runtimeDir: ctx.runtimeDir,
   });
   const snapshotDir = r.snapshotDir ?? null;

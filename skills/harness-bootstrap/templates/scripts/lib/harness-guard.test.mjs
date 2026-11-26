@@ -728,12 +728,75 @@ test('move: a fetch into the mainline from a path that is no configured remote i
   assertMoveRefused(d, run(d, ['fetch', '-q', other, `${MAINLINE}:${MAINLINE}`]), before);
 });
 
-test('move: a rewind of the mainline to content it held passes', () => {
+const REWIND = /: REFUSE - mainline-rewind: /;
+const DELETE = /: REFUSE - delete-mainline: /;
+
+test('move: a rewind of the mainline (reset --hard HEAD~1) is refused, and HARNESS_LANDING=owner rewinds it', () => {
   const d = landing();
+  const before = tip(d);
   const back = tip(d, `${MAINLINE}~1`);
   const r = run(d, ['reset', '-q', '--hard', 'HEAD~1']);
-  assert.equal(r.status, 0, `the rewind was refused: ${r.stderr}`);
+  assertMoveRefused(d, r, before);
+  assert.match(r.stderr, REWIND);
+  const own = run(d, ['reset', '-q', '--hard', 'HEAD~1'], OWNER_ENV);
+  assert.equal(own.status, 0, `the owner's rewind was refused: ${own.stderr}`);
   assert.equal(tip(d), back);
+});
+
+test('move: an amend of the mainline tip is refused (mainline-rewind)', () => {
+  const d = landing();
+  const c = commit(d, 'cold');
+  assert.equal(c.moved, true, `a non-critical commit on ${MAINLINE}: ${c.stderr}`);
+  const before = tip(d);
+  const r = run(d, ['commit', '-q', '--amend', '-m', 'x']);
+  assertMoveRefused(d, r, before);
+  assert.match(r.stderr, REWIND);
+});
+
+test('move: reset --hard of the mainline to a commit on another line of history is refused (mainline-rewind)', () => {
+  const d = landing();
+  setup(d, ['switch', '-q', '-c', 'side', `${MAINLINE}~1`]);
+  commitFile(d, 'side.txt', 'side\n');
+  setup(d, ['switch', '-q', MAINLINE]);
+  const before = tip(d);
+  const r = run(d, ['reset', '-q', '--hard', 'side']);
+  assertMoveRefused(d, r, before);
+  assert.match(r.stderr, REWIND);
+});
+
+test('move: git branch -m of the mainline to another name is refused (delete-mainline)', () => {
+  const d = landing();
+  const before = tip(d);
+  const r = run(d, ['branch', '-m', 'other']);
+  assert.notEqual(r.status, 0, `${MAINLINE} was renamed: ${r.stderr}`);
+  assert.match(r.stderr, DELETE);
+  assert.ok(!r.stderr.includes('HARNESS_LANDING'), `the refusal names the owner's override: ${r.stderr}`);
+  assert.equal(tip(d), before, `${MAINLINE} is gone or moved`);
+});
+
+test('move: git pack-refs --all and git gc pass and keep the mainline', () => {
+  const d = landing();
+  const before = tip(d);
+  const lands = tip(d, `refs/heads/${LANDS}`);
+  const p = run(d, ['pack-refs', '--all']);
+  assert.equal(p.status, 0, `git pack-refs --all: ${p.stderr}`);
+  const g = run(d, ['gc', '-q']);
+  assert.equal(g.status, 0, `git gc: ${g.stderr}`);
+  assert.equal(tip(d), before);
+  assert.equal(tip(d, `refs/heads/${LANDS}`), lands);
+});
+
+test('move: update-ref -d of the mainline after pack-refs --all --no-prune (loose and packed at the tip) is refused (delete-mainline)', () => {
+  const d = landing();
+  setup(d, ['switch', '-q', LANDS]);
+  const before = tip(d);
+  assert.equal(setup(d, ['pack-refs', '--all', '--no-prune']).status, 0, 'git pack-refs --all --no-prune');
+  assert.ok(fs.existsSync(path.join(d, '.git', 'refs', 'heads', MAINLINE)), `the loose ${MAINLINE} was pruned`);
+  const del = run(d, ['update-ref', '-d', MAIN_REF]);
+  assert.notEqual(del.status, 0, `${MAINLINE} was deleted: ${del.stderr}`);
+  assert.match(del.stderr, DELETE);
+  assert.ok(!del.stderr.includes('HARNESS_LANDING'), `the refusal names the owner's override: ${del.stderr}`);
+  assert.equal(tip(d), before, `${MAINLINE} changed`);
 });
 
 test('replace: a replacement that makes the edit read as the mainline is no rewind; update-ref to it is refused', () => {
@@ -798,14 +861,40 @@ test('move: with no node on PATH a commit on a branch passes (no mainline line, 
   assert.equal(tip(d), before);
 });
 
-test('move: deleting the mainline passes; creating it again at the edit is checked against the remote mainline', () => {
+test('move: deleting the mainline is refused; the owner deletes it; creating it again at the edit is checked against the remote mainline', () => {
   const d = landing();
   assert.equal(setup(d, ['update-ref', `refs/remotes/origin/${MAINLINE}`, MAIN_REF]).status, 0, 'a remote mainline at the old tip');
   setup(d, ['switch', '-q', LANDS]);
+  const before = tip(d);
   const del = run(d, ['update-ref', '-d', MAIN_REF]);
-  assert.equal(del.status, 0, `the deletion was refused: ${del.stderr}`);
+  assert.notEqual(del.status, 0, `${MAINLINE} was deleted: ${del.stderr}`);
+  assert.match(del.stderr, DELETE);
+  assert.ok(!del.stderr.includes('HARNESS_LANDING'), `the refusal names the owner's override: ${del.stderr}`);
+  assert.equal(tip(d), before, `${MAINLINE} changed`);
+  const own = run(d, ['update-ref', '-d', MAIN_REF], OWNER_ENV);
+  assert.equal(own.status, 0, `the owner's deletion was refused: ${own.stderr}`);
   assert.equal(tip(d), '');
   assertMoveRefused(d, run(d, ['update-ref', MAIN_REF, LANDS]), '');
+});
+
+test('landing: a copy (RUNTIME_DIR empty) with no committed gate at the base but .agents/harness.json there passes, as before', () => {
+  // the mainline holds .agents/harness.json and no review gate; LANDS changed a critical path, unreviewed
+  const v14 = () => {
+    const d = repo();
+    commitFile(d, '.agents/harness.json', `${JSON.stringify({ mainline: MAINLINE })}\n`);
+    registry(d, []);
+    setup(d, ['switch', '-q', '-c', LANDS]);
+    commitFile(d, MONEY, 'export const x = 1;\n');
+    setup(d, ['switch', '-q', MAINLINE]);
+    return d;
+  };
+  const d = v14();
+  const m = merge(d, LANDS);
+  assert.equal(m.status, 0, `a merge with no committed ${GATE} was refused: ${m.stderr}`);
+  const f = v14();
+  const ff = run(f, ['merge', '--ff-only', '-q', LANDS]);
+  assert.equal(ff.status, 0, `a fast-forward with no committed ${GATE} was refused: ${ff.stderr}`);
+  assert.equal(tip(f), tip(f, `refs/heads/${LANDS}`));
 });
 
 // ---- a move made from outside the working tree: inside .git, or with --git-dir or GIT_DIR from another

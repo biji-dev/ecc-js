@@ -19,7 +19,7 @@ const TEMPLATES = path.join(ROOT, 'skills', 'harness-bootstrap', 'templates');
 const SUITES = {
   'command-guard': 58,
   'edit-guard': 9,
-  'harness-guard': 58,
+  'harness-guard': 64,
   'context-budget': 8,
   'session-resume': 20,
   'run-gates': 38,

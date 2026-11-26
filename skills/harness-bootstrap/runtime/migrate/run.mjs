@@ -3,8 +3,9 @@
 // report, apply, stubs) and decides nothing of its own: every planning rule lives in those modules.
 // runtime/commands/migrate.mjs is the argv layer on top of it. It writes only under `top` (through
 // applyMigration and writeStubs) and under ctx.home (the snapshot, and this repository's repos.json entry
-// after a READY apply, DEC-36); every path comes from ctx.
-import { spawnSync } from 'node:child_process';
+// after a READY apply, DEC-36); every path comes from ctx. The checks run in their own process group, TERM then
+// KILL at the limit.
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -122,29 +123,116 @@ function worktreeMainline({ top, ctx, host }) {
 const aliasOf = (m, n) => (ALIASES[`${m}:${n}`] || ALIASES[n] || null)?.field ?? null;
 const validate = (obj) => validateBindings(obj, `${JSON.stringify(obj, null, 2)}\n`);
 
+export const KILL_GRACE_MS = 5000;
+const MAX_OUTPUT = 64 * 1024 * 1024;
+
 /**
  * One check as a child of this runtime's CLI, run at top with HARNESS_HOME = home and no NODE_* variable.
- * -> {status: OK|DIFF|FAIL|SKIP, lines}
+ * The child leads its own process group: at c.timeoutMs (or one stream past 64 MiB) the group gets SIGTERM,
+ * then SIGKILL KILL_GRACE_MS later if the check has not ended. After a stop the check settles only when the
+ * group is gone (at close, else right after the SIGKILL), or KILL_GRACE_MS after the SIGKILL with what was
+ * read while a pipe is still open.
+ * -> Promise<{status: OK|DIFF|FAIL|SKIP, lines}>
  */
-function childCheck(c, { runtimeDir, home, top, oldDir }) {
+export function childCheck(c, { runtimeDir, home, top, oldDir }) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('NODE_')) env[k] = v;
   env.HARNESS_HOME = home;
-  const r = spawnSync(process.execPath, [join(runtimeDir, 'runtime', 'harness.mjs'), ...c.args(oldDir)], {
-    cwd: top, env, encoding: 'utf8', timeout: c.timeoutMs, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024,
-    stdio: ['ignore', 'pipe', 'pipe'],
+  return new Promise((resolve) => {
+    const text = { stdout: '', stderr: '' };
+    const bytes = { stdout: 0, stderr: 0 };
+    const timers = [];
+    let child = null;
+    let stopped = null; // 'timeout' | 'overflow' once the stop began
+    let settled = false;
+    let closed = false;
+    let exit = { code: null, signal: null };
+    const err = () => nonEmpty(text.stderr);
+    const lastErr = () => {
+      const e = err();
+      return e.length ? e[e.length - 1] : null;
+    };
+    const finish = (r) => {
+      if (settled) return;
+      settled = true;
+      for (const t of timers) clearTimeout(t);
+      resolve(r);
+    };
+    const killGroup = (sig) => {
+      try {
+        process.kill(-child.pid, sig);
+      } catch {
+        // ESRCH: the group has already gone
+      }
+    };
+    const result = () => {
+      if (stopped === 'timeout') {
+        const last = lastErr();
+        return { status: 'FAIL', lines: [`timed out after ${c.timeoutMs / 1000} s`, ...(last ? [last] : [])] };
+      }
+      if (stopped === 'overflow') return { status: 'FAIL', lines: ['output over 64 MiB'] };
+      const { code, signal } = exit;
+      if (code === 3 && text.stderr.includes('NOT BUILT')) return { status: 'SKIP', lines: ['not built in this runtime'] };
+      if (code === 0) return { status: 'OK', lines: nonEmpty(text.stdout) };
+      if (code === 1) return { status: 'DIFF', lines: [...nonEmpty(text.stdout), ...err()].slice(0, MAX_DIFF_LINES) };
+      return { status: 'FAIL', lines: [lastErr() ?? (code === null ? `killed by ${signal}` : `exit ${code}`)] };
+    };
+    const groupAlive = () => {
+      try {
+        process.kill(-child.pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const stop = (why) => {
+      if (stopped || settled) return;
+      stopped = why;
+      killGroup('SIGTERM');
+      timers.push(setTimeout(() => {
+        if (settled) return;
+        killGroup('SIGKILL');
+        // close came while a member of the group lived on: the KILL above was the last step
+        if (closed) {
+          finish(result());
+          return;
+        }
+        // backstop: a process that left the group may still hold a pipe
+        timers.push(setTimeout(() => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+          finish(result());
+        }, KILL_GRACE_MS));
+      }, KILL_GRACE_MS));
+    };
+    try {
+      child = spawn(process.execPath, [join(runtimeDir, 'runtime', 'harness.mjs'), ...c.args(oldDir)], {
+        cwd: top, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      finish({ status: 'FAIL', lines: [firstLine(error)] });
+      return;
+    }
+    for (const name of ['stdout', 'stderr']) {
+      child[name].setEncoding('utf8');
+      child[name].on('data', (chunk) => {
+        if (bytes[name] > MAX_OUTPUT) return;
+        bytes[name] += Buffer.byteLength(chunk, 'utf8');
+        if (bytes[name] > MAX_OUTPUT) stop('overflow');
+        else text[name] += chunk;
+      });
+    }
+    timers.push(setTimeout(() => stop('timeout'), c.timeoutMs));
+    child.on('error', (error) => finish({ status: 'FAIL', lines: [lastErr() ?? firstLine(error)] }));
+    child.on('exit', (code, signal) => { exit = { code, signal }; });
+    child.on('close', (code, signal) => {
+      exit = { code, signal };
+      closed = true;
+      // after a stop the check settles only once the group is gone; else the KILL timer settles it
+      if (stopped && groupAlive()) return;
+      finish(result());
+    });
   });
-  const out = nonEmpty(r.stdout);
-  const err = nonEmpty(r.stderr);
-  const lastErr = () => (err.length ? err[err.length - 1] : null);
-  if (r.error) {
-    const why = r.error.code === 'ETIMEDOUT' ? `timed out after ${c.timeoutMs / 1000} s` : firstLine(r.error);
-    return { status: 'FAIL', lines: [lastErr() ?? why] };
-  }
-  if (r.status === 3 && String(r.stderr || '').includes('NOT BUILT')) return { status: 'SKIP', lines: ['not built in this runtime'] };
-  if (r.status === 0) return { status: 'OK', lines: out };
-  if (r.status === 1) return { status: 'DIFF', lines: [...out, ...err].slice(0, MAX_DIFF_LINES) };
-  return { status: 'FAIL', lines: [lastErr() ?? (r.status === null ? `killed by ${r.signal}` : `exit ${r.status}`)] };
 }
 
 const asCheck = (c, base) => ({ name: c.name, run: async ({ top, oldDir }) => childCheck(c, { ...base, top, oldDir }) });

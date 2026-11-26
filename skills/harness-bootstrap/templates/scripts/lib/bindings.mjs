@@ -8,8 +8,10 @@
 // Which file (first match):
 //   HARNESS_BINDINGS=off          none: every default
 //   HARNESS_BINDINGS=<path>       that file (tests; a check that extracted a copy)
-//   HARNESS_BINDINGS_REF=<ref>    `git show <ref>:.agents/harness.json` in the repository at cwd, so a
-//                                 landing check reads the base commit's bindings, never the branch's
+//   HARNESS_BINDINGS_REF=<ref>    the file in the commit <ref> names, read in the repository at cwd with
+//                                 replace objects and grafts off: a landing check reads the base's bindings,
+//                                 never the branch's. No file there: every default. A ref naming no commit,
+//                                 or a file git cannot read: unreadable, every default plus one errors line
 //   otherwise                     <top>/.agents/harness.json, <top> the nearest directory up from cwd
 //                                 that holds one, never past the first directory holding a .git
 // It prints nothing. Loading never throws: a file that does not parse, or a value of the wrong kind,
@@ -18,7 +20,7 @@
 // A guard list (GUARD_LISTS) never throws either: an entry that does not revive stays as written,
 // for usableEntries to drop. Any other binding whose pattern does not compile throws where it is
 // read, on purpose (fail closed).
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
@@ -88,14 +90,37 @@ export function findTop(cwd = process.cwd()) {
   }
 }
 
+/** One ref-mode git call with replace objects and grafts off: { ok, out, line }; never throws. */
+function refGit(cwd, args) {
+  const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null' };
+  const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const line = String(r.stderr || '').split('\n').find(l => l.trim() !== '' && !l.startsWith('hint:'));
+  return { ok: !r.error && r.status === 0, out: r.stdout || '', line: line || (r.error ? r.error.message : `exit ${r.status}`) };
+}
+
+/** FILE in the commit `ref` names: { text } (null when the commit has none) or { why } it cannot be read. */
+function readAtRef(cwd, ref) {
+  const named = ref.startsWith('-') ? null : refGit(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+  if (!named || !named.ok || !named.out.trim()) return { why: `${ref} does not name a commit` };
+  const sha = named.out.trim();
+  const ls = refGit(cwd, ['ls-tree', '-z', '--full-tree', sha, '--', FILE]);
+  if (!ls.ok) return { why: `git ls-tree ${sha}: ${ls.line}` };
+  if (ls.out === '') return { text: null };
+  const [mode, type, blob] = ls.out.split('\t')[0].split(' ');
+  if (type !== 'blob' || mode === '120000') return { why: `${FILE} in ${sha} is not a file` };
+  const cat = refGit(cwd, ['cat-file', 'blob', blob]);
+  return cat.ok ? { text: cat.out } : { why: `git cat-file ${blob}: ${cat.line}` };
+}
+
 /**
- * The bindings as { top, data, source, errors }; data is null when there is no file.
+ * The bindings as { top, data, source, errors, unreadable }; data is null when there is no file.
+ * unreadable is true only in ref mode, when the ref names no commit or git cannot read the file there.
  * Cached by (file, ref, cwd); never throws.
  */
 export function loadBindings({ cwd = process.cwd(), ref = process.env.HARNESS_BINDINGS_REF || '', file = process.env.HARNESS_BINDINGS || '' } = {}) {
   const key = `${file}\0${ref}\0${cwd}`;
   if (cache.has(key)) return cache.get(key);
-  const out = { top: null, data: null, source: 'none', errors: [] };
+  const out = { top: null, data: null, source: 'none', errors: [], unreadable: false };
   try {
     let text = null;
     if (file === 'off') {
@@ -105,16 +130,13 @@ export function loadBindings({ cwd = process.cwd(), ref = process.env.HARNESS_BI
       text = readFileSync(out.source, 'utf8');
     } else if (ref) {
       out.source = `${ref}:${FILE}`;
-      try {
-        text = execFileSync('git', ['show', `${ref}:${FILE}`], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-      } catch {
-        text = null; // the base has no bindings file: every default
-      }
-      try {
-        out.top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-      } catch {
-        out.top = null;
-      }
+      const got = readAtRef(cwd, ref); // DEC-46: a commit with no file is every default; any other failure is unreadable
+      if (got.why !== undefined) {
+        out.unreadable = true;
+        out.errors.push(`${out.source}: unreadable: ${got.why}; every default stands`);
+      } else text = got.text;
+      const top = refGit(cwd, ['rev-parse', '--show-toplevel']);
+      out.top = top.ok ? top.out.trim() : null;
     } else {
       out.top = findTop(cwd);
       if (out.top) {

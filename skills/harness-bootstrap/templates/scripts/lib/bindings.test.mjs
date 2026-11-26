@@ -146,6 +146,93 @@ test("HARNESS_BINDINGS_REF: the base commit's file, never the working tree's; a 
   }
 });
 
+/** bare (README), base (mainline trunk), tip (another file) on main; evil (mainline loosened) off bare on a side branch. */
+function refFixture() {
+  const repo = tmpDir('bindings-ref46-');
+  git(repo, 'init', '-q', '-b', 'main');
+  write(repo, 'README', 'x\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'bare');
+  const bare = git(repo, 'rev-parse', 'HEAD');
+  write(repo, FILE, '{"schema": 1, "mainline": "trunk"}\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'base');
+  const base = git(repo, 'rev-parse', 'HEAD');
+  write(repo, 'other', 'y\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'tip');
+  const tip = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-q', '-b', 'side', bare);
+  write(repo, FILE, '{"schema": 1, "mainline": "loosened"}\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'evil');
+  const evil = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-q', 'main');
+  return { repo, bare, base, tip, evil };
+}
+
+test('HARNESS_BINDINGS_REF (DEC-46): a replace object never changes the base\'s file', () => {
+  const { repo, base, evil } = refFixture();
+  git(repo, 'replace', base, evil);
+  const got = loadBindings({ cwd: repo, ref: base });
+  assert.equal(got.data && got.data.mainline, 'trunk');
+  assert.equal(got.unreadable, false);
+  assert.deepEqual(got.errors, []);
+});
+
+test('HARNESS_BINDINGS_REF (DEC-46): a graft never changes which commit a ref names', () => {
+  const { repo, tip, evil } = refFixture();
+  fs.writeFileSync(path.join(repo, '.git', 'info', 'grafts'), `${tip} ${evil}\n`);
+  const got = loadBindings({ cwd: repo, ref: `${tip}^` });
+  assert.equal(got.data && got.data.mainline, 'trunk');
+  assert.equal(got.unreadable, false);
+  assert.deepEqual(got.errors, []);
+});
+
+test('HARNESS_BINDINGS_REF (DEC-46): a ref that names no commit is unreadable, one errors line, and never a git option', () => {
+  const { repo, base } = refFixture();
+  const outDir = tmpDir('bindings-out-');
+  for (const ref of ['nope', `${base}^{tree}`, `--output=${outDir}/out`]) {
+    resetBindings();
+    const line = `${ref}:${FILE}: unreadable: ${ref} does not name a commit; every default stands`;
+    const got = loadBindings({ cwd: repo, ref });
+    assert.equal(got.unreadable, true, ref);
+    assert.equal(got.data, null, ref);
+    assert.deepEqual(got.errors, [line], ref);
+    assert.deepEqual(bindingErrors(), [line], ref);
+    process.env.HARNESS_BINDINGS_REF = ref;
+    resetBindings();
+    const cwd = process.cwd();
+    process.chdir(repo);
+    try {
+      assert.deepEqual(b('harness-guard', 'MAINLINE', ['main']), ['main'], ref);
+    } finally {
+      process.chdir(cwd);
+      delete process.env.HARNESS_BINDINGS_REF;
+    }
+  }
+  assert.deepEqual(fs.readdirSync(outDir), [], 'the --output ref never reached git as an option');
+});
+
+test('HARNESS_BINDINGS_REF (DEC-46): a commit with no file is every default; one whose tree git cannot read is unreadable', () => {
+  const { repo, bare, base } = refFixture();
+  const none = loadBindings({ cwd: repo, ref: bare });
+  assert.equal(none.data, null);
+  assert.deepEqual(none.errors, []);
+  assert.equal(none.unreadable, false);
+
+  const tree = git(repo, 'rev-parse', `${base}:.agents`);
+  const loose = path.join(repo, '.git', 'objects', tree.slice(0, 2), tree.slice(2));
+  assert.ok(fs.existsSync(loose), loose);
+  fs.rmSync(loose);
+  resetBindings();
+  const got = loadBindings({ cwd: repo, ref: base });
+  assert.equal(got.unreadable, true);
+  assert.equal(got.data, null);
+  assert.equal(got.errors.length, 1);
+  assert.match(got.errors[0], new RegExp(`^${base}:\\.agents/harness\\.json: unreadable: git ls-tree ${base}: .+; every default stands$`));
+});
+
 test('revive: every {re, flags} becomes a RegExp at any depth; another object stays one', () => {
   const got = revive({ a: [{ re: '^x', flags: 'i' }, 'plain'], b: { c: { re: 'y' } }, d: { re: 'z', other: 1 }, n: 3 });
   assert.ok(got.a[0] instanceof RegExp);

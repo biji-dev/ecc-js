@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { ALIASES, bindingErrors, bindingFrom, revive, validateBindings } from '../lib/bindings.mjs';
-import { countName, extractBindings, kindOf, maskedSha } from './extract.mjs';
+import { countName, extractBindings, kindOf, maskedSha, nextSignificant } from './extract.mjs';
 import { lookup, matchMasked } from './history.mjs';
 import { fileEntries, moduleOf } from './manifest.mjs';
 
@@ -172,7 +172,7 @@ function lineOf(lines, regions, kind, name) {
  *   reads     the NAMEs v14 reads in `module` (now14 values and functions; `gates` is exempt)
  *   at        V, the history entry the plan matched for the file, or null (one without `counts` reads as null)
  *   versions  every history entry recorded for the file's path; those with `counts` are H(F)
- * c(NAME) leaves out the self-argument of NAME's own b() value (DEC-74); history counts stay raw.
+ * c(NAME) leaves out the NAME argument of the b() call that heads N's own value (DEC-74); history counts stay raw.
  * t is V.counts[NAME] (0 without the key) with V, else the highest counts[NAME] over H(F), at least 1. A NAME
  * extract already refused is left to DEC-66/67. Returns the refused NAMEs in byte order:
  * [{name, line, source, error, refused: true, rule: 'token'}]. Known limits: a NAME computed at run time, eval.
@@ -183,18 +183,49 @@ export function tokenRule({ ext, kind, module, reads, at = null, versions = [] }
   const tokens = ext.tokens || { lines: [], accepted: [], escapeAt: null };
   const text = tokens.lines.map((l) => l.text).join('\n');
   const memo = new Map();
-  // DEC-74: one mention goes uncounted, the second argument of the b('<module>', '<NAME>', ...) call that is the
-  // value of NAME's own accepted entry (js, both string literals); a nested or second self-reference counts
+  // DEC-74: one mention goes uncounted, the NAME argument of the b('<module>', '<NAME>', ...) call that heads N's
+  // own value (js, one accepted entry whose first line starts with `[export] const NAME =`). From that `=` the
+  // value must read, token by token with whitespace and comments between: an optional `Number(process.env.X ??`,
+  // any `(`, then `b`, `(`, '<module>', `,`, '<NAME>', `,` (plain quoted strings, no backslash or line break).
+  // A nested self-call, a later declaration, a comment, a string or another argument still counts.
   const selfArg = (n) => {
     const own = kind === 'js' ? tokens.accepted.filter((a) => a.name === n) : [];
     if (own.length !== 1 || typeof module !== 'string' || module === '') return 0;
+    const src = own[0].source;
     const lit = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const q = (s) => `(?:'${lit(s)}'|"${lit(s)}")`;
-    // the first such call after NAME's `=`, whether the value is that call or wraps it (Number(... ?? b(...)))
-    const head = new RegExp(`(?<![A-Za-z0-9_$])${lit(n)}\\s*=`).exec(own[0].source);
+    const head = new RegExp(`^\\s*(?:export\\s+)?const\\s+${lit(n)}\\s*=`).exec(src.split('\n')[0]);
     if (!head) return 0;
-    const re = new RegExp(`(?<![A-Za-z0-9_$.])b\\(\\s*${q(module)}\\s*,\\s*${q(n)}\\s*,`);
-    return re.test(own[0].source.slice(head.index + head[0].length)) ? 1 : 0;
+    let i = head[0].length;
+    const ID = /[A-Za-z0-9_$]/;
+    // each reader takes one token at the next significant index and advances i, or returns false
+    const word = (w) => {
+      const j = nextSignificant(src, i);
+      if (!src.startsWith(w, j) || ID.test(src[j + w.length] || '')) return false;
+      i = j + w.length;
+      return true;
+    };
+    const ident = () => {
+      const m = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(src.slice(nextSignificant(src, i)));
+      return m ? word(m[0]) : false;
+    };
+    const punct = (p) => {
+      const j = nextSignificant(src, i);
+      if (!src.startsWith(p, j)) return false;
+      i = j + p.length;
+      return true;
+    };
+    const str = (s) => {
+      const j = nextSignificant(src, i);
+      const m = /^(?:'([^'\\\n\r\u2028\u2029]*)'|"([^"\\\n\r\u2028\u2029]*)")/.exec(src.slice(j));
+      if (!m || (m[1] ?? m[2]) !== s) return false;
+      i = j + m[0].length;
+      return true;
+    };
+    const start = i;
+    const env = word('Number') && punct('(') && word('process') && punct('.') && word('env') && punct('.') && ident() && punct('??');
+    if (!env) i = start;
+    while (punct('(')) { /* any number of ( */ }
+    return word('b') && punct('(') && str(module) && punct(',') && str(n) && punct(',') ? 1 : 0;
   };
   const c = (n) => {
     if (!memo.has(n)) memo.set(n, countName(n, text) - selfArg(n));

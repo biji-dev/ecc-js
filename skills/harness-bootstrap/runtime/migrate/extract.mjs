@@ -74,7 +74,7 @@ function headerLines(lines, kind) {
 }
 
 // The index after `pos` of the next character that is not whitespace or inside a comment.
-function nextSignificant(text, pos) {
+export function nextSignificant(text, pos) {
   let i = pos;
   for (;;) {
     while (i < text.length && /\s/.test(text[i])) i += 1;

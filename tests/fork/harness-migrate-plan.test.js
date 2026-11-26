@@ -1542,3 +1542,48 @@ test('DEC-74: with no V, v14\'s own b() self-argument goes uncounted; a nested s
   assert.deepStrictEqual([main.error, main.rule, main.line, main.read], ['named 2 times, the template 1', 'token', line, true]);
   assert.deepStrictEqual(blockFor(p, 'session-resume.MAIN'), [`bind session-resume.MAIN by hand in .agents/harness.json: the install's code was ${nested} // [B] the mainline branch at ${SR}:${line} (refused by token)`]);
 });
+
+test('DEC-74 (B-6, B-7): only the real b() call heading N\'s own value goes uncounted', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const v14 = fs.readFileSync(path.join(SKILL, SR_T), 'utf8');
+  const mainLine = v14.split('\n').find((l) => l.startsWith('export const MAIN = '));
+  const noV = (text) => makeInstall(tpl, { templateSha: { [SR_T]: '0'.repeat(64) }, edit: { [SR_T]: () => text } });
+  const { loadHistory } = await load('history.mjs');
+  assert.strictEqual(Math.max(1, ...Object.values(loadHistory().templates[SR_T]).map((e) => e.counts.MAIN || 0)), 1, 't(MAIN) = 1');
+  // each shape replaces v14's MAIN line with a trailing marker, or (block) inside a block region
+  const shape = async (decl, block = false) => {
+    const text = block ? `// ---- [B] mainline bindings\n${decl}\n// ---- end [B]` : `${decl} // [B] the mainline branch`;
+    const top = noV(v14.replace(mainLine, () => text));
+    const [line] = lineAt(top, SR, block ? "export const MAIN = 'main'; /*" : 'export const MAIN = ');
+    return { p: await plan(top), line };
+  };
+  // B-6: a later declaration, a comment or a string that holds the self-call is no exemption; the comment shape
+  // ends in no `;` before a trailing marker, so it sits in a block region
+  for (const [decl, region] of [
+    ["export const MAIN = 'main'; const LOCAL_MAIN = b('session-resume', 'MAIN', 'trunk');", false],
+    ["export const MAIN = 'main'; /* next release: b('session-resume', 'MAIN', 'trunk') */", true],
+    ["export const MAIN = \"b('session-resume', 'MAIN', 'trunk')\";", false],
+  ]) {
+    const { p, line } = await shape(decl, region);
+    const main = p.unparsed.find((u) => u.name === 'MAIN');
+    console.log(`    refused ${decl}: ${JSON.stringify(main && [main.error, main.rule])}`);
+    assert.deepStrictEqual(main && [main.error, main.rule, main.line], ['named 2 times, the template 1', 'token', line], decl);
+    const block = blockFor(p, 'session-resume.MAIN');
+    assert.strictEqual(block.length, 1, decl);
+    assert.ok(block[0].endsWith(' (refused by token)'), block[0]);
+  }
+  // B-7 and controls: whitespace and comments between the tokens, a multi-line call, a parenthesized call
+  for (const decl of [
+    "export const MAIN = b ('session-resume', 'MAIN', 'main');",
+    "export const MAIN = b(/* owner */ 'session-resume', /* owner */ 'MAIN' , 'main');",
+    "export const MAIN = b(\n  'session-resume',\n  'MAIN',\n  'main'\n);",
+    "export const MAIN = (b('session-resume', 'MAIN', 'main'));",
+  ]) {
+    const { p } = await shape(decl);
+    console.log(`    carried ${JSON.stringify(decl)}: ${JSON.stringify(tokenOf(p))}`);
+    assert.deepStrictEqual(tokenOf(p).filter(([n]) => n === 'MAIN'), [], decl);
+    assert.deepStrictEqual(p.blocked, [], decl);
+    assert.strictEqual(p.unparsed.find((u) => u.name === 'MAIN'), undefined, decl);
+  }
+});

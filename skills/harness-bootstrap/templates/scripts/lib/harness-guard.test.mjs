@@ -877,6 +877,25 @@ test('move: deleting the mainline is refused; the owner deletes it; creating it 
   assertMoveRefused(d, run(d, ['update-ref', MAIN_REF, LANDS]), '');
 });
 
+// git's files backend renames in steps: the old name goes first, then the mainline, so the refusal comes
+// after the old name is gone. The refusal names the command that brings it back.
+test('move: git branch -M of another branch onto the mainline is refused (delete-mainline) and names the restore command', () => {
+  const d = landing();
+  setup(d, ['switch', '-q', '-c', 'feature']);
+  commitFile(d, 'feature.txt', 'feature\n');
+  const old = tip(d, 'refs/heads/feature');
+  const before = tip(d);
+  const r = run(d, ['branch', '-M', MAINLINE]);
+  assert.notEqual(r.status, 0, `feature was renamed onto ${MAINLINE}: ${r.stderr}`);
+  const m = /: REFUSE - delete-mainline: .* git already removed feature; git branch feature ([0-9a-f]{40}) restores it\./.exec(r.stderr);
+  assert.ok(m, `the refusal does not name the restore command: ${r.stderr}`);
+  assert.equal(m[1], old, 'the restore command names another commit than the old tip of feature');
+  assert.equal(tip(d), before, `${MAINLINE} changed`);
+  const back = run(d, ['branch', 'feature', m[1]]);
+  assert.equal(back.status, 0, `git branch feature ${m[1]}: ${back.stderr}`);
+  assert.equal(tip(d, 'refs/heads/feature'), old);
+});
+
 test('landing: a copy (RUNTIME_DIR empty) with no committed gate at the base but .agents/harness.json there passes, as before', () => {
   // the mainline holds .agents/harness.json and no review gate; LANDS changed a critical path, unreviewed
   const v14 = () => {

@@ -214,7 +214,17 @@ case "${1:-}" in
           && [ "$(sed -n '1p' "$rt_common/refs/heads/$MAINLINE" 2>/dev/null)" = "$rt_cur" ]; then
           exit 0
         fi
-        refuse "delete-mainline: this deletes $MAINLINE (at $(printf '%.12s' "$rt_cur")). $MAINLINE did not change. Only the owner deletes or renames $MAINLINE: ask the owner."
+        rt_hint=""
+        rt_tmp="$rt_common/logs/refs/.tmp-renamed-log"
+        if [ -n "$rt_common" ] && [ -f "$rt_tmp" ] && ! git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+          rt_src=$(git symbolic-ref -q --short HEAD 2>/dev/null) || rt_src=""
+          rt_tip=$(tail -n 1 "$rt_tmp" 2>/dev/null | cut -d' ' -f2)
+          case "$rt_tip" in *[!0-9a-f]*|'') rt_tip="" ;; esac
+          if [ -n "$rt_src" ] && [ -n "$rt_tip" ]; then
+            rt_hint=" If this was git branch -m/-M onto $MAINLINE: git already removed $rt_src; git branch $rt_src $rt_tip restores it."
+          fi
+        fi
+        refuse "delete-mainline: this deletes $MAINLINE (at $(printf '%.12s' "$rt_cur")). $MAINLINE did not change. Only the owner deletes or renames $MAINLINE: ask the owner.$rt_hint"
         ;;
     esac
     [ "$rt_new" != "$rt_cur" ] || exit 0

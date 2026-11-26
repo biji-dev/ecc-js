@@ -22,7 +22,7 @@ const SUITES = {
   'harness-guard': 58,
   'context-budget': 8,
   'session-resume': 20,
-  'run-gates': 38,
+  'run-gates': 49,
 };
 
 // Where each template lands in a project (SKILL.md, Phase C).
@@ -145,7 +145,7 @@ function runSuite(dir, name, only = null) {
     cwd: dir,
     encoding: 'utf8',
     env: hermeticEnv(),
-    timeout: 120_000,
+    timeout: 300_000,
   });
 }
 

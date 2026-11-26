@@ -1287,7 +1287,9 @@ export function tildePath(p) {
   const user = cut < 0 ? v.slice(1) : v.slice(1, cut);
   const rest = cut < 0 ? '' : v.slice(cut);
   if (user === '') return `${homedir()}${rest}`;
-  if (!/^[A-Za-z0-9._-]+$/.test(user)) return null;
+  // a plain user name only: bash reads ~0, ~-0 and ~<n> as the cwd or the directory stack, and the name is
+  // spliced into the sh text below, so nothing but these characters may reach it (12j)
+  if (!/^[A-Za-z_][A-Za-z0-9._-]*$/.test(user)) return null;
   let home = null;
   try {
     const me = userInfo();

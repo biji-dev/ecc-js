@@ -17,12 +17,15 @@
  *   number of lines in it). It resolves the child's exit code; a signal is 1, and a child that could
  *   not start is 1 with one `precommit: <message>` line.
  * - Timeout `precommit.timeoutSec` seconds (120 when that is not a positive integer): the group gets
- *   SIGTERM, then SIGKILL 5 s later if anything in it is still alive; one `precommit: timed out after
- *   <n>s: <cmd>` line, and it resolves 1 once the group is gone or has had its SIGKILL.
+ *   SIGTERM, then SIGKILL 5 s later if anything in it is still alive (checked every 100 ms); one
+ *   `precommit: timed out after <n>s: <cmd>` line, and it resolves 1 once the group is gone or has
+ *   had its SIGKILL.
  *
  * - What the command leaves in its group is stopped when it exits: after a normal exit, a group
- *   still alive gets SIGTERM, and SIGKILL 5 s later only if still alive (an unref'd timer). The exit
- *   code resolves at once and never waits for that.
+ *   still alive gets SIGTERM, and SIGKILL 5 s later only if still alive (checked every 100 ms). The
+ *   exit code resolves at once and never waits for that, but the process does: the check's timer is
+ *   not unref'd, so a leftover that ignores SIGTERM holds it at most 5 s, one that dies on SIGTERM
+ *   not at all.
  *
  * Details decided here:
  * - Every line goes to stderr (a git hook's stdout is not shown reliably).
@@ -33,7 +36,8 @@
  *   directory (fs.mkdtempSync); the directory and the file are removed in a `finally`.
  * - While the child runs, SIGINT and SIGTERM to this process are forwarded to the child's group
  *   (so the child's own code or signal decides the result); the handlers and every timer are
- *   removed when it ends, so nothing keeps the event loop alive afterwards.
+ *   removed when it ends, so nothing keeps the event loop alive afterwards (but the leftover check
+ *   above, while a leftover lives).
  * - `spawnImpl` (default node:child_process spawn, called as spawnImpl('bash', ['-c', cmd], opts))
  *   and `now` (default Date.now, used only in the staged file's name) are test seams.
  */
@@ -44,6 +48,7 @@ import { join } from 'node:path';
 
 const DEFAULT_TIMEOUT_SEC = 120;
 const KILL_GRACE_MS = 5000;
+const POLL_MS = 100;
 
 const RUN_GATES_RE = /(^|[\s;&|(])(bash\s+\S*run-gates\.sh|harness\s+gates)(?![^;&|]*--since)/;
 const BARE_TEST_RE = /^(npm|pnpm|yarn|bun)\s+(run\s+)?test\s*$/;
@@ -78,6 +83,24 @@ function groupAlive(child) {
   } catch {
     return false;
   }
+}
+
+/**
+ * SIGTERM to the group, then a check every POLL_MS: the timer is cleared once the group is gone, else
+ * the group gets SIGKILL at KILL_GRACE_MS; `done()` runs either way. The timer is not unref'd, so
+ * this process waits for it.
+ */
+function stopGroup(child, done = () => {}) {
+  killGroup(child, 'SIGTERM');
+  const started = Date.now();
+  const poll = setInterval(() => {
+    const alive = groupAlive(child);
+    if (alive && Date.now() - started < KILL_GRACE_MS) return;
+    if (alive) killGroup(child, 'SIGKILL');
+    clearInterval(poll);
+    done();
+  }, POLL_MS);
+  return poll;
 }
 
 export async function runPrecommit({ top, bindings, staged, spawnImpl = spawn, now = Date.now } = {}) {
@@ -117,7 +140,7 @@ function runChild({ cmd, top, env, timeoutSec, spawnImpl }) {
     let settled = false;
     let timedOut = false;
     let exited = false;
-    let killed = false;
+    let killed = false; // the group is gone or has had its SIGKILL
     let killTimer = null;
     const forward = (signal) => killGroup(child, signal);
     process.on('SIGINT', forward);
@@ -127,7 +150,7 @@ function runChild({ cmd, top, env, timeoutSec, spawnImpl }) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (killTimer) clearTimeout(killTimer);
+      if (killTimer) clearInterval(killTimer);
       process.off('SIGINT', forward);
       process.off('SIGTERM', forward);
       resolve(code);
@@ -136,12 +159,10 @@ function runChild({ cmd, top, env, timeoutSec, spawnImpl }) {
     const timer = setTimeout(() => {
       timedOut = true;
       say(`precommit: timed out after ${timeoutSec}s: ${cmd}`);
-      killGroup(child, 'SIGTERM');
-      killTimer = setTimeout(() => {
+      killTimer = stopGroup(child, () => {
         killed = true;
-        killGroup(child, 'SIGKILL');
         if (exited) finish(1);
-      }, KILL_GRACE_MS);
+      });
     }, timeoutSec * 1000);
 
     child.on('error', (e) => {
@@ -157,12 +178,7 @@ function runChild({ cmd, top, env, timeoutSec, spawnImpl }) {
         return;
       }
       // what the command leaves in its group is stopped when it exits; the result does not wait for it
-      if (groupAlive(child)) {
-        killGroup(child, 'SIGTERM');
-        setTimeout(() => {
-          if (groupAlive(child)) killGroup(child, 'SIGKILL');
-        }, KILL_GRACE_MS).unref();
-      }
+      if (groupAlive(child)) stopGroup(child);
       finish(signal || code === null ? 1 : code);
     });
   });

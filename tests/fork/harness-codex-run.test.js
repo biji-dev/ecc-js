@@ -42,8 +42,9 @@ function tmp(prefix) {
 }
 
 /**
- * Env with a fresh HOME and CODEX_HOME and no CODEX_RUN* or GIT_* variable: the real quota and an
- * inherited hook environment never matter. `extra` is applied last (the decoy test sets GIT_*).
+ * Env with a fresh HOME, CODEX_HOME and HARNESS_HOME and no CODEX_RUN* or GIT_* variable: the real
+ * quota, the real harness home and an inherited hook environment never matter. `extra` is applied
+ * last (the decoy test sets GIT_*).
  */
 function hermeticEnv(cleanup, extra = {}) {
   const env = { ...process.env };
@@ -51,9 +52,11 @@ function hermeticEnv(cleanup, extra = {}) {
     if (key.startsWith('CODEX_RUN') || key.startsWith('GIT_')) delete env[key];
   }
   delete env.CODEX_BIN;
+  delete env.HARNESS_HOME;
   env.HOME = tmp('codex-run-suite-home-');
   env.CODEX_HOME = tmp('codex-run-suite-codex-');
-  cleanup.push(env.HOME, env.CODEX_HOME);
+  env.HARNESS_HOME = tmp('codex-run-suite-harness-home-');
+  cleanup.push(env.HOME, env.CODEX_HOME, env.HARNESS_HOME);
   return { ...env, ...extra };
 }
 
@@ -263,11 +266,13 @@ codexMutant('letting the cleanup of a failed verdict copy throw', WRAPPER_REL, '
 codexMutant('keeping the essential kinds on Codex past SWITCH_PERCENT', CORE_REL, '  if (limits.usedPercent > SWITCH_PERCENT)', '  if (!route.essential && limits.usedPercent > SWITCH_PERCENT)');
 
 // `harness codex-run` (runtime/commands/codex-run.mjs) runs the template script with the env as it is.
+// Its env is built from nothing (no inherited HARNESS_HOME): a temp HOME and a temp HARNESS_HOME.
 const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
 function wrapperEnv(extra = {}) {
   const home = tmp('codex-run-wrapper-home-');
-  cleanup.push(home);
-  return { PATH: process.env.PATH, HOME: home, ...extra };
+  const harnessHome = tmp('codex-run-wrapper-harness-home-');
+  cleanup.push(home, harnessHome);
+  return { PATH: process.env.PATH, HOME: home, HARNESS_HOME: harnessHome, ...extra };
 }
 
 test('harness codex-run --help runs the template script: its usage line and exit code come through', () => {

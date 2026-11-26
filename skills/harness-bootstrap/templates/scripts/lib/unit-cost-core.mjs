@@ -619,8 +619,9 @@ export function parseLedger(text) {
 // 1793382102 vs 1793382103), so two readings within this many seconds are the same window.
 const SAME_WINDOW_S = 60;
 // Ledger outcomes that never started Codex (or, in claude-run's ledger, Claude): no work, no quota used.
+// `switched`: codex-run handed the kind to claude-run past its switch percent, so Codex never ran.
 // A claude-run row with a cost did run: the API stopped it after it spent (an overload, a limit).
-const NOT_RUN = new Set(['reserved', 'unavailable']);
+const NOT_RUN = new Set(['reserved', 'unavailable', 'switched']);
 
 /** A ledger's rows in the window whose cwd matches: the ones that ran, and how many never did. */
 function ledgerRows(entries, { since = null, until = null, cwdMatch = null } = {}) {
@@ -659,7 +660,7 @@ function runInterval(e) {
  * window (`resetsAt` equal, give or take SAME_WINDOW_S), the [before, after] `usedPercent` intervals
  * are merged and the length of the union is summed -- 10->12 and 10->13 is 3, not 5. A run with no
  * reading on one side, or one that straddled a reset, has no honest interval and is `uncounted`.
- * Ledger rows whose outcome is reserved or unavailable never ran: they are `notRun`, not in `runs`.
+ * Ledger rows whose outcome is reserved, unavailable or switched never ran: they are `notRun`, not in `runs`.
  */
 export function summarizeLedger(entries, window = {}) {
   const { ran, notRun } = ledgerRows(entries, window);

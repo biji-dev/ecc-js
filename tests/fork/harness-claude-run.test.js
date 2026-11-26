@@ -39,15 +39,24 @@ function tmp(prefix) {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
-/** Env with a fresh HOME, no GIT_* variable and no global git config. */
+/** Env with a fresh HOME and HARNESS_HOME (the inherited one dropped), no GIT_* variable and no global git config. */
 function hermeticEnv(cleanup, extra = {}) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
+  delete env.HARNESS_HOME;
   env.HOME = tmp('claude-run-suite-home-');
+  env.HARNESS_HOME = tmp('claude-run-suite-harness-home-');
   env.GIT_CONFIG_GLOBAL = os.devNull;
   env.GIT_CONFIG_NOSYSTEM = '1';
-  cleanup.push(env.HOME);
+  cleanup.push(env.HOME, env.HARNESS_HOME);
   return { ...env, ...extra };
+}
+
+/** A temp HARNESS_HOME for an env built from nothing, removed with the other temp dirs. */
+function harnessHome() {
+  const dir = tmp('claude-run-harness-home-');
+  cleanup.push(dir);
+  return dir;
 }
 
 function tapCount(output, key) {
@@ -69,7 +78,7 @@ function git(cwd, ...args) {
   const r = spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], {
     cwd,
     encoding: 'utf8',
-    env: hermeticEnv([]),
+    env: hermeticEnv(cleanup),
   });
   assert.strictEqual(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
@@ -155,7 +164,7 @@ test('demo: a dry run from a Codex host prints the read-only command and writes 
   cleanup.push(repo);
   const res = spawnSync(process.execPath, [path.join(SCRIPTS, CLI_REL), '--kind', 'review', '--base', 'main', '--dry-run', '--cwd', repo], {
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: repo, CODEX_THREAD_ID: 'x' },
+    env: { PATH: process.env.PATH, HOME: repo, HARNESS_HOME: harnessHome(), CODEX_THREAD_ID: 'x' },
   });
   assert.strictEqual(res.status, 0, res.stdout + res.stderr);
   const shown = JSON.parse(res.stdout);
@@ -175,18 +184,19 @@ test('demo: a dry run from a Codex host prints the read-only command and writes 
 test('demo: under Claude Code it refuses, pointing at codex-run', () => {
   const res = spawnSync(process.execPath, [path.join(SCRIPTS, CLI_REL), 'review', '--base', 'main', '--dry-run'], {
     encoding: 'utf8',
-    env: { PATH: process.env.PATH, HOME: os.tmpdir(), CLAUDECODE: '1' },
+    env: { PATH: process.env.PATH, HOME: harnessHome(), HARNESS_HOME: harnessHome(), CLAUDECODE: '1' },
   });
   assert.strictEqual(res.status, 2);
   assert.match(res.stderr, /the host is Claude Code \(CLAUDECODE\): its second family is Codex, through scripts\/codex-run\.mjs/);
 });
 
 // `harness claude-run` (runtime/commands/claude-run.mjs) runs the template script with the env as it is.
+// Its env is built from nothing (no inherited HARNESS_HOME): a temp HOME and a temp HARNESS_HOME.
 const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
 function wrapperEnv(extra = {}) {
   const home = tmp('claude-run-wrapper-home-');
   cleanup.push(home);
-  return { PATH: process.env.PATH, HOME: home, ...extra };
+  return { PATH: process.env.PATH, HOME: home, HARNESS_HOME: harnessHome(), ...extra };
 }
 
 test('harness claude-run --help runs the template script: its usage line and exit code come through', () => {

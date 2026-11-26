@@ -10,7 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const { pathToFileURL } = require('url');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -83,6 +83,30 @@ const alive = (pid) => {
     return false;
   }
 };
+
+/** Run `node <args>` in a process group of its own; the group is killed on a timeout and when done. */
+async function runGroup(args, { cwd, env, timeoutMs }) {
+  const child = spawn(process.execPath, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (b) => (out += b));
+  child.stderr.on('data', (b) => (err += b));
+  const killGroup = () => {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // the group is gone
+    }
+  };
+  const timer = setTimeout(killGroup, timeoutMs);
+  try {
+    const status = await new Promise((resolve) => child.on('close', (code) => resolve(code)));
+    return { status, out, err };
+  } finally {
+    clearTimeout(timer);
+    killGroup();
+  }
+}
 
 async function main() {
   const { runPrecommit } = await import(url(PRECOMMIT));
@@ -231,6 +255,40 @@ async function main() {
       const until = Date.now() + 2000;
       while (alive(pid) && Date.now() < until) await new Promise((res) => setTimeout(res, 50));
       assert.throws(() => process.kill(pid, 0), `pid ${pid} is still alive`);
+    } finally {
+      if (pid) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // gone
+        }
+      }
+    }
+  });
+
+  await test('a leftover that ignores SIGTERM: the process waits for its SIGKILL (under 8 s), the result is still 0, and the leftover is gone once it exits', async () => {
+    const dir = tmp('precommit-ledger-');
+    const pidFile = path.join(dir, 'pid');
+    // the leftover lets go of the driver's stdout, so the driver's output closes when the driver exits
+    const cmd = `(trap '' TERM; exec sleep 60 </dev/null >/dev/null 2>&1) & echo $! > ${JSON.stringify(pidFile)}; exit 0`;
+    const driver = [
+      `import { runPrecommit } from ${JSON.stringify(url(PRECOMMIT))};`,
+      `const code = await runPrecommit({ top: ${JSON.stringify(dir)}, bindings: { precommit: { cmd: ${JSON.stringify(cmd)}, timeoutSec: 30 } }, staged: ['a.js'] });`,
+      "process.stdout.write('code ' + code);",
+    ].join('\n');
+    let pid = 0;
+    try {
+      const started = Date.now();
+      const r = await runGroup(['--input-type=module', '-e', driver], { cwd: dir, env: { PATH: process.env.PATH, HOME: dir, HARNESS_HOME: path.join(dir, 'harness-home') }, timeoutMs: 30000 });
+      const ms = Date.now() - started;
+      assert.deepStrictEqual([r.status, r.out], [0, 'code 0'], r.err);
+      pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      assert.ok(pid > 0, `pid: ${pid}`);
+      // a killed orphan is reaped by init; give it a moment before calling it alive
+      const until = Date.now() + 1000;
+      while (alive(pid) && Date.now() < until) await new Promise((res) => setTimeout(res, 50));
+      assert.ok(!alive(pid), `pid ${pid} (it ignores SIGTERM) outlived the process`);
+      assert.ok(ms < 5000 + 3000, `took ${ms} ms`);
     } finally {
       if (pid) {
         try {

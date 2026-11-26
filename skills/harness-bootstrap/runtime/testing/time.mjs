@@ -16,8 +16,10 @@
  * Each runner runs with cwd `top`, env = callerNodeEnv(process.env) plus the timing env, RUN_GATES_MODE=full
  * and RUN_GATES_TOP=<top>, stdio ignored, in a process group of its own.
  * DEC-40: a runner is product code, so it gets the caller's NODE_* back (the shim's HARNESS_CALLER_NODE_*). Past GATE_TIMEOUT seconds the
- * group gets SIGTERM, then SIGKILL 5 s later, and the gate is skipped; whatever a runner leaves in
- * its group when it exits gets the same. A non-zero exit with a JUnit file still counts: a failing
+ * group gets SIGTERM, then SIGKILL 5 s later if it is still alive (checked every 100 ms), and the gate
+ * is skipped; whatever a runner leaves in its group when it exits gets the same. The result never
+ * waits for that SIGKILL, but this process does: a group that ignores SIGTERM holds it at most 5 s,
+ * one that dies on SIGTERM not at all. A non-zero exit with a JUnit file still counts: a failing
  * test has a time too. SIGINT or SIGTERM to this process goes to the running group, and no further
  * gate runs (exit 128 + the signal's number). A file a runner names by an absolute path inside `top`
  * is printed relative to it.
@@ -32,6 +34,7 @@ import { callerNodeEnv } from '../lib/spawn.mjs';
 
 export const GATE_TIMEOUT = 3600;
 const KILL_GRACE_MS = 5000;
+const POLL_MS = 100;
 const UNKNOWN = '(unknown)';
 const NOT_ONE = 'not one run-counted call';
 
@@ -209,6 +212,23 @@ function groupAlive(child) {
   }
 }
 
+/**
+ * SIGTERM to the group, then a check every POLL_MS: the timer is cleared once the group is gone, else
+ * the group gets SIGKILL at KILL_GRACE_MS. The timer is not unref'd, so this process waits for it.
+ */
+function stopGroup(child) {
+  killGroup(child, 'SIGTERM');
+  const started = Date.now();
+  const poll = setInterval(() => {
+    if (!groupAlive(child)) clearInterval(poll);
+    else if (Date.now() - started >= KILL_GRACE_MS) {
+      killGroup(child, 'SIGKILL');
+      clearInterval(poll);
+    }
+  }, POLL_MS);
+  return poll;
+}
+
 /** Run argv in a group of its own; resolves `{ code, signal, timedOut, error, interrupted }`. */
 function runRunner({ argv, cwd, env, spawnImpl, timeoutSec }) {
   return new Promise((resolve) => {
@@ -230,9 +250,7 @@ function runRunner({ argv, cwd, env, spawnImpl, timeoutSec }) {
     process.on('SIGINT', forward);
     process.on('SIGTERM', forward);
     const stop = () => {
-      killGroup(child, 'SIGTERM');
-      killTimer = setTimeout(() => killGroup(child, 'SIGKILL'), KILL_GRACE_MS);
-      killTimer.unref();
+      killTimer = stopGroup(child);
     };
     const timer = setTimeout(() => {
       timedOut = true;

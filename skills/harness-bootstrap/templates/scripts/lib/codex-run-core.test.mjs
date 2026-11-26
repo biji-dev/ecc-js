@@ -1,6 +1,6 @@
 // harness-bootstrap codex-run tests (generated YYYY-MM-DD). Run: node --test scripts/lib/codex-run-core.test.mjs
 // [M] mechanism (ships as-is): every test. [B] binding: none -- the tests read CATALOG, never a model literal.
-// Hermetic: every spawned wrapper gets a temp HOME and CODEX_HOME and no CODEX_RUN* variable, so
+// Hermetic: every spawned wrapper gets a temp HOME, CODEX_HOME and HARNESS_HOME and no CODEX_RUN* variable, so
 // the developer's real ~/.codex quota can never change an outcome. No test needs a real codex binary.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -67,7 +67,7 @@ fs.writeFileSync(
 );
 
 /**
- * Env for a spawned wrapper: fresh HOME and CODEX_HOME, no CODEX_RUN* or GIT_* variable, stub codex first on PATH.
+ * Env for a spawned wrapper: fresh HOME, CODEX_HOME and HARNESS_HOME, no CODEX_RUN* or GIT_* variable, stub codex first on PATH.
  * The fresh HOME also keeps the CLI's own install path (CODEX_CANDIDATES under HOME) empty, so every test
  * that sets no CODEX_BIN still reaches the PATH stub, never a codex installed on this machine.
  */
@@ -75,6 +75,9 @@ function cleanEnv(extra = {}) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (k.startsWith('CODEX_RUN') || k.startsWith('GIT_')) delete env[k];
   delete env.CODEX_BIN;
+  // an inherited HARNESS_HOME (the developer's harness home) never reaches a spawned wrapper
+  delete env.HARNESS_HOME;
+  env.HARNESS_HOME = tmpDir('codex-run-harness-home-');
   // Git sets GIT_DIR, GIT_WORK_TREE and an absolute GIT_INDEX_FILE inside hooks; a suite run from a
   // hook would otherwise write its fixture repos into the caller's repository. Only hermetic ones stay.
   env.GIT_CONFIG_GLOBAL = os.devNull;

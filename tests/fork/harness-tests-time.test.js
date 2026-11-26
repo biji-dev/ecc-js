@@ -377,6 +377,51 @@ async function main() {
     }
   });
 
+  await test('a timed-out runner leaving a child that ignores SIGTERM: the process waits for its SIGKILL, and that child is gone once it exits', async () => {
+    const dir = tmp('tests-time-ledger-');
+    const pidFile = path.join(dir, 'pid');
+    const script = `(trap '' TERM; exec sleep 60) & echo $! > ${JSON.stringify(pidFile)}; sleep 60`;
+    const driver = [
+      "import { spawn } from 'node:child_process';",
+      `import { timeTests } from ${JSON.stringify(url(TIME))};`,
+      "const data = { gates: [{ name: 'stubborn', mode: 'full', cmd: 'harness run run-counted --kind node --min 1 -- node --test x.mjs' }] };",
+      `const spawnImpl = (_f, _a, o) => spawn('bash', ['-c', ${JSON.stringify(script)}], o);`,
+      `const code = await timeTests({ top: ${JSON.stringify(dir)}, data, gateTimeoutSec: 1, spawnImpl, log: (l) => process.stdout.write(l + '\\n') });`,
+      "process.stdout.write('code ' + code + '\\n');",
+    ].join('\n');
+    let pid = 0;
+    try {
+      const started = Date.now();
+      const r = await runGroup(['--input-type=module', '-e', driver], { cwd: dir, timeoutMs: 30000 });
+      const ms = Date.now() - started;
+      assert.strictEqual(r.status, 0, r.out + r.err);
+      assert.deepStrictEqual(r.out.trim().split('\n'), ['TESTTIME total 0 0 files', 'TESTTIME skipped stubborn (timed out after 1s)', 'code 1']);
+      pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      assert.ok(pid > 0, `pid: ${pid}`);
+      // a killed orphan is reaped by init; give it a moment before calling it alive
+      const alive = () => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      const until = Date.now() + 1000;
+      while (alive() && Date.now() < until) await new Promise((res) => setTimeout(res, 50));
+      assert.ok(!alive(), `pid ${pid} (it ignores SIGTERM) outlived the process`);
+      assert.ok(ms < 5000 + 3000, `took ${ms} ms`);
+    } finally {
+      if (pid) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // gone
+        }
+      }
+    }
+  });
+
   console.log('\nharness tests time: live, through the CLI');
 
   const nodeGate = 'harness run run-counted --kind node --min 3 -- node --test --test-reporter=tap test/fast.test.mjs test/slow.test.mjs';

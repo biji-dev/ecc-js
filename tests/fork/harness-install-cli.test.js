@@ -180,7 +180,9 @@ test('install again with the installed copy\'s CLI: the same <v> reused, one ver
   assert.ok(linesOf(r2.stdout).includes(`INSTALL runtime ${v} reused`), r2.stdout);
   assert.ok(!linesOf(r2.stdout).some(l => l.startsWith('INSTALL FAIL')), r2.stdout);
   for (const out of [r1.stdout, r2.stdout]) {
-    assert.ok(linesOf(out).includes('INSTALL schedule SKIP not built'), out);
+    // the real schedule runs, and refuses a temp HOME: launchd and cron belong to the account
+    assert.ok(linesOf(out).some(l => l.startsWith('SKIP ') && l.endsWith(' is not the account home')), out);
+    assert.ok(!linesOf(out).some(l => /^(wrote|loaded) /.test(l)), out);
     assert.ok(linesOf(out).some(l => l.startsWith('INSTALL legacy-retro SKIP ')), out);
   }
   assert.strictEqual(last(r2.stdout), `INSTALLED ${v} current`);
@@ -372,14 +374,21 @@ test('legacy-retro linux with no crontab, or none of its lines: none, nothing wr
 
 const FIND_LINE = '0 0 * * * /usr/bin/find /data -name retro-weekly.mjs -print > /tmp/r';
 
+/**
+ * The crontab line v13's retro-weekly --install wrote (retro-weekly-core scheduleLines, removed in v14 with the
+ * weekly --run job), pinned here because the hosts still carry it: legacy-retro must recognise exactly this line.
+ */
+function v13CronLine(oldHome) {
+  const q = (s) => `'${s.replace(/'/g, "'\\''")}'`;
+  const dir = `${oldHome}/retro-weekly`;
+  return `0 9 * * 1 mkdir -p ${q(`${dir}/logs`)} && /usr/local/bin/node ${q(`${dir}/scripts/retro-weekly.mjs`)} --run --home ${q(oldHome)} >> ${q(`${dir}/logs/retro-weekly.log`)} 2>&1`;
+}
+
 test('legacy-retro linux: the real scheduleLines cron line goes, a line that only names retro-weekly.mjs stays', () => {
   const home = tmp('legacy-retro-linux-real-');
   const hh = path.join(home, '.agents', 'harness');
   const oldHome = '/var/lib/old harness';
-  const { cron } = core.scheduleLines({
-    programArguments: ['/usr/local/bin/node', path.join(oldHome, 'retro-weekly', 'scripts', 'retro-weekly.mjs'), '--run', '--home', oldHome],
-    logFile: path.join(oldHome, 'retro-weekly', 'logs', 'retro-weekly.log'),
-  });
+  const cron = v13CronLine(oldHome);
   assert.ok(cron.includes("retro-weekly/scripts/retro-weekly.mjs' --run "), cron);
   const text = `${cron}\n${FIND_LINE}\n`;
   const rec = recorder({ 'crontab -l': { status: 0, stdout: text, stderr: '' }, 'crontab -': { status: 0, stdout: '', stderr: '' } });
@@ -411,10 +420,7 @@ test('legacy-retro linux: the real scheduleLines line for a home with an apostro
   const home = tmp('legacy-retro-linux-quote-');
   const hh = path.join(home, '.agents', 'harness');
   const oldHome = "/var/lib/owner's harness";
-  const { cron } = core.scheduleLines({
-    programArguments: ['/usr/local/bin/node', path.join(oldHome, 'retro-weekly', 'scripts', 'retro-weekly.mjs'), '--run', '--home', oldHome],
-    logFile: path.join(oldHome, 'retro-weekly', 'logs', 'retro-weekly.log'),
-  });
+  const cron = v13CronLine(oldHome);
   assert.ok(cron.includes("'/var/lib/owner'\\''s harness/retro-weekly/scripts/retro-weekly.mjs' --run "), cron);
   const rec = recorder({ 'crontab -l': { status: 0, stdout: `${cron}\n${FIND_LINE}\n`, stderr: '' }, 'crontab -': { status: 0, stdout: '', stderr: '' } });
   const res = legacy.removeLegacyRetro({ home, harnessHome: hh, platform: 'linux', now: T, run: rec.fn });

@@ -348,6 +348,18 @@ const FOREIGN = ['MAILTO=dev', '15 3 * * * /usr/local/bin/backup --quiet   # nig
     assert.strictEqual(typeof s.removeSchedule, 'function');
   });
 
+  await test('no injected exec and a home that is not the account home: one SKIP line, nothing written or run', async () => {
+    for (const platform of ['darwin', 'linux']) {
+      const a = setup({ platform });
+      delete a.exec;
+      const i = s.installSchedule(a);
+      assert.deepStrictEqual(i.lines, [`schedule devbox: ${platform}`, `SKIP ${a.home} is not the account home`]);
+      assert.ok(!fs.existsSync(path.join(a.home, 'Library')), 'no plist written');
+      const r = s.removeSchedule(a);
+      assert.deepStrictEqual(r.lines, [`schedule devbox: ${platform}`, `SKIP ${a.home} is not the account home`]);
+    }
+  });
+
   for (const dir of cleanup.reverse()) fs.rmSync(dir, { recursive: true, force: true });
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);

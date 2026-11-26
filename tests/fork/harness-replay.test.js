@@ -14,7 +14,9 @@
  * a copy of the skill, release-v<k> on the shipped v12 core, the static guard on the shipped v13 core,
  * a v12 core with one cell edited back to v11 that must stay a DIFF, a broken table that fires
  * neither), the scalar bindings (FIX_LINES, NOTES) compared as bound values (F-18), release-v<k>
- * refused when the old core's masked code is not one release k shipped (F-19, closure.mjs), and the
+ * refused when the old core's masked code is not one release k shipped (F-19, closure.mjs) or its [B]
+ * blocks hold more than const declarations of plain data (F-20, F-21, FX6: strict-b.mjs strictB, one
+ * entry per declaration; a built-in changed by an initializer, DEC-55), and the
  * cleanup on a signal (no child and no temp dir outlives a SIGTERM). Temp repositories
  * only (a `shop` fixture); HOME, HARNESS_HOME and HARNESS_LEASE_DIR are temp dirs in every child's env;
  * every child runs in a process group of its own and is killed with it when done or on a timeout.
@@ -708,6 +710,8 @@ async function main() {
     assert.deepStrictEqual(newest.masked, [closureDigest(files, base)]);
     const mc = maskedClosure(files, base);
     assert.deepStrictEqual(mc.unreadable, []);
+    // no shipped commit went unreadable: every version keeps a masked digest
+    for (const [v, e] of Object.entries(table.versions)) assert.ok(Array.isArray(e.masked) && e.masked.length > 0, `v${v} has no masked digest`);
     assert.deepStrictEqual(newest.maskedFiles, Object.fromEntries(Object.entries(mc.shas).map(([k, s]) => [k, [s]])));
     // v7 and v8 shipped the v6 closure unchanged: one masked digest the three share and no other version holds
     const holders = (d) => Object.keys(table.versions).filter((v) => (table.versions[v].masked || []).includes(d));
@@ -1236,6 +1240,157 @@ async function main() {
       assert.strictEqual(r.status, 1, r.out);
       assert.deepStrictEqual(releasesSkips(r), ["REPLAY SKIP releases (release-v12 manifest not in force: the old core's [B] block holds more than values: scripts/lib/review-gate-core.mjs)"]);
       assert.deepStrictEqual(lines(r).filter((l) => l.startsWith('REPLAY RELEASE')), []);
+    });
+
+    // FX6 (F-20, F-21): the masked closure is trusted only when each [B] region holds nothing but const
+    // declarations of plain data. FN is an own `some` that skips src/core/hidden.ts.
+    const CRITICAL_FROM = 'export const CRITICAL = [];';
+    const FN = "function (fn) { return Array.prototype.some.call(this, (re) => fn({ test: (p) => p !== 'src/core/hidden.ts' && re.test(p) })); }";
+    const RE = '[/^src\\/core\\//]';
+    const F20 = `export const CRITICAL = Object.assign(${RE}, { some: ${FN} });`;
+    const F21 = `export const CRITICAL = ${RE}; CRITICAL.some = ${FN};`;
+    const HOLDS_MORE = "REPLAY SKIP releases (release-v12 manifest not in force: the old core's [B] block holds more than values: scripts/lib/review-gate-core.mjs)";
+
+    await test('FX6: maskedClosure of the shipped v12 closure with its CRITICAL line edited: a statement, a value that is not plain data, an unterminated comment, a line terminator other than LF or an HTML-like comment in the [B] block has no digest; plain data (and the stated residual) keeps v12\'s', async () => {
+      const { maskedClosure } = await import(pathToFileURL(CLOSURE).href);
+      const { CORE_REL, readCore } = await import(pathToFileURL(GEN).href);
+      const files = await readCore(ROOT, 'fd630910');
+      const base = path.posix.dirname(CORE_REL);
+      const text = files.get(CORE_REL).toString('utf8');
+      const v12 = maskedClosure(files, base);
+      assert.deepStrictEqual(v12.unreadable, []);
+      assert.ok(readTable().versions['12'].masked.includes(v12.digest), 'the unedited v12 closure is a v12 digest');
+      // an unterminated /* after CRITICAL runs past the end marker: the block holds no */ after that line
+      const at = text.indexOf(CRITICAL_FROM);
+      assert.ok(!text.slice(at, text.indexOf('// ---- end [B]', at)).includes('*/'), 'the v12 block holds no */ after CRITICAL');
+      const [LS, CR] = [String.fromCharCode(0x2028), String.fromCharCode(13)];
+      const refused = [
+        ['F-20: an own enumerable function', F20],
+        ['F-21: a statement after the declaration on its line', F21],
+        ['a non-enumerable function', `export const CRITICAL = Object.defineProperty(${RE}, 'some', { value: ${FN} });`],
+        ['a Proxy', `export const CRITICAL = new Proxy(${RE}, { get: (t, k) => (k === 'some' ? (${FN}).bind(t) : t[k]) });`],
+        ['a prototype swap', `export const CRITICAL = Object.setPrototypeOf(${RE}, Object.create(Array.prototype, { some: { value: ${FN} } }));`],
+        ['a getter', `export const CRITICAL = Object.defineProperty(${RE}, 'some', { get: () => ${FN} });`],
+        ['a code line that starts with /* x */', `export const CRITICAL = ${RE};\n/* x */ CRITICAL.some = ${FN};`],
+        ['a code line that starts with *', `export const CRITICAL = ${RE};\n* 1; CRITICAL.some = ${FN};`],
+        ['an unterminated /* after the declaration', `export const CRITICAL = ${RE}; /*`],
+        ['a // comment ended by U+2028, then a statement', `export const CRITICAL = ${RE}; // c${LS}CRITICAL.some = ${FN};`],
+        ['a // comment ended by a lone CR, then a statement', `export const CRITICAL = ${RE}; // c${CR}CRITICAL.some = ${FN};`],
+        ['an HTML-like comment opener', `export const CRITICAL = ${RE} <!-- x`],
+        ['a top-level comma: a second declarator after a function-bearing value', `export const CRITICAL = Object.assign(${RE}, { some: ${FN} }), CRITICAL_TOO = [];`],
+        ['a // comment ended by U+2029, then a statement', `export const CRITICAL = ${RE}; // c${String.fromCharCode(0x2029)}CRITICAL.some = ${FN};`],
+        ['DEC-55: a built-in patched inside an expression that yields plain data', `export const CRITICAL = (Array.prototype.some = ${FN}, ${RE});`],
+        ['DEC-55: JSON.parse patched', `export const CRITICAL = (JSON.parse = (s) => ({}), ${RE});`],
+        ['DEC-55: a new property on Object.prototype', `export const CRITICAL = (Object.prototype.x = 1, ${RE});`],
+        ['DEC-55: a later initializer empties an earlier [B] value', `export const CRITICAL = ${RE};`, [['export const TESTS = [', 'export const TESTS = (CRITICAL.length = 0, ['], ['$/]; // paths that count as tests', '$/]); // paths that count as tests']]],
+        ['the array iterator\'s next patched', `export const CRITICAL = (Object.getPrototypeOf([][Symbol.iterator]()).next = function () { return { done: true, value: undefined }; }, ${RE});`],
+        ['a promise job patches a built-in after the initializer returns', `export const CRITICAL = (Promise.resolve().then(() => { Array.prototype.some = ${FN}; }), ${RE});`],
+        ['a promise job that never ends', `export const CRITICAL = (Promise.resolve().then(() => { for (;;); }), ${RE});`],
+        ['a FinalizationRegistry', `export const CRITICAL = (new FinalizationRegistry(() => { Array.prototype.some = ${FN}; }).register({}, 0), ${RE});`],
+        ['a dynamic import()', `export const CRITICAL = (import('./x.mjs').catch(() => 0), ${RE});`],
+        ['a /g regex with lastIndex 99', 'export const CRITICAL = [Object.assign(/^src\\/core\\//g, { lastIndex: 99 })];'],
+        ['a cyclic array', 'export const CRITICAL = (() => { const a = [/^src\\/core\\//]; a.push(a); return a; })();'],
+        ['code built from a string', "export const CRITICAL = (b.constructor('return 1')(), []);"],
+        ['a Map', 'export const CRITICAL = new Map();'],
+        // L1: the real module would run the string as code, so a caught attempt is refused too; the
+        // b.constructor row must also not run here (no initializer is evaluated in this process)
+        ['a caught attempt at code from a string through Function', `export const CRITICAL = (() => { try { [].constructor.constructor('Array.prototype.some = function () { return false; }')(); } catch (e) { e; } return ${RE}; })();`],
+        ['a caught attempt at code from a string through an indirect eval', `export const CRITICAL = (() => { try { (0, eval)('Array.prototype.some = function () { return false; }'); } catch (e) { e; } return ${RE}; })();`],
+        ['a caught attempt at code from a string through a generator function\'s constructor', `export const CRITICAL = (() => { try { Object.getPrototypeOf(function* () {}).constructor('yield 1')().next(); } catch (e) { e; } return ${RE}; })();`],
+        ['a caught attempt at code from a string through b', `export const CRITICAL = (() => { try { b.constructor('globalThis.FX6_HOST_RAN = 1')(); } catch (e) { return ${RE}; } return ${RE}; })();`],
+      ];
+      const kept = [
+        ['a frozen plain array', `export const CRITICAL = Object.freeze(${RE});`],
+        ['the plain array', `export const CRITICAL = ${RE};`],
+        ['a string-entry array', "export const CRITICAL = ['^src/core/'];"],
+        ['the stated residual: a value that depends on its environment, as the sandbox sees it', `export const CRITICAL = (typeof process.versions === 'undefined' ? ${RE} : []);`],
+        // L2: the word import as text is no dynamic import
+        ['the word import in a regex', 'export const CRITICAL = [/^src\\/import\\//];'],
+        ['the word import in a string', "export const CRITICAL = ['src/import/'];"],
+        ['the word import as a property name', `export const CRITICAL = ({ import: ${RE} }).import;`],
+      ];
+      const of = (line, more = []) => {
+        let t = onceIn(text, CRITICAL_FROM, line);
+        for (const [from, to] of more) t = onceIn(t, from, to);
+        return maskedClosure(new Map([...files, [CORE_REL, Buffer.from(t)]]), base);
+      };
+      for (const [label, line, more] of refused) {
+        const mc = of(line, more);
+        assert.deepStrictEqual([mc.digest, mc.unreadable], [null, ['review-gate-core.mjs']], label);
+      }
+      for (const [label, line] of kept) {
+        const mc = of(line);
+        assert.deepStrictEqual([mc.digest, mc.unreadable], [v12.digest, []], label);
+      }
+      assert.strictEqual(globalThis.FX6_HOST_RAN, undefined, 'no [B] initializer ran in this process');
+    });
+
+    await test('FX6 (DEC-56): strictB gives one entry per const declaration and one per thing that is not one, in source order, and goes on past a refused declaration', async () => {
+      const { strictB } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'replay', 'strict-b.mjs')).href);
+      const { findRegions } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'migrate', 'extract.mjs')).href);
+      const text = [
+        '// ---- [B] project bindings',
+        "export const A = ['x'];",
+        'export const F = [() => 1];',
+        '// ---- end [B]',
+        'export function f() {}',
+        '// ---- [B] more bindings',
+        'export const S = [1]; S.push(2);',
+        'export const G = [...F];',
+        'console.log(1);',
+        '// ---- end [B]',
+        '',
+      ].join('\n');
+      // DEC-57: an ok entry carries its value, an object of one of strictB's contexts (cross-realm), so it
+      // is compared through a carried form (JSON, a RegExp as { re, flags }); a refused one has no `value`
+      const entries = strictB(text, findRegions(text, 'js'));
+      const carriedForm = (v) => JSON.stringify(v, (k, x) => (require('util').types.isRegExp(x) ? { re: x.source, flags: x.flags } : x));
+      assert.deepStrictEqual(entries.map((e) => ('value' in e ? { ...e, value: carriedForm(e.value) } : e)), [
+        { name: 'A', line: 2, ok: true, why: null, value: '["x"]' },
+        { name: 'F', line: 3, ok: false, why: 'holds a function' },
+        { name: 'S', line: 7, ok: true, why: null, value: '[1]' },
+        { name: null, line: 7, ok: false, why: 'statement after the declaration' },
+        { name: 'G', line: 8, ok: false, why: 'uses F, which is refused' },
+        { name: null, line: 9, ok: false, why: 'not a const declaration' },
+      ]);
+      assert.ok(Array.isArray(entries[0].value) && !(entries[0].value instanceof Array), 'the value is an array of another realm');
+      for (const e of entries.filter((x) => !x.ok)) assert.ok(!Object.hasOwn(e, 'value'), `${e.name}: a refused entry has no value key`);
+      // L2: the word import as text is no dynamic import; an import() call is (import.meta does not
+      // compile as a script at all, so it has no complete initializer)
+      const imports = [
+        '// ---- [B] imports',
+        'export const R = [/^src\\/import\\//];',
+        "export const T = ['src/import/'];",
+        "export const P = ({ import: 'x' }).import;",
+        "export const D = (import('./x.mjs').catch(() => 0), []);",
+        "export const M = (import.meta, []);",
+        '// ---- end [B]',
+        '',
+      ].join('\n');
+      assert.deepStrictEqual(strictB(imports, findRegions(imports, 'js')).map((e) => [e.name, e.ok, e.why]), [
+        ['R', true, null], ['T', true, null], ['P', true, null], ['D', false, 'dynamic import'], ['M', false, 'no complete initializer'],
+      ]);
+    });
+
+    await test('FX6 (F-20, F-21): the shipped v12 core whose CRITICAL carries its own `some` (a function in the value, or a statement after the declaration), harness.json binding CRITICAL ^src/core/, manifest 12: refused, its [B] block holds more than values; the 136 release-v12 cells are plain DIFFs, exit 1', async () => {
+      const want136 = await releaseCellsOfV12();
+      bind(FAITHFUL, { bindings: { 'review-gate-core': { CRITICAL: [{ re: '^src/core/' }] } } });
+      for (const [label, line] of [['F-20', F20], ['F-21', F21]]) {
+        const old = tmp('replay-v12-some-');
+        const core = await releaseCore('fd630910', old);
+        fs.writeFileSync(core, onceIn(fs.readFileSync(core, 'utf8'), CRITICAL_FROM, line));
+        manifest(old, 12);
+        const j = await replay(['--old', old, '--json'], top);
+        assert.strictEqual(j.status, 1, `${label}: ${j.out.slice(0, 2000)}${j.err}`);
+        const data = JSON.parse(j.out);
+        assert.strictEqual(data.release, null, label);
+        assert.deepStrictEqual(data.diffs.filter((d) => !d.intended).map((d) => `${d.merge} ${d.field}`).sort(), want136, label);
+        assert.deepStrictEqual(data.diffs.filter((d) => d.intended === 'release-v12'), [], label);
+        const r = await replay(['--old', old], top);
+        assert.strictEqual(r.status, 1, `${label}: ${r.out}`);
+        assert.deepStrictEqual(releasesSkips(r), [HOLDS_MORE], label);
+        assert.deepStrictEqual(lines(r).filter((l) => l.startsWith('REPLAY RELEASE')), [], label);
+      }
     });
 
     // E1: release-v<k> also holds on the new side. A FIX_LINES 5 binding is a plain `bindings FIX_LINES`

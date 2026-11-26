@@ -46,11 +46,16 @@
  *                    single v<k> commit shipped them together: every old file, then ` (no v<k> commit
  *                    shipped them together)`); <what> `it is shipped <runs>` (maskedProvenance) or `it
  *                    differs from every shipped release`. An old closure whose [B] blocks hold more than
- *                    values (a statement, a let, a stray marker) has no digest:
+ *                    const declarations of plain data (FX6, DEC-55, DEC-56; strict-b.mjs strictB has an
+ *                    entry that is not ok: a statement that is not a const declaration, a value that is
+ *                    not plain data such as a function, an accessor, a Proxy or another prototype, a
+ *                    change to the sandbox's built-ins, an unterminated comment, a lone CR, U+2028,
+ *                    U+2029, `<!--` or `-->`; or a stray marker) has no digest:
  *                      release-v<k> <source> not in force: the old core's [B] block holds more than values: <at>/<key>[, ...]
  *                    A best match is chosen among the versions whose `masked` hold the digest only, so
- *                    it is never refused. Residual: a [B] value expression with a side effect at import
- *                    is trusted as a value, as migrate trusts it; masking cannot see it
+ *                    it is never refused. Residual: effects outside strictB's sandbox, and an
+ *                    initializer that depends on its environment (`this`, `globalThis`, `process`
+ *                    beyond `process.env`), taken as the sandbox evaluates it
  *
  * The release table (runtime/replay/releases.json) is written by releases-gen.mjs from the release
  * commits, never by hand; listText, words, listDigest and cellDigest are the one copy both it and

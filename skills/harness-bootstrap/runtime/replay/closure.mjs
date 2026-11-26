@@ -1,4 +1,4 @@
-// harness replay: a core's import closure and its code with the [B] values masked (harness v14, slice S3, C6, DEC-52). [M] mechanism (ships as-is).
+// harness replay: a core's import closure and its code with the [B] values masked (harness v14, slice S3, C6, DEC-52, DEC-56). [M] mechanism (ships as-is).
 /**
  *   relativeImports(repoPath, text) -> [repoPath]
  *   walkImports(start, read) -> Promise<Map<path, Buffer> | null>
@@ -21,18 +21,51 @@
  * template's text and not a local fix" (runtime/migrate/extract.mjs maskedText: each [B] region one
  * placeholder line, the generation date a placeholder). Each file is keyed by path.posix.relative(base,
  * path). A .mjs, .js or .cjs file's sha is sha256 hex of its maskedText; any other file's is sha256 hex
- * of its bytes. `shas` holds every file's, `unreadable` the sorted keys whose extractBindings reports an
- * `unparsed` or `stray` entry (their [B] blocks hold more than values: a statement, a let, a marker
- * outside a region, so their code cannot be told apart from their values). `digest` is sha256 hex of the
- * `<key> <sha>` lines, sorted by key and joined by '\n', or null when `unreadable` is not empty.
+ * of its bytes. `shas` holds every file's, `unreadable` the sorted keys of the JS files whose [B] blocks
+ * hold more than values, so their code cannot be told apart from their values. `digest` is sha256 hex of
+ * the `<key> <sha>` lines, sorted by key and joined by '\n', or null when `unreadable` is not empty.
+ *
+ * A JS file's [B] blocks hold more than values when an entry of strict-b.mjs strictB(text,
+ * findRegions(text, 'js')) is not ok, or when it has a stray marker: a [B] marker line outside every
+ * region and outside the header prose (extract.mjs extractBindings' `stray`, its markerLines and
+ * headerLines rules for js, copied here). extractBindings itself is not called: it evaluates each
+ * initializer with this process's own `process` and `b` objects in its sandbox, so `b.constructor` is
+ * this process's Function and an initializer that strictB accepts (a caught attempt at code from a
+ * string yields plain data in strictB's sandbox) would run the install's code in replay's own process.
+ * strictB refuses everything extractBindings' `unparsed` and `functions` name. Masking hides a region
+ * whole, so strictB reads each region itself (its header has the rules, the one copy replay and
+ * migrate share), in short:
+ *   0. a lone CR, U+2028, U+2029, `<!--` or `-->` in a region fails;
+ *   1. whitespace and comments are skipped at a statement boundary (an unterminated `/*` fails);
+ *   2. at the end of the region it passes;
+ *   3. else the text must be `(?:export\s+)?const\s+<NAME>\s*=` (anything else fails);
+ *   4. the initializer is the shortest text up to a `;`, a '\n' or the end that compiles as `(E\n)` and
+ *      as `0 ? E\n : 0`, not followed by a continuation character when it ends at a '\n' or the end;
+ *      one that stops compiling once each word `import` is written `import` fails (an import()
+ *      call or import.meta; the word as text, a regex or a property name passes);
+ * and each initializer, evaluated in order in a fresh vm context per region (afterEvaluate microtasks,
+ * no code from strings, no FinalizationRegistry, WeakRef, WebAssembly, Atomics, SharedArrayBuffer or
+ * ShadowRealm, and a recorder in place of Function, eval and each function prototype's `constructor`:
+ * a call of it fails, caught or not), must leave every object reachable from the context's globals and hidden intrinsics unchanged and
+ * yield plain data: primitives (string, number, boolean, null, undefined, bigint), a RegExp whose only
+ * own key is `lastIndex` with the value 0, an Array of index keys and `length`, an object whose
+ * prototype is Object.prototype or null, each of the context's own prototypes, data properties only, no
+ * symbol keys, no Proxy, no cycle. Residual: effects outside the sandbox, which a context without host
+ * objects cannot reach, and an initializer whose value depends on its environment (`this`, `globalThis`,
+ * `process` beyond `process.env`), taken as the sandbox evaluates it.
  */
 import { createHash } from 'node:crypto';
 import path from 'node:path';
-import { extractBindings, maskedText } from '../migrate/extract.mjs';
+import { findRegions, maskedText } from '../migrate/extract.mjs';
+import { strictB } from './strict-b.mjs';
 
 const JS = /\.[cm]?js$/;
 // the module specifiers of `import ... from`, `export ... from`, `import '...'` and `import('...')`
 const SPECIFIERS = /(?:\bfrom\s*|\bimport\s*\(?\s*)['"]([^'"\n]+)['"]/g;
+// extract.mjs's js comment and [B] marker patterns (JS_COMMENT, JS_MARKER_START, JS_MARKER_TRAILING)
+const JS_COMMENT = /^\s*(\/\/|\/\*|\*)/;
+const JS_MARKER_START = /^\s*\/\/\s*(-{2,}\s*(end\s+)?)?\[B\]/;
+const JS_MARKER_TRAILING = /\S.*\/\/\s*\[B\]/;
 
 const sha256 = (b) => createHash('sha256').update(b).digest('hex');
 const asBuffer = (v) => (Buffer.isBuffer(v) ? v : Buffer.from(String(v), 'utf8'));
@@ -67,6 +100,28 @@ export async function walkImports(start, read) {
   return files;
 }
 
+/**
+ * Whether a JS text has a stray [B] marker: extract.mjs extractBindings' `stray` (markerLines outside
+ * the regions; headerLines: the comment runs that hold an [M] marker are header prose), without its
+ * evaluation.
+ */
+function hasStray(text, regions) {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const header = new Set();
+  for (let i = 0; i < lines.length;) {
+    if (!JS_COMMENT.test(lines[i])) {
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < lines.length && JS_COMMENT.test(lines[j + 1])) j += 1;
+    if (lines.slice(i, j + 1).some((l) => l.includes('[M]'))) for (let k = i; k <= j; k += 1) header.add(k);
+    i = j + 1;
+  }
+  const marker = (l, i) => l.includes('[B]') && !header.has(i) && (JS_MARKER_START.test(l) || (!JS_COMMENT.test(l) && JS_MARKER_TRAILING.test(l)));
+  return lines.some((l, i) => marker(l, i) && !regions.some((r) => i >= r.start && i <= r.end));
+}
+
 /** The closure's masked code: { digest, shas, unreadable } (see the header); `files` null reads as no file. */
 export function maskedClosure(files, base) {
   const shas = {};
@@ -79,8 +134,8 @@ export function maskedClosure(files, base) {
       continue;
     }
     const text = buf.toString('utf8');
-    const b = extractBindings(text, { kind: 'js' });
-    if (b.unparsed.length || b.stray.length) unreadable.push(key);
+    const regions = findRegions(text, 'js');
+    if (strictB(text, regions).some((e) => !e.ok) || hasStray(text, regions)) unreadable.push(key);
     shas[key] = sha256(maskedText(text, 'js'));
   }
   const keys = Object.keys(shas).sort();

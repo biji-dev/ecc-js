@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // harness-bootstrap review-gate (generated YYYY-MM-DD). Which review is this diff owed?
 // [M] mechanism (ships as-is): this whole file; the bindings [B] live at the top of
-// scripts/lib/review-gate-core.mjs (CRITICAL, NON_PRODUCTION, TESTS, INSTRUCTIONS, HARNESS, TRIGGERS, FIX_LINES, NOTES, GUARDS).
+// scripts/lib/review-gate-core.mjs (CRITICAL, NON_PRODUCTION, TESTS, INSTRUCTIONS, HARNESS, TRIGGERS, FIX_LINES, NOTES, TRIVIAL, GUARDS),
+// each read from .agents/harness.json through scripts/lib/bindings.mjs.
 /**
  * Decides from facts (paths, production lines, what a fix round fixed) which reviewers a diff is
  * owed, so the main thread does not guess: nothing, the second model family, one Opus
  * code-reviewer over the whole unit, or an adversarial pass. The rules are in the core's header.
  *
  *   node scripts/review-gate.mjs --base <sha> --kind slice|unit|fix --writer main|bounded|second|mixed
- *        [--host claude|codex|zcode|kimi] [--head <ref>] [--tier small|full|harness] [--max-fixed P0|P1|P2|P3]
+ *        [--host claude|codex|zcode|kimi] [--head <ref>] [--tier small|full|harness|trivial] [--max-fixed P0|P1|P2|P3]
  *        [--round N] [--state <state file>] [--stakes none|live] [--json]
  *   node scripts/review-gate.mjs --landing <result> --base <mainline-commit> [--trust <commit>]... [--json]
  *
@@ -16,8 +17,11 @@
  *   --kind unit    step 8, once, over the whole unit diff from the merge base
  *   --kind fix     once per fix round, over <sha-before-the-fixes>.. (pass the whole round once,
  *                  after its last fix group); --max-fixed is the highest severity it fixed (required),
- *                  --round counts fix rounds on this area (1, 2, 3 ...); round 3 is the redesign the
- *                  adversarial pass reads, round 4 cuts the area
+ *                  --round counts fix rounds on this area (1, 2, 3 ...); two fix rounds, then the
+ *                  cut: a round 3 or later that fixed a P1 or P0 cuts the open area
+ *   --tier trivial a dependency bump (manifests and lockfiles alone, TRIVIAL) or one production
+ *                  file of at most 2 lines, none critical, is skipped; anything else is reviewed
+ *                  as --tier small and says so
  *   --state <file> with --kind fix: the unit's state file. Its ## Ledger rows `8 fix r<N>` name the
  *                  highest round already run, and a lower --round is exit 2: rounds never restart.
  *                  A file with no ## Ledger section is exit 2 too (it is no unit's state file).
@@ -46,7 +50,9 @@
  *                  the remote mainline already holds) through the `baseTree -> tree` changes their
  *                  ledger rows recorded. A changed guard, gate or reviewed harness block is the
  *                  owner's to merge; a critical path no review read is RE-REVIEW from --base. It
- *                  takes only --base, --trust and --json; a decision option beside it is a usage error
+ *                  takes only --base, --trust and --json; a decision option beside it is a usage error.
+ *                  It judges with CRITICAL and GUARDS as --base binds them (its .agents/harness.json,
+ *                  else the core's values), never the branch's; bindings it cannot read are exit 2
  *
  * Prints exactly one line (`--json`: the result object, with `host` and `role` -- the --writer given):
  *   review-gate: <decision> — <reason> → <reviewers joined by ' + ' or 'none'> [<n> production files, <n> lines; stakes <none|live>; not checked: ...]
@@ -63,14 +69,19 @@ import { readFileSync } from 'node:fs';
 import os from 'node:os';
 import { join, posix } from 'node:path';
 import { detectHost } from './lib/harness-host-core.mjs';
+import { bindingErrors, bindingFrom, loadBindings } from './lib/bindings.mjs';
 import {
+  CRITICAL,
+  DEFAULT_CRITICAL,
+  DEFAULT_GUARDS,
+  GUARDS,
   blocksDiffer,
   decide,
   formatLanding,
   formatLine,
   holdsBlocks,
-  isGuard,
-  isLandingCritical,
+  isGuardWith,
+  isLandingCriticalWith,
   landing,
   ledgerFixRound,
   parseArgs,
@@ -83,7 +94,7 @@ import {
 import { CLAUDE_LEDGER_DIR, LEDGER_DIR, defaultLedger } from './lib/run-sources.mjs';
 
 const USAGE = [
-  'usage: review-gate.mjs --base <sha> --kind slice|unit|fix --writer main|bounded|second|mixed (on Claude Code also claude|sonnet|codex) [--host claude|codex|zcode|kimi] [--head <ref>] [--tier small|full|harness] [--max-fixed P0|P1|P2|P3] [--round N] [--state <state file>] [--stakes none|live] [--json]',
+  'usage: review-gate.mjs --base <sha> --kind slice|unit|fix --writer main|bounded|second|mixed (on Claude Code also claude|sonnet|codex) [--host claude|codex|zcode|kimi] [--head <ref>] [--tier small|full|harness|trivial] [--max-fixed P0|P1|P2|P3] [--round N] [--state <state file>] [--stakes none|live] [--json]',
   '       review-gate.mjs --landing <result> --base <mainline-commit> [--trust <commit>]... [--json]',
 ].join('\n');
 
@@ -238,6 +249,22 @@ function linkedBlocks(top, base, result) {
   return out;
 }
 
+/**
+ * CRITICAL and GUARDS as the base commit binds them: its .agents/harness.json read through git, never
+ * the working tree's, so a branch never loosens its own landing (C3). A base with no bindings file
+ * keeps the core's values (a v13 install, or a copy whose lines were rebound by text). `problems`
+ * lists what could not be read: the landing refuses rather than judge on defaults it fell back to.
+ */
+function baseMatchers(top, base) {
+  const before = bindingErrors().length;
+  const loaded = loadBindings({ cwd: top, ref: base });
+  const data = loaded.data;
+  const critical = data ? bindingFrom(data, 'review-gate-core', 'CRITICAL', [...DEFAULT_CRITICAL]) : CRITICAL;
+  const guards = data ? bindingFrom(data, 'review-gate-core', 'GUARDS', [...DEFAULT_GUARDS]) : GUARDS;
+  const problems = [...new Set([...loaded.errors, ...bindingErrors().slice(before)])];
+  return { critical, guards, problems };
+}
+
 /** The landing check (C8.3): prints its line and exits 0 PASS, 1 RE-REVIEW or NONE. */
 function runLanding() {
   let host;
@@ -255,6 +282,9 @@ function runLanding() {
   try {
     const top = git(process.cwd(), 'rev-parse', '--show-toplevel').trim();
     const base = commitOf(top, args.base);
+    // the gate judges with the base commit's bindings; ones it could not read are no judgement
+    const matchers = baseMatchers(top, base);
+    if (matchers.problems.length) fail(`--landing cannot read the bindings at --base ${args.base}: ${matchers.problems.join('; ').replace(/\n/g, ' ')}`, false);
     const result = treeOf(top, args.landing);
     const trust = (args.trust ?? []).map((t) => commitOf(top, t));
     const changed = git(top, 'diff', '--name-only', '-z', '--no-renames', base, result, '--').split('\0').filter(Boolean);
@@ -268,8 +298,8 @@ function runLanding() {
       host,
     );
     // a path holding a newline cannot be one batch line: it gets no facts, so it stays unreached
-    const blockFiles = changed.filter((p) => isGuard(p) && holdsBlocks(p) && !linked.has(p) && !p.includes('\n'));
-    const critical = changed.filter((p) => isLandingCritical(p) && !p.includes('\n'));
+    const blockFiles = changed.filter((p) => isGuardWith(p, matchers.guards) && holdsBlocks(p) && !linked.has(p) && !p.includes('\n'));
+    const critical = changed.filter((p) => isLandingCriticalWith(p, matchers.critical) && !p.includes('\n'));
 
     // one batch: each row's two trees (a ledger's ids are data: only hex ids reach git, and
     // qualifyingRows let only those through), then each lookup the verdict needs
@@ -308,7 +338,7 @@ function runLanding() {
         edges: candidates.flatMap((row, j) => (readable[j] ? [{ from: node(at.rows[j][0]), to: node(at.rows[j][1]), row }] : [])),
       };
     });
-    r = landing({ result, base, trust, changed, blockChanged, rows, paths, host });
+    r = landing({ result, base, trust, changed, blockChanged, rows, paths, host, critical: matchers.critical, guards: matchers.guards });
   } catch (e) {
     fail(gitFailure(e), false);
   }

@@ -1,7 +1,8 @@
 // harness-bootstrap review-gate core (generated YYYY-MM-DD). Pure core of scripts/review-gate.mjs.
 // [M] mechanism (ships as-is): everything below except the [B] block right under this header.
-// [B] binding: the block between `---- [B]` and `---- end [B]`, from the reviewed risk map in the
-// harness file (critical paths, the non-production and test shapes, specialist triggers).
+// [B] binding: the block between `---- [B]` and `---- end [B]`. Each value comes from the repository's
+// .agents/harness.json through ./bindings.mjs (the reviewed risk map: critical paths, the
+// non-production and test shapes, specialist triggers); the template default stands when unbound.
 //
 // WHY THESE RULES. A 14-day usage study (1,094 review runs, 2,961 ledger findings): the second
 // model family found 43% of the valid P0/P1 at no Claude cost, while the per-slice Opus
@@ -19,9 +20,8 @@
 // plus the adversarial pass when critical code is in it; no Opus reviewer, no test analyzer, no
 // silent-failure hunter. A diff that only adds tests under a critical path, with
 // no line deleted, is routed as cold: no assertion was weakened, so there is no control to recheck.
-// And fix rounds on critical code end by themselves: round 3 is an adversarial pass, round 4 a
-// redesign the adversarial pass reviews, round 5 cuts the area; the harness lane drops a change at
-// its third round. None of them waits for the owner. The landing check (`--landing`) then reads the
+// Fix rounds end by themselves (V14 below); the harness lane drops a change at its third round.
+// None of them waits for the owner. The landing check (`--landing`) then reads the
 // merge RESULT, not a branch: each critical path it lands must be content the other family's
 // reviews read, followed from the mainline through their recorded `baseTree -> tree` changes, and a
 // change to a guard, a gate or a reviewed block is the owner's to merge.
@@ -35,7 +35,7 @@
 // defect in 5% of 281 runs, the Sonnet code-reviewer no P0/P1 at all. So a fix that closed only P2s
 // on cold code gets no re-review of its own (`defer`: the unit review reads it when one is still to
 // come, its regression tests otherwise); P2s go in one batch round, and a P2-only round on critical
-// code past round 2 is `defer` too, never the adversarial, redesign or cut ladder: the landing check
+// code past round 2 is `defer` too, never the cut: the landing check
 // re-reads every critical path it changed beyond reviewed content. A fix that closed a P0 or P1, or
 // touched critical code in rounds 1 and 2, keeps its re-review. The Claude-side reader of what the
 // second family wrote is the Opus code-reviewer; a Sonnet one runs only where no second family does
@@ -43,9 +43,7 @@
 //
 // V13: REVIEW WHERE THE CODE IS CRITICAL, AND COUNT THE ROUNDS. A slice is reviewed on its own only
 // when it holds critical code; a cold slice, whoever wrote it, is `defer`: the unit review reads it.
-// The fix ladder on critical code is shorter: rounds 1 and 2 as before, round 3 the redesign the
-// adversarial pass reads, round 4 a cut; `--state` reads the unit's ledger, so a round is never
-// numbered below one already run. At landing, a critical path no cross-family review read is
+// `--state` reads the unit's ledger, so a round is never numbered below one already run. At landing, a critical path no cross-family review read is
 // RE-REVIEW from the base, not the owner's: the review reads it instead of the owner's click. A
 // guard, an unknown host and a path git could not look up stay NONE.
 //
@@ -54,19 +52,27 @@
 // and effort). Read as Claude Code's names, `--writer codex` on a Codex host meant "the second family wrote it", and a small
 // unit went to the bounded model -- the family that wrote it. So `--writer` names the role, and a
 // family name counts only on Claude Code (or an unknown host, where every v4 install ran).
+//
+// V14: TWO FIX ROUNDS, THEN THE CUT. A product fix round 3 or later that fixed a P1 or P0, cold or
+// critical, whoever wrote it, is `cut`: the open area goes behind a flag or out of the diff and what
+// is green lands. The one redesign belongs to the tripwire (harness-bootstrap's reference/rules.md
+// section 2), never to a round count. A dependency bump or a one-file, two-line change is the trivial tier. `.agents/harness.json`
+// is always a guard, and the landing check judges with the base commit's bindings, never the branch's.
 
 import { HOSTS } from './harness-host-core.mjs';
+import { b } from './bindings.mjs';
 
-// ---- [B] project bindings — from the reviewed risk map in the harness file
-export const CRITICAL = []; // path regexes of critical code (risk map › critical); empty until bound
-export const NON_PRODUCTION = [/\.md$/, /^docs\//, /(^|\/)(__tests__|tests?|e2e|fixtures)\//, /\.(test|spec)\.[cm]?[jt]sx?$/]; // paths that are not production code (docs, tests, fixtures)
-export const TESTS = [/(^|\/)(__tests__|tests?|e2e)\//, /\.(test|spec)\.[cm]?[jt]sx?$/]; // paths that count as tests (calls the test analyzer at the unit review)
+// ---- [B] project bindings — .agents/harness.json through ./bindings.mjs, else these defaults
+export const DEFAULT_CRITICAL = Object.freeze([]);
+export const CRITICAL = b('review-gate-core', 'CRITICAL', [...DEFAULT_CRITICAL]); // path regexes of critical code (risk map › critical); empty until bound
+export const NON_PRODUCTION = b('review-gate-core', 'NON_PRODUCTION', [/\.md$/, /^docs\//, /(^|\/)(__tests__|tests?|e2e|fixtures)\//, /\.(test|spec)\.[cm]?[jt]sx?$/]); // paths that are not production code (docs, tests, fixtures)
+export const TESTS = b('review-gate-core', 'TESTS', [/(^|\/)(__tests__|tests?|e2e)\//, /\.(test|spec)\.[cm]?[jt]sx?$/]); // paths that count as tests (calls the test analyzer at the unit review)
 // the harness's own instruction files and host config: Code, never docs (harness-bootstrap's reference/runner.md › Task type first)
-export const INSTRUCTIONS = [/(^|\/)(AGENTS|CLAUDE)\.md$/, /^\.(claude|agents|codex|zcode)\//];
+export const INSTRUCTIONS = b('review-gate-core', 'INSTRUCTIONS', [/(^|\/)(AGENTS|CLAUDE)\.md$/, /^\.(claude|agents|codex|zcode)\//]);
 // the harness lane's paths (--tier harness): the instruction files, the guard's hooks, and the harness's
 // own scripts and records folder, which the install adds (harness-bootstrap's reference/runner.md › The harness lane)
-export const HARNESS = [...INSTRUCTIONS, /^\.githooks\//];
-export const TRIGGERS = {
+export const HARNESS = b('review-gate-core', 'HARNESS', [...INSTRUCTIONS, /^\.githooks\//]);
+export const TRIGGERS = b('review-gate-core', 'TRIGGERS', {
   // specialist reviewer → path regexes that call it at the unit review (the project's risk map)
   'security-reviewer': [/auth|session|token|crypto|permission|rbac|tenant|webhook|public/i],
   'silent-failure-hunter': [
@@ -78,25 +84,34 @@ export const TRIGGERS = {
     /\.sql$/i,
     /(^|\/)schema\.(ts|js|prisma|sql)$/i,
   ],
-};
-export const FIX_LINES = 40; // a critical P1 fix at or under this many production lines skips the Opus pass
-export const NOTES = 'docs/harness/upstream-notes.md'; // the install's upstream-notes file: a dropped harness-lane change files one line there
+});
+export const FIX_LINES = b('review-gate-core', 'FIX_LINES', 40); // a critical P1 fix at or under this many production lines skips the Opus pass
+export const NOTES = b('review-gate-core', 'NOTES', 'docs/harness/upstream-notes.md'); // the install's upstream-notes file: a dropped harness-lane change files one line there
+// --tier trivial: the dependency manifests and lockfiles, at any depth; a bump of them alone owes no review
+export const TRIVIAL = b('review-gate-core', 'TRIVIAL', [
+  /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.(toml|lock)|go\.(mod|sum)|pyproject\.toml|poetry\.lock|uv\.lock|requirements[^/]*\.txt|Gemfile(\.lock)?|composer\.(json|lock))$/,
+]);
 // [B] Paths only the owner merges: the guards, the gates and the files that hold reviewed blocks.
 // The landing check says NONE when a merge changes one, so no agent judges its own edit to them.
-export const GUARDS = [
+export const DEFAULT_GUARDS = Object.freeze([
   /^(AGENTS|CLAUDE)\.md$/,
   /^\.githooks\//,
   /^\.claude\/(settings(\.local)?\.json|hooks\/|agents\/)/,
   /^\.codex\/(hooks\.json|config\.toml|agents\/)/,
-  /^\.agents\/(harness-manifest\.json|harness-models\.json|skills\/task-runner\/)/,
+  /^\.agents\/(harness\.json|harness-manifest\.json|harness-models\.json|skills\/task-runner\/)/,
   /^\.claude\/skills\/task-runner(\/|$)/,
   /^scripts\/(run-gates\.sh|run-counted\.mjs|review-gate\.mjs|check-agent-docs\.mjs|codex-run\.mjs|claude-run\.mjs)$/,
-  /^scripts\/lib\/(run-counted-core|review-gate-core|snapshot-tree|run-sources|unit-cost-core|unit-step-core|harness-host-core|codex-run-core|claude-run-core)\.mjs$/,
-];
+  /^scripts\/lib\/(run-counted-core|review-gate-core|snapshot-tree|run-sources|unit-cost-core|unit-step-core|harness-host-core|codex-run-core|claude-run-core|bindings)\.mjs$/,
+]);
+export const GUARDS = b('review-gate-core', 'GUARDS', [...DEFAULT_GUARDS]);
 // ---- end [B]
 
+// The repository's bindings file is always the owner's, whatever GUARDS an install bound (one
+// migrated from v13 lacks the line): a branch never loosens its own gate.
+export const ALWAYS_GUARDED = [/^\.agents\/harness\.json$/];
+
 export const KINDS = ['slice', 'unit', 'fix'];
-export const TIERS = ['small', 'full', 'harness'];
+export const TIERS = ['small', 'full', 'harness', 'trivial'];
 // what is at stake if the code is wrong: AGENTS.md's `Stakes:` line, `production: none | live`
 export const STAKES = ['none', 'live'];
 // the ledger kinds that count as a cross-family review at landing
@@ -153,12 +168,17 @@ export const isProduction = (path) => (isInstruction(path) ? !isTest(path) : !is
 export const isCritical = (path) => CRITICAL.some((re) => re.test(path));
 export const isHarness = (path) => HARNESS.some((re) => re.test(path));
 export const isTest = (path) => TESTS.some((re) => re.test(path));
-export const isGuard = (path) => GUARDS.some((re) => re.test(path));
+// a guard under `guards` (the landing check passes the base commit's); ALWAYS_GUARDED applies whatever they are
+export const isGuardWith = (path, guards) => guards.some((re) => re.test(path)) || ALWAYS_GUARDED.some((re) => re.test(path));
+export const isGuard = (path) => isGuardWith(path, GUARDS);
+// a dependency manifest or lockfile, which the trivial tier lets through unreviewed
+export const isTrivial = (path) => TRIVIAL.some((re) => re.test(path));
 // the files whose guard is their harness blocks, not their whole text: the project's own prose in
 // AGENTS.md or CLAUDE.md is the project's to edit
 export const holdsBlocks = (path) => /(^|\/)(AGENTS|CLAUDE)\.md$/.test(path);
-// what the landing check follows: the production files and tests under CRITICAL
-export const isLandingCritical = (path) => (isProduction(path) || isTest(path)) && isCritical(path);
+// what the landing check follows: the production files and tests under `critical` (CRITICAL by default)
+export const isLandingCriticalWith = (path, critical) => (isProduction(path) || isTest(path)) && critical.some((re) => re.test(path));
+export const isLandingCritical = (path) => isLandingCriticalWith(path, CRITICAL);
 const name = (paths) => `${paths[0]}${paths.length > 1 ? ` +${paths.length - 1}` : ''}`;
 
 const BEGIN = /^\s*<!--\s*harness:begin\s+(\S+)\s*-->\s*$/;
@@ -357,7 +377,7 @@ export function ledgerFixRound(text) {
 
 /**
  * Why `round` cannot run when the ledger records fix round `recorded`, or null: a round is never
- * re-numbered below what the unit already ran, so the ladder (redesign, then cut) cannot restart.
+ * re-numbered below what the unit already ran, so a restart never puts off the cut at round 3.
  */
 export function roundBelowLedger(round, recorded, file = "the unit's state file") {
   if (!Number.isInteger(recorded) || !Number.isInteger(round) || round >= recorded) return null;
@@ -379,9 +399,9 @@ export function roundBelowLedger(round, recorded, file = "the unit's state file"
  *               A cold fix that closed only P2s is 'defer': no re-review of its own.
  *               A P3 round is the P3 batch ('p3-batch', no re-review) unless it touches critical
  *               code and Opus did not write it: then the Opus reviewer reads it ('review').
- *               On critical code round 3 is a redesign the adversarial pass reviews ('redesign'),
- *               round 4 and later a cut ('cut'); a round that closed only P2s is 'defer' from
- *               round 3 on, never on the ladder. `ledgerRound` (the CLI's --state) is the highest
+ *               Two fix rounds, then the cut: a round 3 or later that fixed a P1 or P0, cold or
+ *               critical, whoever wrote it, is 'cut' (never a redesign: that is the tripwire's);
+ *               on critical code a round that closed only P2s is 'defer' from round 3 on. `ledgerRound` (the CLI's --state) is the highest
  *               round the unit's ledger records: a lower `round` is an error, and without it the
  *               result says the round was not checked.
  * tier 'harness': the harness lane, a diff of HARNESS paths alone -- one cross-family review over the
@@ -393,10 +413,14 @@ export function roundBelowLedger(round, recorded, file = "the unit's state file"
  *               silent-failure hunter; a fix on critical code is re-read by the cross-family
  *               reviewer where live would name the Opus code-reviewer. A slice is the same at both.
  *               null is unbound: routed as live, and said so in notChecked.
+ * tier 'trivial': a slice or unit whose reviewed paths are all TRIVIAL manifests and lockfiles, none
+ *               critical, or one production file of at most 2 lines, neither critical nor a test, is
+ *               'skip'; any other is the tier small decision, its reason prefixed
+ *               `not trivial (<path>): reviewed as small; `. A fix at tier trivial routes as small.
  * A diff of tests alone with no line deleted and no binary (assertions only added) routes as cold,
  * even under a critical path; `critical` still lists those paths.
  * decision: 'skip' | 'defer' | 'required' | 'second-family' | 'review' | 'p3-batch' |
- *           'second-family+opus' | 'adversarial' | 'redesign' | 'cut' | 'drop'.
+ *           'second-family+opus' | 'adversarial' | 'cut' | 'drop'.
  * `files` is [{ path, lines, added?, deleted?, binary? }]; `reviewers` is the ordered list of
  * reviewers to run (maybe empty). `critical` covers production files and tests; `testFiles` counts
  * the tests that are not production.
@@ -464,6 +488,20 @@ export function decide({ files, kind, tier = 'full', writer, maxFixed = null, ro
   const specialists = Object.keys(TRIGGERS).filter((name) =>
     files.some((f) => !isExempt(f.path) && TRIGGERS[name].some((re) => re.test(f.path))),
   );
+
+  if (tier === 'trivial') {
+    // a dependency bump, or one tiny production file: nothing a reviewer would read for. A fix, and
+    // docs only, route exactly as tier small
+    const small = () => ({ ...decide({ files, kind, tier: 'small', writer, maxFixed, round, stakes, ledgerRound }), tier });
+    if (kind === 'fix' || docsOnly) return small();
+    const manifest = (x) => isTrivial(x.path) && !isCritical(x.path);
+    if (reviewed.every(manifest)) return out('skip', [], `trivial: ${reviewed.length} manifest/lockfile path(s), no review`);
+    const [one] = reviewed;
+    if (reviewed.length === 1 && isProduction(one.path) && !isTest(one.path) && !isCritical(one.path) && !one.binary && one.lines <= 2)
+      return out('skip', [], `trivial: one production file, ${one.lines} lines, no review`);
+    const asSmall = small();
+    return { ...asSmall, reason: `not trivial (${reviewed.find((x) => !manifest(x)).path}): reviewed as small; ${asSmall.reason}` };
+  }
 
   if (kind === 'slice') {
     if (docsOnly) return out('skip', [], DOCS_ONLY);
@@ -606,6 +644,16 @@ function fixRound({ critical, maxFixed, round, prodLines, writer }) {
   // reviewer; a cold fix from the second family gets a Claude one
   const notOpus = writer !== 'claude';
   const byCodex = secondFamilyWrote(writer);
+  // v14 (DEC-35): two fix rounds, then the cut, cold or critical, whoever wrote the fix. The one
+  // redesign is the tripwire's (harness-bootstrap's reference/rules.md section 2), never a round
+  // count's; a P2-only round never cuts
+  const spent = round >= 3 && maxFixed !== 'P2';
+  if (spent)
+    return d(
+      'cut',
+      [],
+      `fix round ${round}: two fix rounds spent -- cut the open area (behind a flag or out of the diff), land what is green, the rest becomes the next ready row`,
+    );
   if (critical.length === 0) {
     // fix re-reviews found a defect in 5% of 281 runs: only a fix that closed a P0 or P1 earns one
     if (maxFixed === 'P2')
@@ -632,22 +680,6 @@ function fixRound({ critical, maxFixed, round, prodLines, writer }) {
       'defer',
       [],
       `fix round ${round} on critical code closed only P2s: no re-review loop past round 2 -- the landing check reads what it changed (RE-REVIEW), no adversarial pass, redesign or cut`,
-    );
-  // rounds end by themselves (v13): a third re-plans the area and the adversarial pass reads the new
-  // approach, a fourth cuts it
-  const adversary = notOpus ? 'opus-adversarial' : 'second-family-adversarial';
-  const byAdversary = notOpus ? 'the adversarial pass by Opus (the fix was not written by Opus)' : 'the adversarial pass by the second family';
-  if (round >= 4)
-    return d(
-      'cut',
-      [],
-      `fix round ${round} on critical code: the redesign tripped again -- cut the area (flag-off or out of the diff), land what is green, file one follow-up; it parks only when the way forward is never-auto`,
-    );
-  if (round === 3)
-    return d(
-      'redesign',
-      [adversary],
-      `fix round 3 on critical code: two fix rounds did not hold -- the judgment model re-plans this area once, and ${byAdversary} reviews the new approach, run without asking`,
     );
   const small = prodLines <= FIX_LINES;
   if (notOpus) {
@@ -757,10 +789,13 @@ function reachable(starts, edges) {
  * hook trusts the environment, which a process can strip, so an unidentified host fails closed.
  * On a known host an unreached path is RE-REVIEW, from the latest reviewed tree when a review read
  * part of it and from the base when none did; only a path with no facts stays NONE.
+ * `critical` and `guards` (RegExp arrays, default CRITICAL and GUARDS) are the matchers it judges
+ * with: the CLI passes the base commit's bindings, so a branch never loosens its own gate.
+ * ALWAYS_GUARDED applies whatever `guards` is.
  */
-export function landing({ result, base, trust = [], changed, blockChanged = {}, rows = [], paths = {}, host }) {
-  const guards = changed.filter((p) => isGuard(p) && (!holdsBlocks(p) || blockChanged[p] !== false));
-  const critical = changed.filter(isLandingCritical);
+export function landing({ result, base, trust = [], changed, blockChanged = {}, rows = [], paths = {}, host, critical: criticalRes = CRITICAL, guards: guardRes = GUARDS }) {
+  const guards = changed.filter((p) => isGuardWith(p, guardRes) && (!holdsBlocks(p) || blockChanged[p] !== false));
+  const critical = changed.filter((p) => isLandingCriticalWith(p, criticalRes));
   const out = (verdict, reason, { unreached = [], from = null } = {}) => ({
     verdict,
     result,

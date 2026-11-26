@@ -17,7 +17,7 @@ const CORE_REL = path.join('lib', 'review-gate-core.mjs');
 const WRAPPER_REL = 'review-gate.mjs';
 
 // The number of tests in the shipped suite. Adding or removing a test changes this on purpose.
-const EXPECTED_TESTS = 106;
+const EXPECTED_TESTS = 111;
 
 let passed = 0;
 let failed = 0;
@@ -38,7 +38,11 @@ function tmp(prefix) {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
-/** Env without any GIT_* variable (an inherited hook environment never matters). */
+let tempHome = null;
+/**
+ * Env without any GIT_* variable (an inherited hook environment never matters), HOME and HARNESS_HOME
+ * in a temp dir (the real home is never read), and HARNESS_BINDINGS off unless `extra` names a temp file.
+ */
 function hermeticEnv(extra = {}) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
@@ -46,6 +50,13 @@ function hermeticEnv(extra = {}) {
   }
   env.GIT_CONFIG_GLOBAL = os.devNull;
   env.GIT_CONFIG_NOSYSTEM = '1';
+  if (!tempHome) {
+    tempHome = tmp('review-gate-home-');
+    cleanup.push(tempHome);
+  }
+  env.HOME = tempHome;
+  env.HARNESS_HOME = path.join(tempHome, 'harness-home');
+  env.HARNESS_BINDINGS = 'off';
   return { ...env, ...extra };
 }
 
@@ -92,37 +103,93 @@ test('the shipped review-gate suite passes with the pinned test count', () => {
   assert.strictEqual(tapCount(out, 'tests'), EXPECTED_TESTS);
 });
 
-/** The core's [B] block rebound the way installs do, and the test's [B] block kept matching it. */
-const REBOUND_CRITICAL = 'export const CRITICAL = [/^src\\/(core|ui)\\//, /(^|\\/)AGENTS\\.md$/];';
-const CORE_CRITICAL = [CORE_REL, 'export const CRITICAL = [];', REBOUND_CRITICAL];
-const REBINDINGS = [
-  CORE_CRITICAL,
-  [CORE_REL, "'security-reviewer': [/auth|session|token|crypto|permission|rbac|tenant|webhook|public/i],", "'security-reviewer': [/./],"],
-  [CORE_REL, '/\\.(test|spec)\\.[cm]?[jt]sx?$/]; // paths that are not production', '/\\.(test|spec)\\.[cm]?[jt]sx?$/, /^scripts\\//]; // paths that are not production'],
-  [CORE_REL, '/\\.(test|spec)\\.[cm]?[jt]sx?$/]; // paths that count as tests', '/\\.(test|spec)\\.[cm]?[jt]sx?$/, /(^|\\/)\\.maestro\\//]; // paths that count as tests'],
-  [CORE_REL, 'export const FIX_LINES = 40;', 'export const FIX_LINES = 25;'],
-  [CORE_REL, "export const NOTES = 'docs/harness/upstream-notes.md';", "export const NOTES = 'harness/notes.md';"],
-  [CORE_REL, 'export const HARNESS = [...INSTRUCTIONS, /^\\.githooks\\//];', 'export const HARNESS = [...INSTRUCTIONS, /^\\.githooks\\//, /^scripts\\//, /^harness\\//];'],
-  [TEST_REL, 'const EXPECTED_CRITICAL = [];', REBOUND_CRITICAL.replace('export const CRITICAL', 'const EXPECTED_CRITICAL')],
-];
+/**
+ * The core's [B] bindings as an install binds them (harness v14, C3): one .agents/harness.json the suite
+ * reads through HARNESS_BINDINGS, a RegExp as {"re", "flags"}; the copied test's EXPECTED_CRITICAL line
+ * is still edited by text, as an install edits it.
+ */
+/** A RegExp as JSON, its source as the RegExp prints it (so a bound value reads back the same). */
+const RE = (re, flags) => {
+  const { source } = new RegExp(re, flags);
+  return flags ? { re: source, flags } : { re: source };
+};
+const REBOUND_CRITICAL = ['^src/(core|ui)/', '(^|/)AGENTS\\.md$'];
+const CRITICAL_ONLY = { schema: 1, paths: { critical: REBOUND_CRITICAL } };
+const INSTALL_BINDINGS = {
+  schema: 1,
+  paths: { critical: REBOUND_CRITICAL },
+  bindings: {
+    'review-gate-core': {
+      TRIGGERS: {
+        'security-reviewer': [RE('.')],
+        'silent-failure-hunter': [RE('payment|billing|money|settle|ledger|invoice|refund|webhook|queue|job|notif', 'i')],
+        'database-reviewer': [RE('(^|/)migrations?/', 'i'), RE('(^|/)drizzle/', 'i'), RE('\\.sql$', 'i'), RE('(^|/)schema\\.(ts|js|prisma|sql)$', 'i')],
+      },
+      NON_PRODUCTION: [RE('\\.md$'), RE('^docs/'), RE('(^|/)(__tests__|tests?|e2e|fixtures)/'), RE('\\.(test|spec)\\.[cm]?[jt]sx?$'), RE('^scripts/')],
+      TESTS: [RE('(^|/)(__tests__|tests?|e2e)/'), RE('\\.(test|spec)\\.[cm]?[jt]sx?$'), RE('(^|/)\\.maestro/')],
+      FIX_LINES: 25,
+      NOTES: 'harness/notes.md',
+      HARNESS: [RE('(^|/)(AGENTS|CLAUDE)\\.md$'), RE('^\\.(claude|agents|codex|zcode)/'), RE('^\\.githooks/'), RE('^scripts/'), RE('^harness/')],
+      TRIVIAL: [RE('(^|/)(package\\.json|pnpm-lock\\.yaml|ledger\\.lock)$')],
+    },
+  },
+};
+const EXPECTED_CRITICAL_LINE = [TEST_REL, 'const EXPECTED_CRITICAL = [];', 'const EXPECTED_CRITICAL = [/^src\\/(core|ui)\\//, /(^|\\/)AGENTS\\.md$/];'];
 
-/** Copy the shipped scripts, apply each rebinding (each needle exactly once), run the suite. */
-function reboundRun(rebindings) {
+/** `data` written to a temp harness.json; its path. */
+function bindingsFile(data) {
+  const dir = tmp('review-gate-bindings-');
+  cleanup.push(dir);
+  const file = path.join(dir, 'harness.json');
+  fs.writeFileSync(file, JSON.stringify(data));
+  return file;
+}
+
+/** What the core in `scriptsDir` exports for `names` under HARNESS_BINDINGS=`file` (a RegExp as {re, flags}), and bindingErrors(). */
+function takenValues(scriptsDir, file, names) {
+  const url = (m) => JSON.stringify(pathToFileURL(path.join(scriptsDir, 'lib', `${m}.mjs`)).href);
+  const code = [
+    `import { bindingErrors } from ${url('bindings')};`,
+    `import * as core from ${url('review-gate-core')};`,
+    "const json = (v) => (v instanceof RegExp ? (v.flags ? { re: v.source, flags: v.flags } : { re: v.source }) : Array.isArray(v) ? v.map(json) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, json(x)])) : v);",
+    `console.log(JSON.stringify({ errors: bindingErrors(), values: ${JSON.stringify(names)}.map((n) => [n, json(core[n])]) }));`,
+  ].join('\n');
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env: hermeticEnv({ HARNESS_BINDINGS: file }) });
+  assert.strictEqual(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout);
+}
+
+/**
+ * Copy the shipped scripts, apply each text rewrite (each needle exactly once), and run the suite with
+ * `bindings` written to a harness.json named by HARNESS_BINDINGS. Each name bindings['review-gate-core']
+ * binds is one b() call in the core, and the copied core exports the bound value with no binding error.
+ */
+function reboundRun(bindings, rewrites = []) {
   const copy = tmp('review-gate-rebound-');
   cleanup.push(copy);
   fs.cpSync(SCRIPTS, copy, { recursive: true });
-  for (const [rel, needle, replacement] of rebindings) {
+  for (const [rel, needle, replacement] of rewrites) {
     const file = path.join(copy, rel);
     const before = fs.readFileSync(file, 'utf8');
     assert.strictEqual(before.split(needle).length - 1, 1, `${needle} is not in ${rel} exactly once`);
     fs.writeFileSync(file, before.replace(needle, () => replacement));
   }
-  const res = runSuite(copy);
+  const file = bindingsFile(bindings);
+  const own = Object.entries(bindings.bindings?.['review-gate-core'] ?? {});
+  const coreText = fs.readFileSync(path.join(copy, CORE_REL), 'utf8');
+  for (const [n] of [...own, ['CRITICAL']]) {
+    const call = `b('review-gate-core', '${n}',`;
+    assert.strictEqual(coreText.split(call).length - 1, 1, `${call} is not in ${CORE_REL} exactly once`);
+  }
+  const taken = takenValues(copy, file, [...own.map(([n]) => n), 'CRITICAL']);
+  assert.deepStrictEqual(taken.errors, [], 'a binding kept its default');
+  assert.deepStrictEqual(taken.values, [...own, ['CRITICAL', bindings.paths.critical.map((s) => RE(s))]], 'the core does not export the value bound to it');
+  const res = runSuite(copy, { HARNESS_BINDINGS: file });
   return { res, out: res.stdout + res.stderr };
 }
 
 test('the shipped suite passes with the core\'s bindings rebound as an install binds them', () => {
-  const { res, out } = reboundRun(REBINDINGS);
+  const { res, out } = reboundRun(INSTALL_BINDINGS, [EXPECTED_CRITICAL_LINE]);
   const failing = out.match(/^not ok .*$/gm) ?? [];
   assert.strictEqual(res.status, 0, `rebound: ${failing.length} failing, first: ${failing.slice(0, 3).join(' | ')}\n${out.slice(-1200)}`);
   assert.strictEqual(tapCount(out, 'fail'), 0, out.slice(-1200));
@@ -131,10 +198,23 @@ test('the shipped suite passes with the core\'s bindings rebound as an install b
 });
 
 test('the core\'s CRITICAL rebound alone fails exactly one test: the [B] CRITICAL test', () => {
-  const { out } = reboundRun([CORE_CRITICAL]);
+  const { out } = reboundRun(CRITICAL_ONLY);
   const failing = out.match(/^not ok .*$/gm) ?? [];
   assert.strictEqual(failing.length, 1, `expected one failing test, got ${failing.length}: ${failing.join(' | ')}`);
   assert.match(failing[0], /^not ok \d+ - \[B\] the core's CRITICAL is EXPECTED_CRITICAL/);
+});
+
+test('a bound TRIVIAL is the trivial tier\'s list: a bound lockfile skips, an unbound manifest is reviewed as small', () => {
+  const file = bindingsFile({ schema: 1, bindings: { 'review-gate-core': { TRIVIAL: [RE('(^|/)ledger\\.lock$')] } } });
+  const url = JSON.stringify(pathToFileURL(path.join(SCRIPTS, CORE_REL)).href);
+  const code = `import { decide } from ${url};
+const run = (files) => decide({ files, kind: 'slice', tier: 'trivial', writer: 'claude' }).reason;
+console.log(JSON.stringify([run([{ path: 'shop/ledger.lock', lines: 80 }]), run([{ path: 'package.json', lines: 2 }, { path: 'package-lock.json', lines: 80 }])]));`;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env: hermeticEnv({ HARNESS_BINDINGS: file }) });
+  assert.strictEqual(res.status, 0, res.stderr);
+  const [bound, unbound] = JSON.parse(res.stdout);
+  assert.strictEqual(bound, 'trivial: 1 manifest/lockfile path(s), no review');
+  assert.match(unbound, /^not trivial \(package\.json\): reviewed as small; /);
 });
 
 // the paths the template's NON_PRODUCTION must keep out of production
@@ -163,7 +243,7 @@ console.log(JSON.stringify({
   assert.strictEqual(got.fixLines, 40, 'the template FIX_LINES');
   assert.deepStrictEqual(got.production, [true, ...NINE.map(() => false)], `production: ${paths.production.join(', ')} as ${got.production.join(', ')}`);
   assert.deepStrictEqual(got.harness, [true, true, true, false, false], 'the template HARNESS: the instruction files and .githooks/ until the install adds its scripts');
-  assert.deepStrictEqual(got.tiers, ['small', 'full', 'harness'], 'the template TIERS');
+  assert.deepStrictEqual(got.tiers, ['small', 'full', 'harness', 'trivial'], 'the template TIERS');
 }
 
 test('the template core ships its default bindings', () => {
@@ -318,12 +398,31 @@ test('mutant: production none takes the Opus reader off a fix the second family 
   mutantRun('if (none && !secondFamilyWrote(writer) && r.reviewers', 'if (none && r.reviewers');
 });
 
-test('mutant: a critical round 4 re-reviewed again instead of cut (v13 E3)', () => {
-  mutantRun('  if (round >= 4)\n    return d(\n      \'cut\',', '  if (round >= 5)\n    return d(\n      \'cut\',');
+test('mutant: a third fix round re-reviewed again instead of cut (v14 DEC-35)', () => {
+  mutantRun("const spent = round >= 3 && maxFixed !== 'P2';", "const spent = round >= 4 && maxFixed !== 'P2';");
 });
 
-test('mutant: a critical round 3 re-reviewed again instead of re-planned (v13 E3)', () => {
-  mutantRun('  if (round === 3)\n    return d(\n      \'redesign\',', '  if (round === 33)\n    return d(\n      \'redesign\',');
+test('mutant: the round-3 redesign restored on critical code (v13), so a round count re-plans again', () => {
+  mutantRun(
+    "  if (spent)\n    return d(\n      'cut',",
+    "  if (round === 3 && maxFixed !== 'P2' && critical.length > 0) return d('redesign', ['second-family-adversarial'], 'fix round 3 on critical code: redesign');\n  if (spent)\n    return d(\n      'cut',"
+  );
+});
+
+test('mutant: the trivial tier taking a three-line file, so it skips one the gate should read', () => {
+  mutantRun('!one.binary && one.lines <= 2', '!one.binary && one.lines <= 3');
+});
+
+test('mutant: the trivial tier skipping a manifest under a critical path', () => {
+  mutantRun('const manifest = (x) => isTrivial(x.path) && !isCritical(x.path);', 'const manifest = (x) => isTrivial(x.path);');
+});
+
+test('mutant: ALWAYS_GUARDED dropped, so a GUARDS bound without the bindings file lets a branch edit it', () => {
+  mutantRun(' || ALWAYS_GUARDED.some((re) => re.test(path));', ';');
+});
+
+test('mutant: landing() judging with the module CRITICAL, not the matchers it is given', () => {
+  mutantRun('const critical = changed.filter((p) => isLandingCriticalWith(p, criticalRes));', 'const critical = changed.filter((p) => isLandingCriticalWith(p, CRITICAL));');
 });
 
 test('mutant: --state no longer refuses a round below the ledger, so the ladder restarts (v13 E3)', () => {
@@ -359,7 +458,7 @@ test('mutant: a moved tree counted, so a review whose tree changed during the ru
 });
 
 test('mutant: the guards checked after the critical paths, so a reviewed gate edit merges on a self-judgement', () => {
-  mutantRun("const guards = changed.filter((p) => isGuard(p) && (!holdsBlocks(p) || blockChanged[p] !== false));", 'const guards = [];');
+  mutantRun("const guards = changed.filter((p) => isGuardWith(p, guardRes) && (!holdsBlocks(p) || blockChanged[p] !== false));", 'const guards = [];');
 });
 
 test('mutant: the AGENTS.md exception widened to every edit, so a reviewed block is edited unseen', () => {
@@ -374,17 +473,21 @@ test('mutant: production none keeping the P3 batch', () => {
   mutantRun("return none ? out('skip', [], NO_P3_BATCH) : out('p3-batch', [], P3_BATCH);\n  }", "return out('p3-batch', [], P3_BATCH);\n  }");
 });
 
-// ---- the CLI in a temp repo, under CRITICAL bound as an install binds it
+// ---- the CLI in a temp repo, under CRITICAL bound as an install binds it (CLI_BINDINGS, through HARNESS_BINDINGS)
+
+let cliBindings = null;
+/** The harness.json the CLI cases read through HARNESS_BINDINGS: CRITICAL as REBOUND_CRITICAL. */
+const CLI_BINDINGS = () => (cliBindings ??= bindingsFile(CRITICAL_ONLY));
 
 /**
- * A copy of the shipped scripts with the core's CRITICAL rebound (REBOUND_CRITICAL), for the CLI.
- * `mutations` ([rel, needle, replacement], each needle exactly once) make a mutant of the copy.
+ * A copy of the shipped scripts for the CLI; `mutations` ([rel, needle, replacement], each needle
+ * exactly once) make a mutant of the copy.
  */
 function boundScripts(mutations = []) {
   const copy = tmp('review-gate-cli-');
   cleanup.push(copy);
   fs.cpSync(SCRIPTS, copy, { recursive: true });
-  for (const [rel, needle, replacement] of [[CORE_REL, 'export const CRITICAL = [];', REBOUND_CRITICAL], ...mutations]) {
+  for (const [rel, needle, replacement] of mutations) {
     const file = path.join(copy, rel);
     const before = fs.readFileSync(file, 'utf8');
     assert.strictEqual(before.split(needle).length - 1, 1, `${needle} is not in ${rel} exactly once`);
@@ -427,19 +530,20 @@ function cliRepo(mutations = []) {
     git('add', '-A');
     git('commit', '-q', '-m', msg);
   };
-  const gateWith = (env, ...args) =>
+  const gateIn = (cwd, env, ...args) =>
     spawnSync(process.execPath, [path.join(scripts, WRAPPER_REL), ...args], {
-      cwd: repo,
+      cwd,
       encoding: 'utf8',
-      env: gateEnv({ HARNESS_HOST: 'claude', ...env }),
+      env: gateEnv({ HARNESS_HOST: 'claude', HARNESS_BINDINGS: CLI_BINDINGS(), ...env }),
     });
+  const gateWith = (env, ...args) => gateIn(repo, env, ...args);
   const gate = (...args) => gateWith({}, ...args);
   git('init', '-q', '-b', 'main');
   // the ledgers are run records, never part of a unit
   write('.gitignore', '.codex-runs/\n.claude-runs/\n');
   write('README.md', 'x\n');
   commit('base');
-  return { repo, git, write, commit, gate, gateWith };
+  return { repo, git, write, commit, gate, gateWith, gateIn };
 }
 
 const ledgerLine = (row) => `${JSON.stringify(row)}\n`;
@@ -819,6 +923,82 @@ test('the stakes come from the base: a branch that edits its Stakes line to none
   }
 });
 
+const X = 'src/core/x.ts';
+/**
+ * The landing judges with the base commit's .agents/harness.json: the base binds src/core/ critical, the
+ * branch edits src/core/x.ts with no review row. Run from a directory outside the repository (git finds
+ * it through GIT_DIR and GIT_WORK_TREE, as from an archive of the mainline's scripts or the host
+ * runtime), it is RE-REVIEW; a branch that rebinds CRITICAL to [] is NONE (its own gate) with the
+ * path still listed; bindings the base holds that cannot be read are exit 2. Throws on the first verdict that differs.
+ */
+function landingBaseBindingsCases(mutations = []) {
+  const { repo, git, write, commit, gateWith, gateIn } = cliRepo(mutations);
+  write('.agents/harness.json', `${JSON.stringify({ schema: 1, paths: { critical: ['^src/core/'] } })}\n`);
+  write(X, 'a\n');
+  commit('bindings');
+  git('checkout', '-q', '-b', 'feat');
+  write(X, 'b\n');
+  commit('work');
+  const outside = tmp('review-gate-outside-');
+  cleanup.push(outside);
+  const feat = git('rev-parse', 'feat^{tree}');
+  const env = { HARNESS_BINDINGS: undefined, GIT_DIR: path.join(repo, '.git'), GIT_WORK_TREE: repo };
+  let res = gateIn(outside, env, '--landing', 'feat', '--base', 'main');
+  assert.strictEqual(res.stdout, `Landing: ${feat.slice(0, 12)} RE-REVIEW — ${RE_REVIEW(git('rev-parse', 'main'), feat, [X])}\n`, 'the base binds src/core/ critical');
+  assert.strictEqual(res.status, 1, res.stderr);
+
+  // the branch rebinds CRITICAL to nothing, and its working tree says so: its own gate, the path still critical
+  write('.agents/harness.json', `${JSON.stringify({ schema: 1, paths: { critical: [] } })}\n`);
+  commit('loosen');
+  res = gateWith({ HARNESS_BINDINGS: undefined }, '--landing', 'feat', '--base', 'main', '--json');
+  assert.strictEqual(res.status, 1, res.stderr);
+  const json = JSON.parse(res.stdout);
+  assert.deepStrictEqual([json.verdict, json.guards, json.critical], ['NONE', ['.agents/harness.json'], [X]], 'a branch that rebinds CRITICAL');
+
+  // a base whose bindings cannot be read: no judgement
+  git('checkout', '-q', 'main');
+  write('.agents/harness.json', '{ not json\n');
+  commit('broken');
+  git('checkout', '-q', '-b', 'later');
+  write(X, 'c\n');
+  commit('more');
+  res = gateWith({ HARNESS_BINDINGS: undefined }, '--landing', 'later', '--base', 'main');
+  assert.strictEqual(res.status, 2, `unreadable base bindings: ${res.stdout}${res.stderr}`);
+  assert.strictEqual(res.stdout, '');
+  assert.match(res.stderr, /^review-gate: --landing cannot read the bindings at --base main: [0-9a-f]{40}:\.agents\/harness\.json: [^\n]+\n$/);
+}
+
+test('--landing: the base commit\'s bindings judge it, from outside the repository too; a branch never loosens its own gate', () => {
+  landingBaseBindingsCases();
+});
+
+test('mutant: the landing judging with the cwd\'s bindings again, so the base\'s critical paths are not read', () => {
+  assert.throws(
+    () => landingBaseBindingsCases([[WRAPPER_REL, 'const matchers = baseMatchers(top, base);', 'const matchers = { critical: CRITICAL, guards: GUARDS, problems: [] };']]),
+    /the base binds src\/core\/ critical/
+  );
+});
+
+test('harness review-gate runs the template script and passes its exit code through', () => {
+  const cwd = tmp('review-gate-runtime-');
+  cleanup.push(cwd);
+  const cmd = JSON.stringify(pathToFileURL(path.join(ROOT, 'skills', 'harness-bootstrap', 'runtime', 'commands', 'review-gate.mjs')).href);
+  const ctx = JSON.stringify({ runtimeDir: path.join(ROOT, 'skills', 'harness-bootstrap'), top: cwd });
+  const run = (args) =>
+    spawnSync(process.execPath, ['--input-type=module', '-e', `import { run } from ${cmd};\nprocess.exitCode = await run(${JSON.stringify(args)}, ${ctx});`], {
+      cwd,
+      encoding: 'utf8',
+      env: gateEnv({ HARNESS_BINDINGS: 'off' }),
+    });
+  let res = run(['--help']);
+  assert.strictEqual(res.status, 0, res.stderr);
+  assert.match(res.stdout, /^usage: review-gate\.mjs .*--tier small\|full\|harness\|trivial/);
+  res = run(['--tier', 'medium']);
+  assert.strictEqual(res.status, 2, res.stdout + res.stderr);
+  assert.match(res.stderr, /usage: review-gate\.mjs/);
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'skills', 'harness-bootstrap', 'runtime', 'commands', 'review-gate.mjs'), 'utf8'), /callerNodeEnv/, 'DEC-34: review-gate runs no product code');
+});
+
 /** Every relative module `file` imports (static, re-export, side-effect or a literal import()), transitively. */
 function importClosure(file, seen = new Set()) {
   if (seen.has(file)) return seen;
@@ -839,7 +1019,7 @@ function importClosure(file, seen = new Set()) {
 
 test('every file review-gate.mjs imports, transitively, is a GUARDS path at its install path', () => {
   const installed = [...importClosure(path.join(SCRIPTS, WRAPPER_REL))].map((f) => `scripts/${path.relative(SCRIPTS, f).split(path.sep).join('/')}`);
-  for (const p of ['scripts/review-gate.mjs', 'scripts/lib/review-gate-core.mjs', 'scripts/lib/run-sources.mjs', 'scripts/lib/unit-cost-core.mjs', 'scripts/lib/unit-step-core.mjs'])
+  for (const p of ['scripts/review-gate.mjs', 'scripts/lib/review-gate-core.mjs', 'scripts/lib/run-sources.mjs', 'scripts/lib/unit-cost-core.mjs', 'scripts/lib/unit-step-core.mjs', 'scripts/lib/bindings.mjs'])
     assert.ok(installed.includes(p), `the closure misses ${p}: ${installed.join(', ')}`);
   const url = pathToFileURL(path.join(SCRIPTS, CORE_REL)).href;
   const code = `import { isGuard } from ${JSON.stringify(url)};

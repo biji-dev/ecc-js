@@ -148,6 +148,23 @@ function removeFile(top, rel) {
   return true;
 }
 
+// DEC-66, DEC-67: what the plan bound by hand, left unread or found with no name in the old [B] regions;
+// --check (check.mjs) reads every snapshot's copy
+export const REFUSED_RECORD = 'bindings-refused.json';
+const lineOr = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const byKey = (a, b) => byteOrder(`${a.module}.${a.name}`, `${b.module}.${b.name}`);
+
+/** The record of the plan's refused bindings: handBound and unread by module.NAME, lines by path then line. */
+function refusedRecord(bindings) {
+  return {
+    schema: 1,
+    handBound: list(bindings.handBound).map((x) => ({ module: x.module, name: x.name, field: x.field, path: x.path, line: lineOr(x.line) })).sort(byKey),
+    unread: list(bindings.unread).map((x) => ({ module: x.module, name: x.name, path: x.path, line: lineOr(x.line) })).sort(byKey),
+    lines: list(bindings.localLines).map((x) => ({ path: x.path, line: lineOr(x.line) }))
+      .sort((a, b) => byteOrder(a.path, b.path) || (a.line ?? 0) - (b.line ?? 0)),
+  };
+}
+
 /** Runs one check; a throw is a FAIL. Lines not in C6 form are prefixed with `MIGRATE <name> <status>`. */
 async function runCheck(c, ctx) {
   let r;
@@ -488,6 +505,15 @@ export async function applyMigration({
     const out = r.lines.map((l) => (l === own || l.startsWith(`${own} `) ? `MIGRATE ${c.name} DIFF ${r.status}${l.slice(own.length)}` : l));
     if (!out.some((l) => l.startsWith(`MIGRATE ${c.name} DIFF`))) out.push(`MIGRATE ${c.name} DIFF ${r.status}`);
     lines.push(...out);
+  }
+
+  // 12b. DEC-66, DEC-67: the refused-bindings record beside the snapshot, for --check. It is outside the
+  // repository, never a created path, and a restore never reads it; a failed write never undoes the apply.
+  try {
+    writeAtomic(join(dir, REFUSED_RECORD), `${JSON.stringify(refusedRecord(bindings), null, 2)}\n`, 0o644);
+  } catch (error) {
+    rmSync(`${join(dir, REFUSED_RECORD)}.tmp-${process.pid}`, { force: true });
+    lines.push(`MIGRATE apply DIFF refused-bindings record not written: ${one(error && error.message)}`);
   }
 
   // 13. the judgment-half checklist

@@ -164,9 +164,10 @@ function ready(r) {
 test('check: a passing v14 repository is READY, every line in the check form', async () => {
   const r = await check(await v14Repo('pass'));
   ready(r);
-  for (const l of r.lines.slice(0, -1)) assert.match(l, /^MIGRATE check (OK|DIFF|FAIL) \S/);
+  for (const l of r.lines.slice(0, -1)) assert.match(l, /^MIGRATE check (OK|DIFF|FAIL|SKIP) \S/);
   assert.deepStrictEqual(r.lines, [
     'MIGRATE check OK bindings .agents/harness.json',
+    'MIGRATE check SKIP refused-bindings (no migrate record on this host)',
     'MIGRATE check OK manifest .agents/harness-manifest.json gone',
     'MIGRATE check OK stubs 4 current',
     'MIGRATE check OK core.hooksPath .githooks',
@@ -554,6 +555,93 @@ test('check: it writes nothing', async () => {
   await check(top);
   assert.strictEqual(git(top, ['status', '--porcelain', '--untracked-files=all']), before);
   assert.strictEqual(read(top, '.githooks/pre-commit'), stub);
+});
+
+// ---- fx4a2 (DEC-66, DEC-67, DEC-70) ------------------------------------------------------------------
+
+const SKIP_LINE = 'MIGRATE check SKIP refused-bindings (no migrate record on this host)';
+const isRefused = l => /^MIGRATE check \S+ refused-bindings/.test(l);
+/** A refused-bindings record in <home>/migrate/<project>/<stamp>/, as text or as JSON. -> its path */
+function putRecord(home, project, stamp, record) {
+  const dir = path.join(home, 'migrate', project, stamp);
+  put(dir, 'bindings-refused.json', record);
+  return path.join(dir, 'bindings-refused.json');
+}
+
+test('check (fx4a2): no record on this host is one SKIP line that changes nothing else; a record that lists nothing gives the same code', async () => {
+  const top = await v14Repo('rec-skip');
+  const none = await check(top, tmpDir('rec-skip-none'));
+  ready(none);
+  assert.deepStrictEqual(none.lines.filter(isRefused), [SKIP_LINE], none.lines.join('\n'));
+  // no harness home at all, and a snapshot dir without a record, are the same SKIP
+  const { checkMigration } = await load('migrate/check.mjs');
+  const noHome = await checkMigration({ top, harnessHome: null, runtimeDir: SKILL });
+  assert.deepStrictEqual(noHome.lines, none.lines);
+  const bare = tmpDir('rec-skip-bare');
+  fs.mkdirSync(path.join(bare, 'migrate', 'shop', '20261126-101500', 'old'), { recursive: true });
+  assert.deepStrictEqual((await check(top, bare)).lines, none.lines);
+  // an empty record: the OK line with zeros in its place, every other line and the code the same
+  const home = tmpDir('rec-skip-empty');
+  putRecord(home, 'shop', '20261126-101500', { schema: 1, handBound: [], unread: [], lines: [] });
+  const empty = await check(top, home);
+  assert.strictEqual(empty.code, none.code);
+  assert.deepStrictEqual(empty.lines.filter(isRefused), ['MIGRATE check OK refused-bindings: 0 hand-bound, 0 unread and 0 lines acknowledged']);
+  assert.deepStrictEqual(empty.lines.filter(l => !isRefused(l)), none.lines.filter(l => !isRefused(l)));
+  // a failing repository: the SKIP line changes neither its code nor its first FAIL
+  put(top, '.gitignore', lines('node_modules/'));
+  const bad = await check(top, tmpDir('rec-skip-bad'));
+  blockedOn(bad, 'gitignore has no .agents/harness/daily/ line');
+  assert.deepStrictEqual(bad.lines.filter(isRefused), [SKIP_LINE]);
+  const badEmpty = await check(top, home);
+  assert.strictEqual(badEmpty.code, bad.code);
+  assert.deepStrictEqual(badEmpty.lines.filter(l => !isRefused(l)), bad.lines.filter(l => !isRefused(l)));
+  // harness.json with no project: no line (the bindings check says what is wrong)
+  put(top, '.agents/harness.json', { schema: 1, home: 'mac' });
+  assert.deepStrictEqual((await check(top, home)).lines.filter(isRefused), []);
+});
+
+test('check (fx4a2): a record that does not parse, or is not the shape apply writes, FAILs naming its path', async () => {
+  const top = await v14Repo('rec-bad');
+  const home = tmpDir('rec-bad-home');
+  const good = { schema: 1, handBound: [], unread: [], lines: [] };
+  putRecord(home, 'shop', '20261125-090000', good);
+  const file = putRecord(home, 'shop', '20261126-101500', '{ "schema": 1,\n');
+  const what = `refused-bindings record ${file} does not parse`;
+  const r = await check(top, home);
+  blockedOn(r, what);
+  assert.deepStrictEqual(r.lines.filter(isRefused), [`MIGRATE check FAIL ${what}`], r.lines.join('\n'));
+  for (const shape of [
+    { ...good, schema: 2 },
+    { schema: 1, handBound: [], unread: [] },
+    { ...good, handBound: [{ module: 'session-resume', name: 'REGISTRY', path: 'x.mjs', line: 3 }] },
+    { ...good, unread: [{ module: 'session-resume', name: 'OLD', path: 'x.mjs', line: '3' }] },
+    { ...good, lines: [{ line: 3 }] },
+    [],
+  ]) {
+    put(path.dirname(file), 'bindings-refused.json', shape);
+    blockedOn(await check(top, home), what);
+  }
+  // a directory at the record's path cannot be vouched for either
+  fs.rmSync(file);
+  fs.mkdirSync(file);
+  blockedOn(await check(top, home), what);
+});
+
+test('check (DEC-70): with no mainline in the working-tree harness.json, the stubs are checked against the name they bake', async () => {
+  const { writeStubs } = await load('stubs/index.mjs');
+  const top = await v14Repo('baked');
+  await writeStubs({ top, mainline: 'trunk' });
+  assert.ok(read(top, '.githooks/pre-commit').split('\n').includes("MAINLINE='trunk'"));
+  put(top, '.agents/harness.json', { schema: 1, bindings: { 'session-resume': { MAX_BYTES: 5000 } } });
+  const r = await check(top);
+  assert.ok(r.lines.includes('MIGRATE check OK stubs 4 current'), r.lines.join('\n'));
+  assert.ok(!r.lines.some(l => l.startsWith('MIGRATE check FAIL stub ')), r.lines.join('\n'));
+  // a file that names a mainline still sets it: release against trunk stubs is four stale stubs
+  put(top, '.agents/harness.json', { schema: 1, mainline: 'release', bindings: { 'session-resume': { MAX_BYTES: 5000 } } });
+  const stale = await check(top);
+  assert.deepStrictEqual(stale.lines.filter(l => l.startsWith('MIGRATE check FAIL stub ')), ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push']
+    .map(n => `MIGRATE check FAIL stub .githooks/${n} stale; harness migrate --apply rewrites it`), stale.lines.join('\n'));
+  assert.ok(!stale.lines.includes('MIGRATE check OK stubs 4 current'), stale.lines.join('\n'));
 });
 
 test('checklist: the AGENTS.md items name only the blocks that go, and the pointer item when none is there', async () => {

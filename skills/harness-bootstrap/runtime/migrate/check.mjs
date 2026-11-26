@@ -1,11 +1,12 @@
 // harness-bootstrap migrate: `harness migrate --check`, the test of a migrated repository (v14). It checks,
 // in order: the bindings, the project rules (DEC-43: function rules in the newest snapshot's old command-guard
-// are rewritten as bindings.command-guard.EXTRA_RULES), the manifest gone, the four stubs, core.hooksPath
+// are rewritten as bindings.command-guard.EXTRA_RULES), the refused bindings (DEC-66, DEC-67: what every
+// apply on this host bound by hand or left unread), the manifest gone, the four stubs, core.hooksPath
 // (DEC-39: the own .githooks written absolute, or
 // husky's .husky/_ with each hook husky wraps calling its stub), no harness copy left, no hook
 // entry of ours left, no own git hook that runs a harness file that is gone, the project page, AGENTS.md's blocks, the .gitignore daily line, the upstream notes
-// and the own-agent copies. Each line is `MIGRATE check OK|DIFF|FAIL <what>`; the last is `MIGRATE READY`
-// or `MIGRATE BLOCKED <the first FAIL's what>`. DIFF never blocks. It only reads: its one spawn is git.
+// and the own-agent copies. Each line is `MIGRATE check OK|DIFF|FAIL|SKIP <what>`; the last is `MIGRATE READY`
+// or `MIGRATE BLOCKED <the first FAIL's what>`. DIFF and SKIP never block. It only reads: its one spawn is git.
 // guardChecks runs only the bindings, stubs, core.hooksPath and own-hook checks, for harness guard check and audit.
 // C2 (DEC-53, DEC-56): the checks of what git runs read the directory `git rev-parse --path-format=absolute
 // --git-path hooks` names at top, so a linked worktree checks its main checkout's stubs. A1: each hook git ran
@@ -17,6 +18,7 @@ import { validateBindings } from '../lib/bindings.mjs';
 import { stubsState, STUB_NAMES } from '../stubs/index.mjs';
 import { OWN_AGENTS } from '../install/copy.mjs';
 import { AGENTS_KEEP, lineCount, PAGE, PAGE_MAX_LINES, POINTER_BLOCK, PROCESS } from './checklist.mjs';
+import { fieldParts } from './bindings-plan.mjs';
 import { extractBindings } from './extract.mjs';
 import {
   carryTarget, commonHooksDir, gitRunHooksDir, guardCallLines, huskyRunsStub, hooksPathKind, HUSKY_DIR, isGuardCopy, isHarnessHookCommand,
@@ -131,18 +133,24 @@ const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SNAPSHOT_DIR = /^(\d{8}-\d{6})(?:-(\d+))?$/;
 const OLD_GUARD = '.claude/hooks/command-guard.mjs';
 
-/** The newest snapshot directory under `dir` (by stamp, then by suffix as a number, none = 1), or null. */
-function newestSnapshot(dir) {
+/** Every snapshot directory under `dir`, oldest first (by stamp, then by suffix as a number, none = 1). */
+function snapshotDirs(dir) {
   let names;
   try {
     names = readdirSync(dir);
   } catch {
-    return null;
+    return [];
   }
-  const stamps = names.map((n) => SNAPSHOT_DIR.exec(n)).filter(Boolean)
+  return names.map((n) => SNAPSHOT_DIR.exec(n)).filter(Boolean)
     .map((m) => ({ name: m[0], stamp: m[1], n: m[2] === undefined ? 1 : Number(m[2]) }))
-    .sort((a, b) => (a.stamp < b.stamp ? -1 : a.stamp > b.stamp ? 1 : a.n - b.n));
-  return stamps.length ? join(dir, stamps[stamps.length - 1].name) : null;
+    .sort((a, b) => (a.stamp < b.stamp ? -1 : a.stamp > b.stamp ? 1 : a.n - b.n))
+    .map((s) => join(dir, s.name));
+}
+
+/** The newest snapshot directory under `dir`, or null. */
+function newestSnapshot(dir) {
+  const dirs = snapshotDirs(dir);
+  return dirs.length ? dirs[dirs.length - 1] : null;
 }
 
 /** harness.json as an object, or null when it is missing or does not parse (the bindings check says so). */
@@ -174,7 +182,8 @@ function checkProjectRules(top, harnessHome, r) {
   if (source === null) return;
   const ext = extractBindings(source, { kind: 'js' });
   const unparsed = ext.unparsed.find((u) => u.name === 'EXTRA_RULES');
-  const decl = Object.prototype.hasOwnProperty.call(ext.functions, 'EXTRA_RULES') ? ext.functions.EXTRA_RULES : unparsed ? unparsed.source : null;
+  // strictB refuses a function, so the rules are the refused entry's source (extract's `functions` is {})
+  const decl = unparsed ? unparsed.source : null;
   if (decl === null) return;
   const ruleNames = [...new Set([...String(decl).matchAll(/name:\s*(['"])([^'"\n]*)\1/g)].map((m) => m[2]))];
   const own = obj.bindings && typeof obj.bindings === 'object' ? obj.bindings['command-guard'] : null;
@@ -184,17 +193,116 @@ function checkProjectRules(top, harnessHome, r) {
   return r('FAIL', `command-guard.EXTRA_RULES: the old install's function rules (${ruleNames.length ? ruleNames.join(', ') : 'unnamed'}) are not rewritten: set bindings.command-guard.EXTRA_RULES in .agents/harness.json (an empty list retires them)`);
 }
 
-/** The mainline harness.json names (a string or an array's first element), else main. */
-function mainlineOf(top) {
+// DEC-66, DEC-67: the record each apply writes beside its snapshot (apply.mjs REFUSED_RECORD)
+const REFUSED_RECORD = 'bindings-refused.json';
+const has = (obj, key) => obj !== null && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key);
+const isName = (v) => typeof v === 'string' && v !== '';
+const isLine = (v) => v === null || (Number.isInteger(v) && v > 0);
+const at = (path, line) => (line ? `${path}:${line}` : path);
+
+/** A record's three lists when it has the shape apply writes, else null. */
+function recordLists(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj) || obj.schema !== 1) return null;
+  const { handBound, unread, lines } = obj;
+  if (![handBound, unread, lines].every(Array.isArray)) return null;
+  const entry = (x, keys) => x !== null && typeof x === 'object' && !Array.isArray(x) && keys.every((k) => isName(x[k])) && isLine(x.line);
+  if (!handBound.every((x) => entry(x, ['module', 'name', 'field', 'path']))) return null;
+  if (!unread.every((x) => entry(x, ['module', 'name', 'path']))) return null;
+  if (!lines.every((x) => entry(x, ['path']))) return null;
+  return { handBound, unread, lines };
+}
+
+/** The value harness.json holds at a dotted field (fieldParts), or undefined. */
+function valueAt(obj, field) {
+  let cur = obj;
+  for (const p of fieldParts(field)) {
+    if (!has(cur, p)) return undefined;
+    cur = cur[p];
+  }
+  return cur;
+}
+
+/**
+ * DEC-66, DEC-67: what an apply on this host bound by hand or left unread in the old [B] regions stays
+ * accounted for. Every snapshot's record of the project is read (a later apply never erases an earlier one):
+ * a hand-bound module.NAME still has a value in harness.json, and the page names each unread module.NAME and
+ * each nameless path:line. No line when harness.json names no project; SKIP when no record is on this host.
+ */
+function checkRefusedBindings(top, harnessHome, r) {
+  const obj = harnessJsonOf(top);
+  if (!obj || typeof obj.project !== 'string' || !PROJECT_NAME.test(obj.project)) return;
+  const files = harnessHome
+    ? snapshotDirs(join(harnessHome, 'migrate', obj.project)).map((d) => join(d, REFUSED_RECORD)).filter((f) => lstatOf(f))
+    : [];
+  if (!files.length) return r('SKIP', 'refused-bindings (no migrate record on this host)');
+  let fails = 0;
+  const fail = (what) => {
+    fails += 1;
+    r('FAIL', what);
+  };
+  // the newest record's entry stands for a key every record names
+  const hand = new Map();
+  const unread = new Map();
+  const nameless = new Map();
+  for (const file of files.reverse()) {
+    let lists = null;
+    if (isFile(file)) {
+      try {
+        lists = recordLists(parseJson(readFileSync(file, 'utf8')));
+      } catch {
+        lists = null;
+      }
+    }
+    if (lists === null) {
+      fail(`refused-bindings record ${file} does not parse`);
+      continue;
+    }
+    for (const x of lists.handBound) if (!hand.has(`${x.module}.${x.name}`)) hand.set(`${x.module}.${x.name}`, x);
+    for (const x of lists.unread) if (!unread.has(`${x.module}.${x.name}`)) unread.set(`${x.module}.${x.name}`, x);
+    for (const x of lists.lines) if (!nameless.has(at(x.path, x.line))) nameless.set(at(x.path, x.line), x);
+  }
+  const sorted = (m) => [...m].sort((a, b) => byteOrder(a[0], b[0]));
+  for (const [key, x] of sorted(hand)) {
+    if (valueAt(obj, x.field) !== undefined || valueAt(obj, `bindings.${x.module}.${x.name}`) !== undefined) continue;
+    fail(`${key}: bound by hand at migrate (the old install's code at ${at(x.path, x.line)}), now gone from ${HARNESS_JSON}: bind it again`);
+  }
+  const raw = readText(abs(top, PAGE));
+  const page = raw === null ? '' : norm(raw);
+  for (const [key, x] of sorted(unread)) {
+    if (page.includes(key)) continue;
+    fail(`${key}: v14 does not read it (the old install's code at ${at(x.path, x.line)}); name it on the project page: re-created as a project rule, or v14 stands`);
+  }
+  for (const [key] of sorted(nameless)) {
+    if (page.includes(key)) continue;
+    fail(`${key}: the old install's code there was not a binding; name ${key} on the project page`);
+  }
+  if (!fails) r('OK', `refused-bindings: ${hand.size} hand-bound, ${unread.size} unread and ${nameless.size} lines acknowledged`);
+}
+
+const MAINLINE_NAME = /^[A-Za-z0-9._/-]+$/;
+const BAKED_MAINLINE = /^MAINLINE='([^'\n]*)'$/m;
+
+/** The mainline the pre-commit stub under stubTop bakes (its MAINLINE='<name>' line, read as text), else main. */
+function bakedMainline(stubTop) {
+  const text = readText(abs(stubTop, `${HOOKS_DIR}/pre-commit`));
+  const m = text === null ? null : BAKED_MAINLINE.exec(norm(text));
+  return m && MAINLINE_NAME.test(m[1]) ? m[1] : 'main';
+}
+
+/**
+ * The mainline harness.json names (a string or an array's first element). DEC-70: when the working-tree file
+ * names none, the hooks fall back to the stubs' baked name, so this reads the pre-commit stub under stubTop.
+ */
+function mainlineOf(top, stubTop = top) {
   const text = readText(abs(top, HARNESS_JSON));
-  if (text === null) return 'main';
+  if (text === null) return bakedMainline(stubTop);
   try {
     const data = parseJson(text);
     const v = data && typeof data === 'object' && !Array.isArray(data) ? data.mainline : undefined;
-    if (v === undefined) return 'main';
+    if (v === undefined) return bakedMainline(stubTop);
     return Array.isArray(v) ? v[0] : v;
   } catch {
-    return 'main';
+    return bakedMainline(stubTop);
   }
 }
 
@@ -227,7 +335,8 @@ function githooksTop(top, hooks) {
 
 function checkStubs(top, r, hooks = null) {
   // C2: the stubs in the directory git runs, against the mainline of the checkout being checked
-  const state = stubsState({ top: githooksTop(top, hooks), mainline: mainlineOf(top) });
+  const stubTop = githooksTop(top, hooks);
+  const state = stubsState({ top: stubTop, mainline: mainlineOf(top, stubTop) });
   const bad = STUB_NAMES.filter((n) => state[n] !== 'ok');
   for (const n of bad) {
     r('FAIL', `stub ${HOOKS_DIR}/${n} ${state[n]}${state[n] === 'stale' ? '; harness migrate --apply rewrites it' : ''}`);
@@ -546,6 +655,7 @@ export async function checkMigration({ top, harnessHome = null, runtimeDir = nul
 
   run('bindings', () => checkBindings(top, r));
   run('project rules', () => checkProjectRules(top, harnessHome, r));
+  run('refused bindings', () => checkRefusedBindings(top, harnessHome, r));
   run('manifest', () => (lstatOf(abs(top, MANIFEST_PATH))
     ? r('FAIL', 'manifest still present: run harness migrate --apply')
     : r('OK', `manifest ${MANIFEST_PATH} gone`)));

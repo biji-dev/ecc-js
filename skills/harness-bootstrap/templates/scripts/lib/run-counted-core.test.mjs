@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { BAD_COUNTERS, KINDS, SUMMARY_STREAM, failedLines, failingTests, nodeDirectiveMarkers, nodeOptionsProblem, parseArgs, parseSummary, stripAnsi, verdict } from './run-counted-core.mjs';
+import { BAD_COUNTERS, KINDS, NOT_RUNNER, SUMMARY_STREAM, explainNarrow, failedLines, failingTests, narrowArgv, nodeDirectiveMarkers, nodeOptionsProblem, parseArgs, parseSummary, stripAnsi, timingArgv, verdict } from './run-counted-core.mjs';
 
 const WRAPPER = fileURLToPath(new URL('../run-counted.mjs', import.meta.url));
 const ESC = '\u001b';
@@ -719,6 +719,71 @@ test('failedLines: nothing for a pass; `FAILED ?` unless the named tests are the
   assert.deepEqual(failedLines({ ok: false, min: 1, summary: s({ failed: 0 }), ids: [] }), ['run-counted: FAILED ?']);
 });
 
+// ---- narrowing a retry to its failing files (RUN_COUNTED_ONLY), timing a run
+
+test("narrowArgv: each kind's own argv keeps its flags and their values, and its test files become the given ones", () => {
+  const f = ['tests/a.test.mjs'];
+  const cases = [
+    ['node', ['node', '--import', 'tsx', '--test', '--test-reporter=tap', '--test-concurrency', '1', 'tests/', 'more.test.mjs'], ['node', '--import', 'tsx', '--test', '--test-reporter=tap', '--test-concurrency', '1', ...f]],
+    ['node', ['/usr/local/bin/node', '--test', '--test-reporter', 'tap', '--env-file=.env', '-C', 'dev', 'a.test.mjs'], ['/usr/local/bin/node', '--test', '--test-reporter', 'tap', '--env-file=.env', '-C', 'dev', ...f]],
+    ['vitest', ['npx', 'vitest', 'run', '--project', 'unit', 'src/x'], ['npx', 'vitest', 'run', '--project', 'unit', ...f]],
+    ['vitest', ['pnpm', 'exec', 'vitest', 'run', '--silent'], ['pnpm', 'exec', 'vitest', 'run', '--silent', ...f]],
+    ['vitest', ['bunx', 'vitest', 'run', 'a', 'b'], ['bunx', 'vitest', 'run', ...f]],
+    ['vitest', ['node_modules/.bin/vitest', 'run', '--config=vitest.config.ts'], ['node_modules/.bin/vitest', 'run', '--config=vitest.config.ts', ...f]],
+    ['bun', ['bun', 'test', '--timeout', '5000', 'test/'], ['bun', 'test', '--timeout', '5000', ...f]],
+    ['pytest', ['pytest', '-q', '-k', 'not slow', '-o', 'x=1', 'tests/', 'tests/test_a.py::test_b'], ['pytest', '-q', '-k', 'not slow', '-o', 'x=1', ...f]],
+    ['pytest', ['python3', '-m', 'pytest', '-rfE', '--rootdir', '.', 'tests'], ['python3', '-m', 'pytest', '-rfE', '--rootdir', '.', ...f]],
+    ['playwright', ['npx', 'playwright', 'test', '--project', 'chromium', '-j', '2', 'e2e/'], ['npx', 'playwright', 'test', '--project', 'chromium', '-j', '2', ...f]],
+    ['playwright', ['pnpm', 'exec', 'playwright', 'test', '--grep=@smoke'], ['pnpm', 'exec', 'playwright', 'test', '--grep=@smoke', ...f]],
+  ];
+  for (const [kind, argv, want] of cases) assert.deepEqual(explainNarrow(kind, argv, f), { argv: want }, `${kind}: ${argv.join(' ')}`);
+  assert.deepEqual(narrowArgv('node', ['node', '--test', 'a.test.mjs'], ['x/a.test.mjs', 'x/b.test.mjs']), ['node', '--test', 'x/a.test.mjs', 'x/b.test.mjs']);
+});
+
+test('narrowArgv: null, with its why, for a script or a shell, a flag it cannot read, vitest without run, and files that are not top-relative', () => {
+  const f = ['a.test.mjs'];
+  const why = (kind, argv, files = f) => {
+    assert.equal(narrowArgv(kind, argv, files), null, `${kind}: ${argv.join(' ')}`);
+    return explainNarrow(kind, argv, files).why;
+  };
+  for (const [kind, argv] of [
+    ['node', ['npm', 'test']],
+    ['vitest', ['pnpm', '-s', '--filter', 'web', 'test']],
+    ['vitest', ['yarn', 'test']],
+    ['bun', ['bun', 'run', 'test']],
+    ['node', ['bash', '-c', 'node --test']],
+    ['pytest', ['sh', 'run-tests.sh']],
+    ['playwright', ['npx', 'playwright', 'show-report']],
+  ]) assert.equal(why(kind, argv), NOT_RUNNER);
+  assert.equal(why('node', ['node', 'tests/run-all.js']), 'no --test');
+  assert.equal(why('node', ['node', 'script.mjs', '--test']), 'no --test');
+  assert.equal(why('node', ['node', '--test', '--experimental-something', 'a.test.mjs']), 'unknown flag --experimental-something');
+  assert.equal(why('pytest', ['pytest', '-n', '4', 'tests']), 'unknown flag -n');
+  assert.equal(why('node', ['node', '--test', '--', 'a.test.mjs']), 'unknown flag --');
+  assert.equal(why('vitest', ['npx', 'vitest']), 'vitest without run');
+  assert.equal(why('vitest', ['npx', 'vitest', 'related', '--run', 'src/a.ts']), 'vitest related');
+  assert.equal(why('vitest', ['npx', 'vitest', 'run', '--changed', 'main']), 'vitest --changed');
+  assert.equal(why('jest', ['jest']), 'unknown kind jest');
+  const node = ['node', '--test', 'a.test.mjs'];
+  assert.equal(why('node', node, []), 'no files');
+  assert.equal(why('node', node, ['a\nb.test.mjs']), 'a file name holds a newline');
+  for (const bad of ['/repo/a.test.mjs', '../a.test.mjs', 'x/../../a.test.mjs']) assert.equal(why('node', node, [bad]), `${bad} is not a relative path inside the top`);
+  assert.equal(why('node', node, ['--test-only']), '--test-only reads as a flag');
+});
+
+test('timingArgv: a JUnit reporter to the given file per kind, the reporter flags the argv had dropped; null for a script', () => {
+  const o = '/t/out.xml';
+  assert.deepEqual(timingArgv('node', ['node', '--test', '--test-reporter=tap', '--test-reporter', 'spec', '--test-reporter-destination', 'stdout', 'a.test.mjs'], o), {
+    argv: ['node', '--test-reporter=junit', `--test-reporter-destination=${o}`, '--test', 'a.test.mjs'],
+    env: {},
+  });
+  assert.deepEqual(timingArgv('vitest', ['npx', 'vitest', 'run', '--reporter=dot', '--outputFile.json', 'r.json', 'src'], o), { argv: ['npx', 'vitest', 'run', '--reporter=junit', `--outputFile.junit=${o}`, 'src'], env: {} });
+  assert.deepEqual(timingArgv('bun', ['bun', 'test', 'test/'], o), { argv: ['bun', 'test', '--reporter=junit', `--reporter-outfile=${o}`, 'test/'], env: {} });
+  assert.deepEqual(timingArgv('pytest', ['python', '-m', 'pytest', '-q', 'tests'], o), { argv: ['python', '-m', 'pytest', `--junitxml=${o}`, '-o', 'junit_family=xunit1', '-q', 'tests'], env: {} });
+  assert.deepEqual(timingArgv('playwright', ['npx', 'playwright', 'test', '--reporter', 'list'], o), { argv: ['npx', 'playwright', 'test', '--reporter=junit'], env: { PLAYWRIGHT_JUNIT_OUTPUT_NAME: o } });
+  for (const [kind, argv] of [['node', ['npm', 'test']], ['vitest', ['pnpm', 'test']], ['bun', ['bun', 'run', 'test']], ['pytest', ['make', 'test']], ['playwright', ['yarn', 'e2e']]]) assert.equal(timingArgv(kind, argv, o), null, kind);
+});
+
 // ---- the wrapper
 
 const tempDirs = [];
@@ -738,8 +803,14 @@ function fakeRunner(dir, out, { code = 0, err = '' } = {}) {
   return [process.execPath, file];
 }
 
+let hermeticHome = null;
 function wrapEnv(env = {}) {
   const base = { ...process.env };
+  // the wrapper and what it runs never see the host's home, harness home or a repository's bindings
+  hermeticHome ??= tmp();
+  base.HOME = hermeticHome;
+  base.HARNESS_HOME = path.join(hermeticHome, 'harness-home');
+  base.HARNESS_BINDINGS = 'off';
   // git sets GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE inside hooks: the wrapper's git and a fixture's
   // must not reach the caller's repository
   for (const k of Object.keys(base)) if (k.startsWith('GIT_')) delete base[k];
@@ -1085,4 +1156,55 @@ test("the wrapper: a failure it cannot put down to named tests ends with `FAILED
   assert.deepEqual(short.stdout.trim().split('\n').slice(-2), ['run-counted: FAILED src/a.test.ts :: t', 'run-counted: FAILED ?']);
   const missing = wrap(['--kind', 'bun', '--min', '1', '--', path.join(d, 'no-such-runner')], { RUN_GATES_TOP: d }, d);
   assert.equal(missing.stdout.trim().split('\n').at(-1), 'run-counted: FAILED ?');
+});
+
+/** The wrapper in a process group of its own, killed with its group on a timeout and when done: `{ status, stdout }`. */
+async function wrapGroup(args, env, cwd, ms = 60_000) {
+  const w = spawn(process.execPath, [WRAPPER, ...args], { env: wrapEnv(env), cwd, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  let stdout = '';
+  w.stdout.on('data', (b) => (stdout += b));
+  w.stderr.resume();
+  const killGroup = () => {
+    try {
+      process.kill(-w.pid, 'SIGKILL');
+    } catch {
+      // the group is gone
+    }
+  };
+  const timer = setTimeout(killGroup, ms);
+  try {
+    const status = await new Promise((resolve) => w.on('close', (code) => resolve(code)));
+    return { status, stdout };
+  } finally {
+    clearTimeout(timer);
+    killGroup();
+  }
+}
+
+test('the wrapper with RUN_COUNTED_ONLY: a node run narrowed to the named files, --min their number; an argv or a file it cannot narrow runs whole', async () => {
+  const d = tmp();
+  fs.mkdirSync(path.join(d, 't'));
+  fs.writeFileSync(path.join(d, 't', 'good.test.mjs'), "import { test } from 'node:test';\ntest('one', () => {});\ntest('two', () => {});\n");
+  fs.writeFileSync(path.join(d, 't', 'bad.test.mjs'), "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\ntest('broken', () => { assert.equal(1, 2); });\n");
+  const only = path.join(d, 'only');
+  fs.writeFileSync(only, '\nt/good.test.mjs\n\nt/good.test.mjs\n');
+  const node = ['--kind', 'node', '--min', '3', '--', process.execPath, '--test', '--test-reporter=tap', 't/good.test.mjs', 't/bad.test.mjs'];
+  const narrowed = await wrapGroup(node, { RUN_GATES_TOP: d, RUN_COUNTED_ONLY: only }, d);
+  assert.equal(narrowed.stdout.split('\n')[0], 'run-counted: narrowed to 1 file(s)', narrowed.stdout);
+  assert.equal(narrowed.status, 0, narrowed.stdout);
+  assert.equal(narrowed.stdout.trim().split('\n').at(-1), 'COUNTED node 2 passed (min 1)');
+  // the variable unset: the whole command, which fails on bad.test.mjs
+  const whole = await wrapGroup(node, { RUN_GATES_TOP: d }, d);
+  assert.equal(whole.status, 1);
+  assert.doesNotMatch(whole.stdout, /narrow/);
+  // an unreadable file, and a command that is not the runner's own: one line, then the whole command
+  const missing = await wrapGroup(node, { RUN_GATES_TOP: d, RUN_COUNTED_ONLY: path.join(d, 'nope') }, d);
+  assert.equal(missing.stdout.split('\n')[0], 'run-counted: cannot narrow (ENOENT); the whole command runs');
+  assert.equal(missing.status, 1);
+  const fake = await wrapGroup(['--kind', 'vitest', '--min', '3', '--', ...fakeRunner(d, '      Tests  3 passed (3)\n')], { RUN_COUNTED_ONLY: only }, d);
+  assert.equal(fake.stdout.split('\n')[0], "run-counted: cannot narrow (not the runner's own argv); the whole command runs");
+  assert.equal(fake.stdout.trim().split('\n').at(-1), 'COUNTED vitest 3 passed (min 3)');
+  // files are top-relative: a command run below the top is not narrowed
+  const below = await wrapGroup(node, { RUN_GATES_TOP: d, RUN_COUNTED_ONLY: only }, path.join(d, 't'));
+  assert.equal(below.stdout.split('\n')[0], 'run-counted: cannot narrow (the command does not run at the top); the whole command runs');
 });

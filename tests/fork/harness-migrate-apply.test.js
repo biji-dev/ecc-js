@@ -1571,3 +1571,77 @@ test('apply (fx4b B-5): a committed docs link with no notes behind it blocks in 
   assert.deepStrictEqual(walk(outside), outsideBefore, 'the outside dir is byte-identical');
   assert.deepStrictEqual(walk(top), before);
 });
+
+// ---- fx4a2 r3 (B-4): every line apply returns, and the whole restore FAIL line, is one physical line -----
+
+const ESC = String.fromCharCode(92);
+// each separator with the escape oneLine gives it; LF last
+const SEPARATORS = [[0x0d, 'r'], [0x2028, 'u2028'], [0x2029, 'u2029'], [0x85, 'u0085'], [0x0a, 'n']];
+const RAW_BREAK = new RegExp(`[${SEPARATORS.map(([c]) => String.fromCharCode(c)).join('')}]`);
+
+test('apply (fx4a2 r3, B-4): the undo prints a generated copy whose path holds a separator as its escape; the last line still BLOCKED', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  for (const [code, text] of SEPARATORS) {
+    const c = String.fromCharCode(code);
+    const rel = `scripts/owner${c}.mjs`;
+    const { top, home, plan } = await buildRepo(`r3-undo-${text}`, {
+      entries: [{ path: rel, kind: 'generated', template: 'templates/scripts/run-counted.mjs' }],
+      extra: { [rel]: [lines('// copied runner', 'process.exit(0);'), 0o755] },
+    });
+    const outside = tmpDir(`r3-undo-${text}-out`);
+    const swap = {
+      name: 'swap-parent',
+      run: () => {
+        fs.renameSync(path.join(top, 'scripts'), path.join(top, 'scripts-owner'));
+        fs.symlinkSync(outside, path.join(top, 'scripts'));
+        return { status: 'DIFF', lines: [] };
+      },
+    };
+    const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs, checks: [swap] });
+    assert.strictEqual(r.code, 1, `${text}\n${r.lines.join('\n')}`);
+    assert.ok(!r.lines.some(l => l.includes(c)), `${text}: a raw separator`);
+    assert.ok(!r.lines.some(l => RAW_BREAK.test(l)), `${text}: a raw break`);
+    const want = `MIGRATE restore FAIL scripts/owner${ESC}${text}.mjs scripts is not a directory: not restored through a link`;
+    assert.ok(r.lines.includes(want), `${text}\n${r.lines.join('\n')}`);
+    assert.ok(r.lines[r.lines.length - 1].startsWith('MIGRATE BLOCKED '), `${text}: ${r.lines[r.lines.length - 1]}`);
+  }
+});
+
+test('snapshot (fx4a2 r3, B-4): restoreSnapshot prints a path holding a separator, and the saved path in its ENOENT text, on one line', async () => {
+  const { takeSnapshot, restoreSnapshot } = await load('snapshot.mjs');
+  for (const [code, text] of SEPARATORS) {
+    const c = String.fromCharCode(code);
+    const top = tmpDir(`r3-restore-${text}`);
+    const home = tmpDir(`r3-restore-${text}-home`);
+    const rel = `owner${c}.txt`;
+    put(top, rel, 'owner bytes');
+    const snap = takeSnapshot({ top, harnessHome: home, project: 'fixture', paths: [rel], now: NOW });
+    fs.unlinkSync(path.join(snap.dir, 'old', rel));
+    const r = restoreSnapshot({ dir: snap.dir, top });
+    assert.strictEqual(r.ok, false, text);
+    assert.strictEqual(r.lines.length, 1, `${text}\n${r.lines.join('\n')}`);
+    assert.ok(!r.lines.some(l => l.includes(c)), `${text}: a raw separator`);
+    assert.ok(!r.lines.some(l => RAW_BREAK.test(l)), `${text}: a raw break`);
+    assert.ok(r.lines[0].startsWith(`MIGRATE restore FAIL owner${ESC}${text}.txt ENOENT`), `${text}: ${r.lines[0]}`);
+  }
+});
+
+test('apply (fx4a2 r3, B-4): a READY apply prints a grant file whose path holds a separator as its escape', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { loadHistory, grantsPresentIn } = await load('history.mjs');
+  const grant = grantsPresentIn(loadHistory(), 10, 13)[0].replace(/ \. /g, ` ${MIDDOT} `);
+  for (const [code, text] of SEPARATORS) {
+    const c = String.fromCharCode(code);
+    const rel = `docs/owner${c}.md`;
+    const { top, home, plan } = await buildRepo(`r3-grant-${text}`, {
+      entries: [{ path: rel, block: 'merge', kind: 'reviewed' }],
+      extra: { [rel]: [lines('# notes', '', '<!-- harness:begin merge -->', grant, '<!-- harness:end merge -->'), 0o644] },
+    });
+    const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
+    assert.strictEqual(r.code, 0, `${text}\n${r.lines.join('\n')}`);
+    assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY', text);
+    assert.ok(!r.lines.some(l => l.includes(c)), `${text}: a raw separator`);
+    assert.ok(!r.lines.some(l => RAW_BREAK.test(l)), `${text}: a raw break`);
+    assert.ok(r.lines.includes(`MIGRATE grants REWRITE docs/owner${ESC}${text}.md:4`), `${text}\n${r.lines.join('\n')}`);
+  }
+});

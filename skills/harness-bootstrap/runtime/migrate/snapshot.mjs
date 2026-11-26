@@ -186,7 +186,7 @@ function pruneEmpty(top, rel) {
  */
 export function restoreSnapshot({ dir, top } = {}) {
   const fails = [];
-  const fail = (path, why) => fails.push(`MIGRATE restore FAIL ${path} ${oneLine(why)}`);
+  const fail = (path, why) => fails.push(oneLine(`MIGRATE restore FAIL ${path} ${why}`));
   let index;
   try {
     index = readIndex(dir);

@@ -610,6 +610,41 @@ async function main() {
     assert.deepStrictEqual([obj.mode, obj.code, obj.snapshotDir], ['check', j.status, null]);
   });
 
+  await test('fx4a2 r3 (B-4) pin: paths holding CR and U+2028 print as escapes in every mode, plain and --json; no line holds a raw break', async () => {
+    const { loadHistory, grantsPresentIn } = await load('runtime/migrate/history.mjs');
+    const grant = grantsPresentIn(loadHistory(), 10, 13)[0].replace(/ \. /g, ` ${String.fromCharCode(0xb7)} `);
+    const ESC = String.fromCharCode(92);
+    const BREAKS = [0x0d, 0x2028, 0x2029, 0x85].map((c) => String.fromCharCode(c));
+    const escapes = [`${ESC}r`, `${ESC}u2028`];
+    // a merge block with a v12 standing grant (dry run and apply print its path), and a copy left out of the
+    // manifest (--check prints its path), each at a path holding CR and at one holding U+2028
+    const install = (tag) => {
+      const t = buildInstall(tag);
+      const m = JSON.parse(read(t, '.agents/harness-manifest.json'));
+      for (const c of [0x0d, 0x2028].map((x) => String.fromCharCode(x))) {
+        m.entries.push({ path: `docs/owner${c}.md`, block: 'merge', kind: 'reviewed' });
+        put(t, `docs/owner${c}.md`, lines('# notes', '', '<!-- harness:begin merge -->', grant, '<!-- harness:end merge -->'));
+        put(t, `scripts/left${c}.mjs`, lines('// harness-bootstrap copy (generated), not in the manifest', 'export const y = 1;'));
+      }
+      put(t, '.agents/harness-manifest.json', m);
+      commit(t, 'owner paths');
+      return t;
+    };
+    for (const json of [false, true]) {
+      const HP = await makeHome(json ? 'pin-json' : 'pin-plain');
+      const t = install(json ? 'pin-json' : 'pin-plain');
+      for (const mode of ['--dry-run', '--apply', '--check']) {
+        const r = await migrate(HP, t, json ? [mode, '--json'] : [mode]);
+        const what = `${mode}${json ? ' --json' : ''}`;
+        if (mode !== '--check') assert.strictEqual(r.status, 0, `${what}: ${r.stdout}${r.stderr}`);
+        const ls = json ? JSON.parse(r.stdout).lines : r.stdout.split('\n');
+        const raw = json ? [...BREAKS, String.fromCharCode(0x0a)] : BREAKS;
+        for (const l of ls) assert.ok(!raw.some((c) => l.includes(c)), `${what}: a raw break in ${JSON.stringify(l)}`);
+        assert.ok(ls.some((l) => escapes.some((e) => l.includes(e))), `${what}: no escaped path\n${ls.join('\n')}`);
+      }
+    }
+  });
+
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);

@@ -460,7 +460,7 @@ export async function runMigrate({ mode, acceptFile = null, cwd = process.cwd(),
   if (!MODES.includes(mode)) throw new Error(`migrate: unknown mode ${JSON.stringify(mode)}`);
   const reports = [];
   const done = ({ code, lines, snapshotDir = null }) => ({
-    mode, code, ready: code === 0, lines: mode !== 'apply' && acceptFile !== null ? beforeLast(lines, ACCEPT_NOT_RUN) : lines, snapshotDir, checks: reports,
+    mode, code, ready: code === 0, lines: (mode !== 'apply' && acceptFile !== null ? beforeLast(lines, ACCEPT_NOT_RUN) : lines).map(one), snapshotDir, checks: reports,
   });
   const blocked = (why, lines = []) => done({ code: 1, lines: [...lines, `MIGRATE BLOCKED ${one(why)}`] });
 

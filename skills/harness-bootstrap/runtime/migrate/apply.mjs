@@ -217,8 +217,15 @@ async function runCheck(c, ctx) {
  * plan = {manifest, bindings, files, ready}; checks and afterChecks = [{name, run({top, oldDir})}];
  * writeStubs({top}) -> {lines, created}. acceptFile (an absolute path or null) is replay's --accept file: when
  * a check's result carries accept.given, it is copied to ACCEPT_COPY if in force (DEC-60). -> {code, lines, snapshotDir}
+ * Every returned line is one physical line (oneLine), whichever step produced it.
  */
-export async function applyMigration({
+export async function applyMigration(args = {}) {
+  const r = await applyLines(args);
+  return { ...r, lines: r.lines.map(oneLine) };
+}
+
+/** applyMigration's steps; its lines go through oneLine at the export. */
+async function applyLines({
   top, harnessHome, project, plan, now = new Date(), writeStubs, checks = [], afterChecks = [], runtimeDir = null, acceptFile = null,
 } = {}) {
   const lines = [];

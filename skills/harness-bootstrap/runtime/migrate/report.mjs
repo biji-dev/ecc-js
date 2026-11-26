@@ -100,7 +100,7 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
     }
     const s = f.settings || {};
     lines.push(`MIGRATE settings OK remove ${list(s.remove).length} keep ${list(s.keep).length}`);
-    for (const g of list(f.grants)) lines.push(`MIGRATE grants ${g.action === 'REWRITE' ? 'REWRITE' : 'KEEP'} ${g.file}:${g.line}`);
+    for (const g of list(f.grants)) lines.push(one(`MIGRATE grants ${g.action === 'REWRITE' ? 'REWRITE' : 'KEEP'} ${g.file}:${g.line}`));
     const gi = f.gitignore || {};
     lines.push(gi.hasDaily ? 'MIGRATE gitignore OK present' : 'MIGRATE gitignore OK add .agents/harness/daily/');
     // a files plan from before the upstream notes field has no line for it

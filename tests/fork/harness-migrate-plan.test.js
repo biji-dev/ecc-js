@@ -1587,3 +1587,15 @@ test('DEC-74 (B-6, B-7): only the real b() call heading N\'s own value goes unco
     assert.strictEqual(p.unparsed.find((u) => u.name === 'MAIN'), undefined, decl);
   }
 });
+
+test('P3: formatPlan escapes a line break in a grant path, so a direct caller gets one physical line', async () => {
+  const { formatPlan } = await load('report.mjs');
+  const BS = String.fromCharCode(92);
+  const raw = new RegExp(`[${[0x0d, 0x0a, 0x2028, 0x2029, 0x85].map((c) => String.fromCharCode(c)).join('')}]`);
+  for (const [code, text] of [[0x0d, 'r'], [0x2028, 'u2028']]) {
+    const file = `docs/owner${String.fromCharCode(code)}.md`;
+    const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: {}, files: { grants: [{ file, line: 4, action: 'REWRITE' }] } });
+    assert.deepStrictEqual(r.lines.filter((l) => raw.test(l)), [], text);
+    assert.ok(r.lines.includes(`MIGRATE grants REWRITE docs/owner${BS}${text}.md:4`), r.lines.join('\n'));
+  }
+});

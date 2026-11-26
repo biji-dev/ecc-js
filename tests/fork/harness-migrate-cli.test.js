@@ -236,6 +236,31 @@ async function main() {
     assert.ok(!fs.existsSync(H.hh), 'an --accept error wrote under HARNESS_HOME');
   });
 
+  await test('P3: an argv value with a line break reaches stderr as its escape: not a file, ambiguous, unknown flag -> exit 2 in every mode', async () => {
+    const H = await makeHome('argv-breaks', { host: false });
+    const cwd = tmpDir('argv-breaks-cwd');
+    const BS = String.fromCharCode(92);
+    const ch = (code) => String.fromCharCode(code);
+    const raw = [0x0d, 0x2028, 0x2029, 0x85].map(ch);
+    const usageLine = '\nusage: harness migrate --dry-run|--apply|--check [--json] [--accept <file>]\n';
+    for (const mode of ['--dry-run', '--apply', '--check']) {
+      const nofile = await migrate(H, cwd, [mode, '--accept', `absent${ch(0x0d)}file.json`]);
+      const ambiguous = await migrate(H, cwd, [mode, '--accept', `-absent${ch(0x2028)}file.json`]);
+      const unknown = await migrate(H, cwd, [mode, `--absent${ch(0x85)}flag`]);
+      for (const [what, r] of [['not a file', nofile], ['ambiguous', ambiguous], ['unknown', unknown]]) {
+        assert.strictEqual(r.status, 2, `${mode} ${what}: exit ${r.status}\n${r.stdout}${r.stderr}`);
+        assert.strictEqual(r.stdout, '', `${mode} ${what}`);
+        for (const l of r.stderr.split('\n')) assert.ok(!raw.some((c) => l.includes(c)), `${mode} ${what}: a raw break in ${JSON.stringify(l)}`);
+      }
+      assert.strictEqual(nofile.stderr, `harness migrate: --accept absent${BS}rfile.json: not a file\n`, mode);
+      assert.ok(ambiguous.stderr.split('\n')[0].includes(`-absent${BS}u2028file.json`), `${mode}: ${JSON.stringify(ambiguous.stderr)}`);
+      assert.ok(unknown.stderr.split('\n')[0].includes(`--absent${BS}u0085flag`), `${mode}: ${JSON.stringify(unknown.stderr)}`);
+      assert.ok(unknown.stderr.endsWith(usageLine), `${mode}: ${JSON.stringify(unknown.stderr)}`);
+    }
+    assert.deepStrictEqual(fs.readdirSync(cwd), []);
+    assert.ok(!fs.existsSync(H.hh), 'an argv error wrote under HARNESS_HOME');
+  });
+
   await test('--accept <file> at --dry-run and --check: one more line before the last, MIGRATE accept SKIP replay runs only at --apply, the same exit', async () => {
     const H6 = await makeHome('accept-dry');
     const t = buildInstall('accept-dry');

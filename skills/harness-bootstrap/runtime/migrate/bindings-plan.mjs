@@ -40,6 +40,7 @@ const boundName = (kind, name) => (kind === 'sh' && /^[a-z_][a-z0-9_]*$/.test(na
 const MODELS_TEMPLATE = 'templates/harness-models.json';
 
 // A line break or a control character that would split or hide one report line (TAB stays).
+// eslint-disable-next-line no-control-regex -- the class exists to match control characters (DEC-47: one physical line)
 const BREAKS = /\r\n|[\n\r\u2028\u2029\u0085\u0000-\u0008\u000b-\u001f\u007f]/g;
 const breakEscape = (c) => {
   if (c === '\r\n' || c === '\n') return '\\n';

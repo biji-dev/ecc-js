@@ -14,10 +14,13 @@
 import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseCommandArgs, usageExit } from '../install/args.mjs';
+import { oneLine } from '../migrate/bindings-plan.mjs';
 import { MODES, runMigrate } from '../migrate/run.mjs';
 
 const USAGE = 'usage: harness migrate --dry-run|--apply|--check [--json] [--accept <file>]';
 const FLAGS = { 'dry-run': 'boolean', apply: 'boolean', check: 'boolean', json: 'boolean' };
+// An argv value in an error stays on one line (oneLine); usageExit's own newline before the usage stays.
+const escaped = (x) => (x.error === undefined ? x : { ...x, error: oneLine(x.error) });
 
 /** The --accept value taken out of argv (the shared parser has no file flag) -> {accept: value|null, rest} or {error}. */
 function takeAccept(argv) {
@@ -33,7 +36,7 @@ function takeAccept(argv) {
     if (a === '--accept') {
       value = argv[i + 1];
       if (value === undefined) return { error: "Option '--accept <file>' argument missing" };
-      if (value.startsWith('-')) return { error: `Option '--accept <file>' argument is ambiguous: ${value}` };
+      if (value.startsWith('-')) return { error: `Option '--accept <file>' argument is ambiguous: ${oneLine(value)}` };
       i += 1;
     } else if (a.startsWith('--accept=')) {
       value = a.slice('--accept='.length);
@@ -59,16 +62,16 @@ function isFile(p) {
 
 export async function run(argv, ctx) {
   const taken = takeAccept(argv);
-  if (taken.error !== undefined) return usageExit('migrate', USAGE, taken);
+  if (taken.error !== undefined) return usageExit('migrate', USAGE, escaped(taken));
   const parsed = parseCommandArgs(taken.rest, { flags: FLAGS, usage: USAGE });
-  const early = usageExit('migrate', USAGE, parsed);
+  const early = usageExit('migrate', USAGE, escaped(parsed));
   if (early !== null) return early;
   const { values } = parsed;
   const modes = MODES.filter((m) => values[m]);
   if (modes.length !== 1) return usageExit('migrate', USAGE, { error: 'give exactly one of --dry-run, --apply, --check' });
   const acceptFile = taken.accept === null ? null : resolve(process.cwd(), taken.accept);
   if (acceptFile !== null && !isFile(acceptFile)) {
-    process.stderr.write(`harness migrate: --accept ${taken.accept}: not a file\n`);
+    process.stderr.write(`harness migrate: --accept ${oneLine(taken.accept)}: not a file\n`);
     return 2;
   }
   const r = await runMigrate({ mode: modes[0], acceptFile, cwd: process.cwd(), ctx });

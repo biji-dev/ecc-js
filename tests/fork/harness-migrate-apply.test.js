@@ -1204,7 +1204,7 @@ test('apply (fx4a2): a READY apply writes bindings-refused.json beside the snaps
   assert.strictEqual(r.code, 0, r.lines.join('\n'));
   assert.deepStrictEqual(recordOf(r.snapshotDir), {
     schema: 1,
-    handBound: [{ module: 'session-resume', name: 'REGISTRY', field: 'registry', path: SR, line: regLine }],
+    handBound: [{ module: 'session-resume', name: 'REGISTRY', field: 'registry', default: '.claude/registry.md', path: SR, line: regLine }],
     unread: [{ module: 'session-resume', name: 'OLD_HELPER', path: SR, line: oldLine }],
     lines: [{ path: SR, line: fnLine }],
   });
@@ -1315,6 +1315,124 @@ test('check (fx4a2): an unread NAME and a nameless line FAIL until the page name
   const ok = await checkMigration({ top, harnessHome: home, runtimeDir: SKILL });
   assert.deepStrictEqual(refusedLines(ok.lines), [ok1], ok.lines.join('\n'));
   assert.strictEqual(ok.lines[1], ok1, 'right after the bindings line (no project-rules line here)');
+});
+
+// ---- fx4a2 r2 (B-1..B-4, P3): a record belongs to its repository; a hand binding counts when it takes effect --
+
+const SKIP_REFUSED = 'MIGRATE check SKIP refused-bindings (no migrate record on this host)';
+const NOT_TAKEN = (line, where) => `MIGRATE check FAIL session-resume.REGISTRY: bound by hand at migrate (the old install's code at ${SR}:${line}), but ${where} in .agents/harness.json does not take effect: bind it again`;
+
+/** refusedRepo applied READY into its own home (or `home`). -> refusedRepo's result plus the apply's r and the harness.json it wrote */
+async function appliedRefused(tag, { home = null, now = NOW } = {}) {
+  const { applyMigration } = await load('apply.mjs');
+  const built = await refusedRepo(tag);
+  const harnessHome = home || built.home;
+  const r = await applyMigration({ top: built.top, harnessHome, project: 'fixture', plan: built.plan, now, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  return { ...built, home: harnessHome, r, hj: JSON.parse(read(built.top, '.agents/harness.json')) };
+}
+
+const checkAt = async (top, home) => (await load('check.mjs')).checkMigration({ top, harnessHome: home, runtimeDir: SKILL });
+
+test('check (fx4a2 r2, B-1): a renamed or deleted project in harness.json never retires the hold: the record is found by its repository', async () => {
+  const { top, home, regLine, hj } = await appliedRefused('b1');
+  assert.strictEqual(hj.project, 'fixture');
+  const { registry, project: _project, ...rest } = hj;
+  assert.strictEqual(registry, 'x/registry.md');
+  for (const [what, data] of [['renamed', { ...rest, project: 'renamed' }], ['deleted', rest]]) {
+    put(top, '.agents/harness.json', data);
+    const c = await checkAt(top, home);
+    assert.strictEqual(c.code, 1, `${what}\n${c.lines.join('\n')}`);
+    assert.ok(c.lines.includes(HAND_FAIL(regLine)), `${what}\n${c.lines.join('\n')}`);
+    assert.ok(!c.lines.includes(SKIP_REFUSED), `${what}\n${c.lines.join('\n')}`);
+    assert.notStrictEqual(c.lines[c.lines.length - 1], 'MIGRATE READY', what);
+  }
+  // no harness.json at all: no binding is in effect
+  fs.rmSync(path.join(top, '.agents/harness.json'));
+  assert.ok((await checkAt(top, home)).lines.includes(HAND_FAIL(regLine)));
+});
+
+test('check (fx4a2 r2, B-3): another repository applied under the same project name never lends its records or its snapshot', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const plain = await buildRepo('b3-plain');
+  const home = plain.home;
+  const n = await applyMigration({ top: plain.top, harnessHome: home, project: 'fixture', plan: plain.plan, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(n.code, 0, n.lines.join('\n'));
+  // the refused repository, applied later into the same home under the same name: its snapshot is the newest
+  const first = await appliedRefused('b3-refused', { home, now: new Date(NOW.getTime() + 1000) });
+  assert.deepStrictEqual(fs.readdirSync(path.join(home, 'migrate')), ['fixture']);
+  assert.deepStrictEqual(fs.readdirSync(path.join(home, 'migrate', 'fixture')).sort(), [path.basename(n.snapshotDir), path.basename(first.r.snapshotDir)].sort());
+  assert.ok(path.basename(first.r.snapshotDir) > path.basename(n.snapshotDir));
+  // each snapshot's old command-guard: function rules in the refused repository's, none in the plain one's
+  const guard = fs.readFileSync(path.join(SKILL, 'templates', 'command-guard.mjs'), 'utf8');
+  const decl = "export const EXTRA_RULES = b('command-guard', 'EXTRA_RULES', []);";
+  assert.strictEqual(guard.split(decl).length - 1, 1);
+  const fnRules = "export const EXTRA_RULES = [{ name: 'a-rule', test: ({ argv }) => argv[0] === 'make', reason: 'no make here' }];";
+  put(path.join(first.r.snapshotDir, 'old'), '.claude/hooks/command-guard.mjs', guard.replace(decl, () => fnRules));
+  put(path.join(n.snapshotDir, 'old'), '.claude/hooks/command-guard.mjs', guard.replace(decl, () => 'export const EXTRA_RULES = [];'));
+  const c = await checkAt(plain.top, home);
+  assert.ok(!c.lines.some(l => /^MIGRATE check FAIL (refused-bindings|session-resume\.)/.test(l)), c.lines.join('\n'));
+  assert.deepStrictEqual(c.lines.filter(l => /refused-bindings/.test(l)), ['MIGRATE check OK refused-bindings: 0 hand-bound, 0 unread and 0 lines acknowledged'], c.lines.join('\n'));
+  assert.ok(!c.lines.some(l => /project rules|command-guard\.EXTRA_RULES/.test(l)), `its own snapshot has no function rule\n${c.lines.join('\n')}`);
+  // the refused repository still reads its own record and its own snapshot
+  const own = await checkAt(first.top, home);
+  assert.ok(own.lines.some(l => l.startsWith('MIGRATE check FAIL session-resume.OLD_HELPER')), own.lines.join('\n'));
+  assert.ok(own.lines.some(l => l.startsWith("MIGRATE check FAIL command-guard.EXTRA_RULES: the old install's function rules (a-rule)")), own.lines.join('\n'));
+});
+
+test('check (fx4a2 r2, B-2): a hand binding that no longer takes effect FAILs; a string is OK; gone is the now-gone text', async () => {
+  const { top, home, regLine, hj } = await appliedRefused('b2');
+  const { registry, ...rest } = hj;
+  assert.strictEqual(registry, 'x/registry.md');
+  const own = v => ({ ...rest, bindings: { ...(rest.bindings || {}), 'session-resume': { REGISTRY: v } } });
+  for (const bad of [null, 7]) {
+    put(top, '.agents/harness.json', own(bad));
+    const c = await checkAt(top, home);
+    assert.strictEqual(c.code, 1, c.lines.join('\n'));
+    assert.ok(c.lines.includes(NOT_TAKEN(regLine, 'bindings.session-resume.REGISTRY')), `${bad}\n${c.lines.join('\n')}`);
+    assert.ok(!c.lines.some(l => l.startsWith('MIGRATE check FAIL bindings ')), 'the bindings check passes the file');
+  }
+  put(top, '.agents/harness.json', own('docs/other.md'));
+  const ok = await checkAt(top, home);
+  assert.ok(!ok.lines.some(l => l.startsWith('MIGRATE check FAIL session-resume.REGISTRY')), ok.lines.join('\n'));
+  put(top, '.agents/harness.json', rest);
+  const gone = await checkAt(top, home);
+  assert.ok(gone.lines.includes(HAND_FAIL(regLine)), gone.lines.join('\n'));
+  assert.ok(!gone.lines.some(l => l.includes('does not take effect')), gone.lines.join('\n'));
+});
+
+test('check (fx4a2 r2, B-4): a record path holding CR, U+2028, U+2029 or U+0085 prints as its escape on one line; LF is the control', async () => {
+  const { top, home, r, hj } = await appliedRefused('b4');
+  const { registry, ...rest } = hj;
+  assert.strictEqual(registry, 'x/registry.md');
+  put(top, '.agents/harness.json', rest);
+  const BS = String.fromCharCode(92);
+  const raw = new RegExp(`[${[0x0d, 0x0a, 0x2028, 0x2029, 0x85].map(c => String.fromCharCode(c)).join('')}]`);
+  for (const [code, text] of [[0x0d, 'r'], [0x2028, 'u2028'], [0x2029, 'u2029'], [0x85, 'u0085'], [0x0a, 'n']]) {
+    const p = `scripts/a${String.fromCharCode(code)}b.mjs`;
+    put(r.snapshotDir, RECORD, { schema: 1, handBound: [{ module: 'session-resume', name: 'REGISTRY', field: 'registry', default: '.claude/registry.md', path: p, line: 3 }], unread: [], lines: [] });
+    const c = await checkAt(top, home);
+    const want = `session-resume.REGISTRY: bound by hand at migrate (the old install's code at scripts/a${BS}${text}b.mjs:3), now gone from .agents/harness.json: bind it again`;
+    assert.ok(c.lines.includes(`MIGRATE check FAIL ${want}`), `${text}\n${c.lines.join('\n')}`);
+    assert.strictEqual(c.lines[c.lines.length - 1], `MIGRATE BLOCKED ${want}`, text);
+    assert.ok(!c.lines.some(l => raw.test(l)), text);
+  }
+});
+
+test('check (fx4a2 r2, P3): the page acknowledges a key only as a whole token', async () => {
+  const { top, home, r } = await appliedRefused('p3');
+  const p3Lines = ls => ls.filter(l => /^MIGRATE check \S+ (refused-bindings|session-resume\.|scripts\/a\.mjs:)/.test(l));
+  put(r.snapshotDir, RECORD, { schema: 1, handBound: [], unread: [{ module: 'session-resume', name: 'REGISTRY', path: SR, line: 5 }], lines: [{ path: 'scripts/a.mjs', line: 1 }] });
+  const unreadFail = `MIGRATE check FAIL session-resume.REGISTRY: v14 does not read it (the old install's code at ${SR}:5); name it on the project page: re-created as a project rule, or v14 stands`;
+  const lineFail = "MIGRATE check FAIL scripts/a.mjs:1: the old install's code there was not a binding; name scripts/a.mjs:1 on the project page";
+  const page = read(top, TASK_PAGE);
+  put(top, TASK_PAGE, `${page}\nscripts/a.mjs:12 is gone.\nsession-resume.REGISTRY_X stands.\n`);
+  const c = await checkAt(top, home);
+  assert.deepStrictEqual(p3Lines(c.lines), [unreadFail, lineFail], c.lines.join('\n'));
+  // any one occurrence that ends the token acknowledges it
+  put(top, TASK_PAGE, `${page}\nscripts/a.mjs:12 is gone; so is scripts/a.mjs:1.\nsession-resume.REGISTRY_X and session-resume.REGISTRY stand.\n`);
+  const ok = await checkAt(top, home);
+  assert.deepStrictEqual(p3Lines(ok.lines), ['MIGRATE check OK refused-bindings: 0 hand-bound, 1 unread and 1 lines acknowledged'], ok.lines.join('\n'));
 });
 
 // ---- fx4b r4: every write, delete and prune checks its parents; a linked parent blocks up front ---------

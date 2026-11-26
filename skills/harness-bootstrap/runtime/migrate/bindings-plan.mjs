@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { ALIASES, bindingErrors, bindingFrom, revive, validateBindings } from '../lib/bindings.mjs';
 import { extractBindings, kindOf, maskedSha } from './extract.mjs';
 import { lookup, matchMasked } from './history.mjs';
 import { fileEntries, moduleOf } from './manifest.mjs';
@@ -111,6 +112,34 @@ function getPath(obj, parts) {
     cur = cur[p];
   }
   return cur;
+}
+
+/** True when `field` is a place the loader's bindingFrom reads module.NAME from: its own key or its alias field. */
+function loaderReads(module, name, field) {
+  const alias = ALIASES[`${module}:${name}`] || ALIASES[name];
+  return field === undefined || field === null || field === `bindings.${module}.${name}` || Boolean(alias && field === alias.field);
+}
+
+/**
+ * B-2 (fx4a2 r2): whether the repository's binding of module.NAME in `data` (a harness.json object) takes
+ * effect. At a field the loader reads (`bindings.<module>.<NAME>` or the alias field): a value is there and
+ * bindingFrom(data, module, NAME, fallback) adds no line to bindingErrors(), so it returns the repository's
+ * value rather than the fallback. At a field it never reads (top-level `models`, `gates`): a value is there
+ * and validateBindings(data) names no problem at that field. data null: false.
+ */
+export function bindingTaken(data, module, name, fallback, field) {
+  if (!isObject(data)) return false;
+  if (!loaderReads(module, name, field)) {
+    if (getPath(data, fieldParts(field)) === undefined) return false;
+    return !validateBindings(data).some((p) => p.startsWith(field) && /^[ .[]/.test(p.slice(field.length)));
+  }
+  const own = data.bindings && data.bindings[module];
+  const alias = ALIASES[`${module}:${name}`] || ALIASES[name];
+  const bound = (Boolean(own) && Object.prototype.hasOwnProperty.call(own, name)) || Boolean(alias && getPath(data, alias.field.split('.')) !== undefined);
+  if (!bound) return false;
+  const before = bindingErrors().length;
+  bindingFrom(data, module, name, fallback);
+  return bindingErrors().length === before;
 }
 
 function setPath(obj, parts, value) {
@@ -391,7 +420,16 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
   }
 
   // unparsed (DEC-65, DEC-67): a binding v14 reads is bound by hand in `existing` or blocks; one it does not
-  // read never blocks. A whole-file throw (no name) stays one blocker.
+  // read never blocks. A whole-file throw (no name) stays one blocker. B-2 (fx4a2 r2): `existing` binds it by
+  // hand only when that binding takes effect (bindingTaken over v14's default, which the entry carries as `default`).
+  const defaultOf = (u, field) => {
+    if (!loaderReads(u.module, u.name, field)) return null; // a field bindingFrom never reads: unused
+    const t = templateOf.get(u.module);
+    const now14 = t ? runtimeCache.get(t.template) : null;
+    if (now14 && has(now14.values, u.name)) return jsonOf(now14.values[u.name]);
+    if (now14 && has(now14.functions, u.name)) return ''; // a function: any string takes effect
+    return null;
+  };
   for (const u of out.unparsed) {
     if (u.name === null || u.name === undefined) {
       u.key = u.module;
@@ -406,10 +444,16 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
       u.resolved = 'unread';
       out.unread.push({ module: u.module, name: u.name, path: u.path, line: u.line, why, source: u.source });
     } else if (u.field ? existing && getPath(existing, fieldParts(u.field)) !== undefined : existingFor(u.module, u.name) !== undefined) {
-      u.resolved = 'existing';
       const own = existing && typeof existing === 'object' && getPath(existing, ['bindings', u.module, u.name]) !== undefined;
       const field = u.field || (own ? `bindings.${u.module}.${u.name}` : fieldFor(u.module, u.name));
-      out.handBound.push({ module: u.module, name: u.name, field, path: u.path, line: u.line, why, source: u.source });
+      const def = defaultOf(u, field);
+      if (bindingTaken(existing, u.module, u.name, revive(def), field)) {
+        u.resolved = 'existing';
+        out.handBound.push({ module: u.module, name: u.name, field, default: def, path: u.path, line: u.line, why, source: u.source });
+      } else {
+        u.resolved = null;
+        out.blocked.push(`bind ${key} by hand in .agents/harness.json: the install's code was ${regionText(u.source)} at ${atLine(u.path, u.line)}; ${field} in .agents/harness.json does not take effect`);
+      }
     } else {
       u.resolved = null;
       out.blocked.push(`bind ${key} by hand in .agents/harness.json: the install's code was ${regionText(u.source)} at ${atLine(u.path, u.line)}`);

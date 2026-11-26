@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
+import { oneLine } from './bindings-plan.mjs';
 import { grantOf, grantsPresentIn, normalizeGrant } from './history.mjs';
 
 export const MANIFEST_PATH = '.agents/harness-manifest.json';
@@ -821,7 +822,7 @@ function selfTests(cmd, self, top) {
  * T7): <k> test file(s), <N> tests`, N the run-counted --min it ran, or `tests not counted` without one.
  */
 export function dropLine(d) {
-  const one = (s) => String(s).replace(/\r?\n/g, '\\n');
+  const one = oneLine; // B-5: every line break and control character escaped
   const head = `MIGRATE gates DROP ${one(d.gate)}${d.part === null ? '' : ` part ${one(d.part)}`} (harness self-test, T7)`;
   if (!Number.isInteger(d.files)) return head;
   return `${head}: ${d.files} test file${d.files === 1 ? '' : 's'}, ${d.tests === null ? 'tests not counted' : `${d.tests} tests`}`;

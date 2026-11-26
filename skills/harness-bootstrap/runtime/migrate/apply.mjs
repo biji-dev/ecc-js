@@ -13,6 +13,7 @@ import {
   chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { oneLine } from './bindings-plan.mjs';
 import { checklist } from './checklist.mjs';
 import { addGitignore, editOwnHook, editSettings, rewriteGrants } from './edits.mjs';
 import {
@@ -27,7 +28,8 @@ const HOOKS_DIR = '.githooks';
 const KEEP_DIRS = new Set([HOOKS_DIR, '.agents']);
 const KIND = { '.claude/settings.json': 'claude', '.codex/hooks.json': 'codex', '.zcode/config.json': 'zcode' };
 
-const one = (s) => String(s).replace(/\r?\n/g, '\\n');
+// C6 (B-4): one physical line, every line break and control character escaped (bindings-plan.mjs)
+const one = oneLine;
 const list = (v) => (Array.isArray(v) ? v : []);
 const pad = (n) => String(n).padStart(2, '0');
 const abs = (top, rel) => join(top, ...rel.split('/'));
@@ -175,11 +177,18 @@ export const REFUSED_RECORD = 'bindings-refused.json';
 const lineOr = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const byKey = (a, b) => byteOrder(`${a.module}.${a.name}`, `${b.module}.${b.name}`);
 
-/** The record of the plan's refused bindings: handBound and unread by module.NAME, lines by path then line. */
+// a value as JSON (undefined reads as null)
+const jsonOf = (v) => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
+
+/**
+ * The record of the plan's refused bindings: handBound (each with v14's default, which --check's bindingTaken
+ * reads) and unread by module.NAME, lines by path then line.
+ */
 function refusedRecord(bindings) {
   return {
     schema: 1,
-    handBound: list(bindings.handBound).map((x) => ({ module: x.module, name: x.name, field: x.field, path: x.path, line: lineOr(x.line) })).sort(byKey),
+    handBound: list(bindings.handBound)
+      .map((x) => ({ module: x.module, name: x.name, field: x.field, default: jsonOf(x.default), path: x.path, line: lineOr(x.line) })).sort(byKey),
     unread: list(bindings.unread).map((x) => ({ module: x.module, name: x.name, path: x.path, line: lineOr(x.line) })).sort(byKey),
     lines: list(bindings.localLines).map((x) => ({ path: x.path, line: lineOr(x.line) }))
       .sort((a, b) => byteOrder(a.path, b.path) || (a.line ?? 0) - (b.line ?? 0)),

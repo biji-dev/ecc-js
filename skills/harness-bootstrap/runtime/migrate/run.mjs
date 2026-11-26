@@ -14,7 +14,7 @@ import { readRegistry, registerRepo } from '../install/registry.mjs';
 import { stubsState, writeStubs } from '../stubs/index.mjs';
 import { ALIASES, FILE, validateBindings } from '../lib/bindings.mjs';
 import { applyMigration } from './apply.mjs';
-import { planBindings } from './bindings-plan.mjs';
+import { oneLine, planBindings } from './bindings-plan.mjs';
 import { linkedWorktreeBlock, planFiles, planGates } from './files-plan.mjs';
 import { loadHistory } from './history.mjs';
 import { readManifest } from './manifest.mjs';
@@ -23,7 +23,8 @@ import { formatPlan } from './report.mjs';
 export const MODES = ['dry-run', 'apply', 'check'];
 const MAX_DETAIL_LINES = 20;
 
-const one = (s) => String(s).replace(/\r?\n/g, '\\n');
+// C6 (B-4): one physical line, every line break and control character escaped (bindings-plan.mjs)
+const one = oneLine;
 const nonEmpty = (text) => String(text ?? '').split(/\r?\n/).filter((l) => l.trim() !== '');
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const firstLine = (e) => one(String((e && e.message) || e).split('\n')[0]);

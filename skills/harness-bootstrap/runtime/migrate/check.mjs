@@ -14,11 +14,11 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, closeSync, constants as fsConstants, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { validateBindings } from '../lib/bindings.mjs';
+import { revive, validateBindings } from '../lib/bindings.mjs';
 import { stubsState, STUB_NAMES } from '../stubs/index.mjs';
 import { OWN_AGENTS } from '../install/copy.mjs';
 import { AGENTS_KEEP, lineCount, PAGE, PAGE_MAX_LINES, POINTER_BLOCK, PROCESS } from './checklist.mjs';
-import { fieldParts } from './bindings-plan.mjs';
+import { bindingTaken, fieldParts, oneLine } from './bindings-plan.mjs';
 import { extractBindings } from './extract.mjs';
 import {
   carryTarget, commonHooksDir, gitRunHooksDir, guardCallLines, huskyRunsStub, hooksPathKind, HUSKY_DIR, isGuardCopy, isHarnessHookCommand,
@@ -42,7 +42,8 @@ const BEGIN = /<!--\s*harness:begin\s+(\S+)\s*-->/;
 const END = /<!--\s*harness:end\s+(\S+)\s*-->/;
 const DAILY = new Set(['.agents/harness/daily', '.agents/harness/daily/', '/.agents/harness/daily', '/.agents/harness/daily/']);
 
-const one = (s) => String(s).replace(/\r?\n/g, '\\n');
+// C6 (B-4): one physical line, every line break and control character escaped (bindings-plan.mjs)
+const one = oneLine;
 const abs = (top, rel) => join(top, ...rel.split('/'));
 const byteOrder = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 const norm = (text) => text.replace(/\r\n/g, '\n');
@@ -133,8 +134,8 @@ const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const SNAPSHOT_DIR = /^(\d{8}-\d{6})(?:-(\d+))?$/;
 const OLD_GUARD = '.claude/hooks/command-guard.mjs';
 
-/** Every snapshot directory under `dir`, oldest first (by stamp, then by suffix as a number, none = 1). */
-function snapshotDirs(dir) {
+/** Every snapshot under `dir` as {dir, stamp, n}, oldest first (by stamp, then by suffix as a number, none = 1). */
+function snapshotEntries(dir) {
   let names;
   try {
     names = readdirSync(dir);
@@ -142,15 +143,57 @@ function snapshotDirs(dir) {
     return [];
   }
   return names.map((n) => SNAPSHOT_DIR.exec(n)).filter(Boolean)
-    .map((m) => ({ name: m[0], stamp: m[1], n: m[2] === undefined ? 1 : Number(m[2]) }))
-    .sort((a, b) => (a.stamp < b.stamp ? -1 : a.stamp > b.stamp ? 1 : a.n - b.n))
-    .map((s) => join(dir, s.name));
+    .map((m) => ({ dir: join(dir, m[0]), stamp: m[1], n: m[2] === undefined ? 1 : Number(m[2]) }))
+    .sort((a, b) => (a.stamp < b.stamp ? -1 : a.stamp > b.stamp ? 1 : a.n - b.n));
 }
 
-/** The newest snapshot directory under `dir`, or null. */
-function newestSnapshot(dir) {
-  const dirs = snapshotDirs(dir);
-  return dirs.length ? dirs[dirs.length - 1] : null;
+/** Every snapshot directory under `dir`, oldest first. */
+function snapshotDirs(dir) {
+  return snapshotEntries(dir).map((s) => s.dir);
+}
+
+/**
+ * The repository a snapshot's index.json names (its string `top`), or null when index.json is not a regular
+ * file (lstat), does not parse or names none.
+ */
+function snapshotTop(dir) {
+  const file = join(dir, 'index.json');
+  if (!isFile(file)) return null;
+  try {
+    const index = parseJson(readFileSync(file, 'utf8'));
+    return index && typeof index === 'object' && typeof index.top === 'string' ? index.top : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * B-1, B-3 (fx4a2 r2): every snapshot of the repository at top on this host, under any project name: each
+ * snapshot dir of each <harnessHome>/migrate/<name> (PROJECT_NAME, a directory by lstat) whose index.json
+ * names realpath(top). Oldest first by (stamp, n), then project name in byte order. A snapshot belongs to its
+ * repository by index.json's top, never by the project name harness.json holds now (the owner may rename or
+ * delete it, and another repository may share it). Known limit: a repository moved to another path reads as
+ * one with no snapshot on this host, the same as another host.
+ */
+function repoSnapshots(harnessHome, top) {
+  if (!harnessHome) return [];
+  let real;
+  let projects;
+  try {
+    real = realpathSync(top);
+    projects = readdirSync(join(harnessHome, 'migrate'));
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const project of projects.filter((p) => PROJECT_NAME.test(p))) {
+    const dir = join(harnessHome, 'migrate', project);
+    const st = lstatOf(dir);
+    if (!st || !st.isDirectory()) continue;
+    for (const s of snapshotEntries(dir)) if (snapshotTop(s.dir) === real) out.push({ ...s, project });
+  }
+  out.sort((a, b) => (a.stamp < b.stamp ? -1 : a.stamp > b.stamp ? 1 : a.n - b.n || byteOrder(a.project, b.project)));
+  return out.map((s) => s.dir);
 }
 
 /** harness.json as an object, or null when it is missing or does not parse (the bindings check says so). */
@@ -167,15 +210,16 @@ function harnessJsonOf(top) {
 
 /**
  * DEC-43 (2): the newest snapshot's old command-guard (read through extract.mjs only: never imported,
- * never run) had function rules, so harness.json must bind command-guard.EXTRA_RULES as data. No line
- * when there is no project, harness home, snapshot, old copy or function rule.
+ * never run) had function rules, so harness.json must bind command-guard.EXTRA_RULES as data. The snapshot
+ * is this repository's newest (repoSnapshots), so a deleted project or a missing harness.json still FAILs.
+ * No line when there is no harness home, snapshot, old copy or function rule.
  */
 function checkProjectRules(top, harnessHome, r) {
   if (!harnessHome) return;
   const obj = harnessJsonOf(top);
-  if (!obj || typeof obj.project !== 'string' || !PROJECT_NAME.test(obj.project)) return;
-  const snap = newestSnapshot(join(harnessHome, 'migrate', obj.project));
-  if (snap === null) return;
+  const snaps = repoSnapshots(harnessHome, top);
+  if (!snaps.length) return;
+  const snap = snaps[snaps.length - 1];
   const file = abs(join(snap, 'old'), OLD_GUARD);
   if (!isFile(file)) return;
   const source = readText(file);
@@ -186,7 +230,8 @@ function checkProjectRules(top, harnessHome, r) {
   const decl = unparsed ? unparsed.source : null;
   if (decl === null) return;
   const ruleNames = [...new Set([...String(decl).matchAll(/name:\s*(['"])([^'"\n]*)\1/g)].map((m) => m[2]))];
-  const own = obj.bindings && typeof obj.bindings === 'object' ? obj.bindings['command-guard'] : null;
+  // B-1: no project, or no harness.json, is read as unbound (repoSnapshots needs no project)
+  const own = obj && obj.bindings && typeof obj.bindings === 'object' ? obj.bindings['command-guard'] : null;
   if (own && typeof own === 'object' && Array.isArray(own.EXTRA_RULES)) {
     return r('OK', "project rules: the old install's function rules are rewritten as data");
   }
@@ -206,7 +251,7 @@ function recordLists(obj) {
   const { handBound, unread, lines } = obj;
   if (![handBound, unread, lines].every(Array.isArray)) return null;
   const entry = (x, keys) => x !== null && typeof x === 'object' && !Array.isArray(x) && keys.every((k) => isName(x[k])) && isLine(x.line);
-  if (!handBound.every((x) => entry(x, ['module', 'name', 'field', 'path']))) return null;
+  if (!handBound.every((x) => entry(x, ['module', 'name', 'field', 'path']) && has(x, 'default'))) return null;
   if (!unread.every((x) => entry(x, ['module', 'name', 'path']))) return null;
   if (!lines.every((x) => entry(x, ['path']))) return null;
   return { handBound, unread, lines };
@@ -222,24 +267,38 @@ function valueAt(obj, field) {
   return cur;
 }
 
+/** True when `key` occurs in `text` at a place whose next character does not match `cont` (P3: a whole token). */
+function namesToken(text, key, cont) {
+  for (let i = text.indexOf(key); i !== -1; i = text.indexOf(key, i + 1)) {
+    const next = text[i + key.length];
+    if (next === undefined || !cont.test(next)) return true;
+  }
+  return false;
+}
+
 /**
  * DEC-66, DEC-67: what an apply on this host bound by hand or left unread in the old [B] regions stays
- * accounted for. Every snapshot's record of the project is read (a later apply never erases an earlier one):
- * a hand-bound module.NAME still has a value in harness.json, and the page names each unread module.NAME and
- * each nameless path:line. No line when harness.json names no project; SKIP when no record is on this host.
+ * accounted for. Every record of this repository's snapshots is read (repoSnapshots: a later apply never
+ * erases an earlier one, and a record belongs to its repository by its snapshot's index.json, whatever
+ * harness.json names): a hand-bound module.NAME is still bound in harness.json and takes effect
+ * (bindingTaken over v14's default), and the page names each unread module.NAME and each nameless path:line,
+ * as a whole token. A record under the project harness.json names whose snapshot names no repository FAILs.
+ * SKIP when no record of this repository is on this host.
  */
 function checkRefusedBindings(top, harnessHome, r) {
   const obj = harnessJsonOf(top);
-  if (!obj || typeof obj.project !== 'string' || !PROJECT_NAME.test(obj.project)) return;
-  const files = harnessHome
-    ? snapshotDirs(join(harnessHome, 'migrate', obj.project)).map((d) => join(d, REFUSED_RECORD)).filter((f) => lstatOf(f))
+  const files = harnessHome ? repoSnapshots(harnessHome, top).map((d) => join(d, REFUSED_RECORD)).filter((f) => lstatOf(f)) : [];
+  // fail closed: a record that cannot be traced to a repository, under the project name harness.json holds
+  const untraced = harnessHome && obj && typeof obj.project === 'string' && PROJECT_NAME.test(obj.project)
+    ? snapshotDirs(join(harnessHome, 'migrate', obj.project)).filter((d) => lstatOf(join(d, REFUSED_RECORD)) && snapshotTop(d) === null).map((d) => join(d, REFUSED_RECORD))
     : [];
-  if (!files.length) return r('SKIP', 'refused-bindings (no migrate record on this host)');
+  if (!files.length && !untraced.length) return r('SKIP', 'refused-bindings (no migrate record on this host)');
   let fails = 0;
   const fail = (what) => {
     fails += 1;
     r('FAIL', what);
   };
+  for (const file of untraced) fail(`refused-bindings record ${file}: its snapshot's index.json does not name a repository`);
   // the newest record's entry stands for a key every record names
   const hand = new Map();
   const unread = new Map();
@@ -263,17 +322,30 @@ function checkRefusedBindings(top, harnessHome, r) {
   }
   const sorted = (m) => [...m].sort((a, b) => byteOrder(a[0], b[0]));
   for (const [key, x] of sorted(hand)) {
-    if (valueAt(obj, x.field) !== undefined || valueAt(obj, `bindings.${x.module}.${x.name}`) !== undefined) continue;
-    fail(`${key}: bound by hand at migrate (the old install's code at ${at(x.path, x.line)}), now gone from ${HARNESS_JSON}: bind it again`);
+    // no harness.json (missing, or not parsing): no binding is in effect
+    const own = `bindings.${x.module}.${x.name}`;
+    const atField = obj ? valueAt(obj, x.field) : undefined;
+    if (atField === undefined && (obj ? valueAt(obj, own) : undefined) === undefined) {
+      fail(`${key}: bound by hand at migrate (the old install's code at ${at(x.path, x.line)}), now gone from ${HARNESS_JSON}: bind it again`);
+      continue;
+    }
+    let fallback;
+    try {
+      fallback = revive(x.default);
+    } catch {
+      fallback = x.default;
+    }
+    if (bindingTaken(obj, x.module, x.name, fallback, x.field)) continue;
+    fail(`${key}: bound by hand at migrate (the old install's code at ${at(x.path, x.line)}), but ${atField !== undefined ? x.field : own} in ${HARNESS_JSON} does not take effect: bind it again`);
   }
   const raw = readText(abs(top, PAGE));
   const page = raw === null ? '' : norm(raw);
   for (const [key, x] of sorted(unread)) {
-    if (page.includes(key)) continue;
+    if (namesToken(page, key, /[A-Za-z0-9_$]/)) continue;
     fail(`${key}: v14 does not read it (the old install's code at ${at(x.path, x.line)}); name it on the project page: re-created as a project rule, or v14 stands`);
   }
   for (const [key] of sorted(nameless)) {
-    if (page.includes(key)) continue;
+    if (namesToken(page, key, /[0-9]/)) continue;
     fail(`${key}: the old install's code there was not a binding; name ${key} on the project page`);
   }
   if (!fails) r('OK', `refused-bindings: ${hand.size} hand-bound, ${unread.size} unread and ${nameless.size} lines acknowledged`);

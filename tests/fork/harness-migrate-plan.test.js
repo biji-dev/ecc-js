@@ -254,7 +254,7 @@ test('an unparsed value v14 reads blocks; existing binds it by hand (DEC-65)', a
   assert.deepStrictEqual(byExisting.blocked, []);
   assert.strictEqual(byExisting.unparsed[0].resolved, 'existing');
   assert.strictEqual(byExisting.harnessJson.registry, 'qzx/registry.md');
-  assert.deepStrictEqual(byExisting.handBound, [{ module: 'session-resume', name: 'REGISTRY', field: 'registry', path: SR, line, why: 'not a literal value', source }]);
+  assert.deepStrictEqual(byExisting.handBound, [{ module: 'session-resume', name: 'REGISTRY', field: 'registry', default: '.claude/registry.md', path: SR, line, why: 'not a literal value', source }]);
   const ok = formatPlan({ manifest: readManifest(top), bindings: byExisting, files: null });
   assert.ok(ok.lines.includes(localfix), ok.lines.join('\n'));
   assert.ok(ok.lines.includes(`MIGRATE bindings DIFF session-resume.REGISTRY unparsed at .claude/hooks/session-resume.mjs:${line}, resolved by existing`), ok.lines.join('\n'));
@@ -274,7 +274,7 @@ test('a function binding v14 reads blocks unless existing binds it by hand (DEC-
   assert.strictEqual(p.functions, undefined, 'no function list: no function binding comes out of extract');
   const bound = await plan(top, { existing: { bindings: { 'session-resume': { MAX_BYTES: 987654 } } } });
   assert.deepStrictEqual(bound.blocked, []);
-  assert.deepStrictEqual(bound.handBound, [{ module: 'session-resume', name: 'MAX_BYTES', field: 'bindings.session-resume.MAX_BYTES', path: SR, line, why: 'holds a function', source }]);
+  assert.deepStrictEqual(bound.handBound, [{ module: 'session-resume', name: 'MAX_BYTES', field: 'bindings.session-resume.MAX_BYTES', default: 4000, path: SR, line, why: 'holds a function', source }]);
   const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: bound, files: null });
   assert.ok(r.lines.includes(`MIGRATE bindings LOCALFIX ${SR} MAX_BYTES (holds a function)`), r.lines.join('\n'));
   assert.ok(!r.lines.some((l) => l.endsWith(' function')), r.lines.join('\n'));
@@ -354,7 +354,7 @@ test('DEC-71: a REGISTRY joined to a helper function on its line blocks by its N
   assert.deepStrictEqual(p.localLines.map((l) => [l.line, l.source]), [[line, joined]], 'the nameless entry stays');
   const bound = await plan(top, { existing: { registry: 'qzx/registry.md' } });
   assert.deepStrictEqual(bound.blocked, []);
-  assert.deepStrictEqual(bound.handBound, [{ module: 'session-resume', name: 'REGISTRY', field: 'registry', path: SR, line, why: 'joined to a function statement', source: joined }]);
+  assert.deepStrictEqual(bound.handBound, [{ module: 'session-resume', name: 'REGISTRY', field: 'registry', default: '.claude/registry.md', path: SR, line, why: 'joined to a function statement', source: joined }]);
 
   const own = await plan(makeInstall(tpl, { edit: srLine('export const REGISTRY = ', inBlock('function helper() {', '  return 1;', '}', "export const REGISTRY = 'qzx/registry.md';")) }));
   assert.deepStrictEqual(own.blocked, []);
@@ -1253,4 +1253,77 @@ test('over budget: bindings-size names the largest items and nothing is trimmed'
   const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
   assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${want}`);
   assert.strictEqual(r.reason, want);
+});
+
+// ---- fx4a2 r2 (B-2, B-5): a hand binding counts only when it takes effect; every line is one line -------
+
+test('fx4a2 r2 (B-2): bindingTaken is true exactly when the binding takes effect', async () => {
+  const { bindingTaken } = await load('bindings-plan.mjs');
+  assert.strictEqual(typeof bindingTaken, 'function', 'bindings-plan.mjs exports bindingTaken');
+  const own = 'bindings.session-resume.REGISTRY';
+  const sr = (v) => ({ schema: 1, bindings: { 'session-resume': { REGISTRY: v } } });
+  const taken = (data, module, name, fallback, field) => bindingTaken(data, module, name, fallback, field);
+  assert.strictEqual(taken(sr('qzx/registry.md'), 'session-resume', 'REGISTRY', '.claude/registry.md', own), true, 'a bound string');
+  assert.strictEqual(taken(sr(null), 'session-resume', 'REGISTRY', '.claude/registry.md', own), false, 'null');
+  assert.strictEqual(taken(sr(7), 'session-resume', 'REGISTRY', '.claude/registry.md', own), false, 'a wrong kind');
+  assert.strictEqual(taken(sr({ re: '(' }), 'session-resume', 'REGISTRY', /x/, own), false, 'a non-guard {re} that does not compile');
+  assert.strictEqual(taken({ schema: 1, bindings: { 'edit-guard': { PROTECTED: 'x/' } } }, 'edit-guard', 'PROTECTED', [], 'bindings.edit-guard.PROTECTED'), false, 'a guard list that is not an array');
+  assert.strictEqual(taken({ schema: 1 }, 'session-resume', 'REGISTRY', '.claude/registry.md', own), false, 'nothing bound');
+  assert.strictEqual(taken({ schema: 1, bindings: { 'session-resume': {} } }, 'session-resume', 'REGISTRY', '.claude/registry.md', 'registry'), false, 'nothing bound, alias field');
+  assert.strictEqual(taken(null, 'session-resume', 'REGISTRY', '.claude/registry.md', own), false, 'no data');
+  // DEC-44: a guard list with one entry that does not compile takes effect; usableEntries drops the entry
+  assert.strictEqual(taken({ schema: 1, bindings: { 'edit-guard': { PROTECTED: [{ re: '(' }] } } }, 'edit-guard', 'PROTECTED', [], 'bindings.edit-guard.PROTECTED'), true, 'a guard list with a bad entry');
+  assert.strictEqual(taken({ schema: 1, registry: 'qzx/registry.md' }, 'session-resume', 'REGISTRY', '.claude/registry.md', 'registry'), true, 'an alias field');
+  assert.strictEqual(taken({ schema: 1, registry: 7 }, 'session-resume', 'REGISTRY', '.claude/registry.md', 'registry'), false, 'an alias field of a wrong kind');
+  assert.strictEqual(taken({ schema: 1, bindings: { 'run-gates': { QZX: 5 } } }, 'run-gates', 'QZX', null, 'bindings.run-gates.QZX'), true, 'a null fallback with a value bound');
+  assert.strictEqual(taken({ schema: 1, bindings: { 'run-gates': { QZX: 5 } } }, 'run-gates', 'QZX', undefined, 'bindings.run-gates.QZX'), true, 'an undefined fallback with a value bound');
+  // the fields bindingFrom never reads: present, and validateBindings names no problem there
+  const models = { claude: { main: { model: 'qzx-model', effort: 'high' } } };
+  assert.strictEqual(taken({ schema: 1, models }, 'harness-models', 'hosts', null, 'models'), true, 'a models object');
+  assert.strictEqual(taken({ schema: 1, models: null }, 'harness-models', 'hosts', null, 'models'), false, 'models null');
+  assert.strictEqual(taken({ schema: 1 }, 'harness-models', 'hosts', null, 'models'), false, 'no models');
+  const gate = { name: 'qzx', mode: 'always', cmd: 'qzx-check' };
+  assert.strictEqual(taken({ schema: 1, gates: [gate] }, 'run-gates', 'gates', null, 'gates'), true, 'a gates array');
+  assert.strictEqual(taken({ schema: 1, gates: null }, 'run-gates', 'gates', null, 'gates'), false, 'gates null');
+  assert.strictEqual(taken({ schema: 1, gates: [{ ...gate, mode: 'qzx' }] }, 'run-gates', 'gates', null, 'gates'), false, 'an invalid gate entry');
+  // a problem elsewhere in the file is not a problem at the field
+  assert.strictEqual(taken({ schema: 2, gates: [gate] }, 'run-gates', 'gates', null, 'gates'), true, 'a problem at another field');
+});
+
+test('fx4a2 r2 (B-2): a hand binding in existing that does not take effect blocks; one that does is handBound with v14\'s default', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { extractBindings } = await load('extract.mjs');
+  const v14 = extractBindings(fs.readFileSync(path.join(SKILL, 'templates', 'session-resume.mjs'), 'utf8'), { kind: 'js', module: 'session-resume' }).values.REGISTRY;
+  assert.strictEqual(typeof v14, 'string');
+  const top = makeInstall(tpl, { edit: REGISTRY_CWD });
+  const [line, source] = lineAt(top, SR, 'export const REGISTRY = ');
+  for (const bad of [null, 7]) {
+    const p = await plan(top, { existing: { schema: 1, bindings: { 'session-resume': { REGISTRY: bad } } } });
+    assert.deepStrictEqual(p.blocked, [`bind session-resume.REGISTRY by hand in .agents/harness.json: the install's code was ${source} at ${SR}:${line}; bindings.session-resume.REGISTRY in .agents/harness.json does not take effect`], String(bad));
+    assert.ok(p.blocked[0].endsWith('does not take effect'));
+    assert.deepStrictEqual(p.handBound, [], String(bad));
+    assert.strictEqual(p.unparsed[0].resolved, null);
+  }
+  const alias = await plan(top, { existing: { schema: 1, registry: 7 } });
+  assert.deepStrictEqual(alias.blocked, [`bind session-resume.REGISTRY by hand in .agents/harness.json: the install's code was ${source} at ${SR}:${line}; registry in .agents/harness.json does not take effect`]);
+  const good = await plan(top, { existing: { schema: 1, bindings: { 'session-resume': { REGISTRY: 'qzx/registry.md' } } } });
+  assert.deepStrictEqual(good.blocked, []);
+  assert.deepStrictEqual(good.handBound.map((h) => [h.module, h.name, h.field, h.default]), [['session-resume', 'REGISTRY', 'bindings.session-resume.REGISTRY', v14]]);
+  assert.strictEqual(good.unparsed[0].resolved, 'existing');
+});
+
+test('fx4a2 r2 (B-5): a gates DROP line escapes every line separator in a gate label', async () => {
+  const { formatPlan } = await load('report.mjs');
+  const { dropLine } = await load('files-plan.mjs');
+  const BS = String.fromCharCode(92);
+  const raw = new RegExp(`[${[0x0d, 0x0a, 0x2028, 0x2029, 0x85].map((c) => String.fromCharCode(c)).join('')}]`);
+  for (const [code, text] of [[0x2028, 'u2028'], [0x2029, 'u2029'], [0x85, 'u0085'], [0x0d, 'r'], [0x0a, 'n']]) {
+    const gate = `self${String.fromCharCode(code)}tests`;
+    const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: { gateDrops: [{ gate, part: null, files: 1, tests: 3 }] }, files: null });
+    const drop = r.lines.filter((l) => l.startsWith('MIGRATE gates DROP '));
+    assert.deepStrictEqual(drop, [`MIGRATE gates DROP self${BS}${text}tests (harness self-test, T7): 1 test file, 3 tests`], text);
+    assert.ok(!r.lines.some((l) => raw.test(l)), text);
+    assert.ok(!raw.test(dropLine({ gate: 'm', part: `node --test a${String.fromCharCode(code)}b.test.mjs`, files: null, tests: null })), text);
+  }
 });

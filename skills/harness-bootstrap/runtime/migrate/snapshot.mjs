@@ -8,6 +8,7 @@ import {
   rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { oneLine } from './bindings-plan.mjs';
 
 const INDEX = 'index.json';
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -185,7 +186,7 @@ function pruneEmpty(top, rel) {
  */
 export function restoreSnapshot({ dir, top } = {}) {
   const fails = [];
-  const fail = (path, why) => fails.push(`MIGRATE restore FAIL ${path} ${String(why).replace(/\r?\n/g, ' ')}`);
+  const fail = (path, why) => fails.push(`MIGRATE restore FAIL ${path} ${oneLine(why)}`);
   let index;
   try {
     index = readIndex(dir);

@@ -38,6 +38,14 @@ const boundName = (kind, name) => (kind === 'sh' && /^[a-z_][a-z0-9_]*$/.test(na
 // v14 reads models from host.json; harness.json `models` holds only a repository's own choices.
 const MODELS_TEMPLATE = 'templates/harness-models.json';
 
+const REGION_TEXT_MAX = 160;
+/** A refused binding's source as one line (a newline as \n), cut to 160 characters with `...` when longer. */
+export const regionText = (source) => {
+  const s = String(source ?? '').replace(/\r?\n/g, '\\n');
+  return s.length > REGION_TEXT_MAX ? `${s.slice(0, REGION_TEXT_MAX)}...` : s;
+};
+const atLine = (path, line) => (line ? `${path}:${line}` : path);
+
 // The `hosts` object of a models file's text; throws when the text does not parse or holds none.
 function hostsOf(text) {
   const data = JSON.parse(text);
@@ -117,15 +125,17 @@ function readText(file) {
 /**
  * The bindings plan for the install at `top`. See the spec of slice 05a for each list.
  * aliasOf(module, NAME) -> a dotted field ('dirs.steps') or null; validate(obj) -> errors[] (null: skip).
+ * A [B] binding extract.mjs refused (unparsed) is hand-bound by `existing` (handBound), blocks when v14
+ * reads it and `existing` does not bind it, or is unread when v14 does not read it; a thing in a region
+ * with no name is a localLines entry. Each of the three lists carries the install's full `source`.
  */
-export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host, project, accept = [], existing = null, validate = null }) {
+export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host, project, existing = null, validate = null }) {
   const m = manifest && manifest.manifest && manifest.file ? manifest.manifest : manifest;
   const alias = typeof aliasOf === 'function' ? aliasOf : () => null;
-  const accepted = new Set(accept || []);
   const out = {
-    harnessJson: null, carried: [], defaults: [], functions: [], localFixes: [], unparsed: [], stray: [], conflicts: [],
+    harnessJson: null, carried: [], defaults: [], localFixes: [], unparsed: [], stray: [], conflicts: [],
     unknownTemplates: [], retired: [], retiredNames: [], edited: [], missing: [], keptExisting: [], blocked: [],
-    dropped: [], models: [], modelsRetired: [],
+    dropped: [], models: [], modelsRetired: [], handBound: [], unread: [], localLines: [],
   };
   const templateOf = new Map(); // module -> the template its runtime default is read from
   const observations = []; // one per value read: {module, name, value, path, line?, field?, cls, reason?, note?}
@@ -148,18 +158,20 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     }
     if (template === MODELS_TEMPLATE) {
       // the file is deleted by the files plan; a key it holds that differs from the runtime's is carried
+      // DEC-67: v14 reads models, so a models file it cannot read is bound by hand or blocks
+      const source = text.replace(/\s+$/, '');
       let hosts;
       try {
         hosts = hostsOf(text);
       } catch (error) {
-        out.unparsed.push({ module: 'harness-models', path, line: null, name: 'hosts', error: String(error && error.message), field: 'models' });
+        out.unparsed.push({ module: 'harness-models', path, line: null, name: 'hosts', error: String(error && error.message), field: 'models', source, read: true });
       }
       if (hosts) {
         const rtText = readText(join(runtimeDir, MODELS_TEMPLATE));
         const rt = rtText === null ? {} : hostsOf(rtText);
         for (const [h, keys] of Object.entries(hosts)) {
           if (!isObject(keys)) {
-            out.unparsed.push({ module: 'harness-models', path, line: null, name: 'hosts', error: `hosts.${h} is not an object`, field: 'models' });
+            out.unparsed.push({ module: 'harness-models', path, line: null, name: 'hosts', error: `hosts.${h} is not an object`, field: 'models', source, read: true });
             continue;
           }
           for (const [k, raw] of Object.entries(keys)) {
@@ -205,10 +217,16 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     }
 
     const now14 = existsSync(join(runtimeDir, template)) ? runtimeOf(template, kind, module) : null;
+    // DEC-67: `read`, whether v14's runtime reads module.NAME; a file whose template is gone reads nothing
+    const reads = (name) => now14 !== null && (has(now14.values, name) || has(now14.functions, name) || (name === 'gates' && now14.gates !== null));
+    for (const u of ext.unparsed) {
+      out.unparsed.push({ module, path, line: u.line, name: u.name, error: u.error, source: u.source, ...(u.refused ? { refused: true } : {}), read: reads(u.name) });
+    }
+    for (const l of ext.lines) out.localLines.push({ module, path, line: l.line, why: l.why, source: l.source });
     if (!now14) {
       const values = jsonOf(ext.values);
       if (ext.gates !== null) values.gates = jsonOf(ext.gates);
-      out.retired.push({ path, template, values, functions: Object.keys(ext.functions) });
+      out.retired.push({ path, template, values });
       continue;
     }
 
@@ -233,17 +251,7 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
       observations.push(obs);
     }
 
-    // function bindings: never carried (N10)
-    for (const [name, source] of Object.entries(ext.functions)) {
-      const h = sha256(source);
-      const line = lineOf(lines, ext.regions, kind, name);
-      if (at && has(at.functions, name) && at.functions[name] === h) out.defaults.push({ module, name, path, line, reason: 'install-time default', function: true });
-      else if (has(now14.functions, name) && sha256(now14.functions[name]) === h) out.defaults.push({ module, name, path, line, reason: 'equals the runtime default', function: true });
-      else out.functions.push({ module, name, path, line });
-    }
-
     if (at && maskedSha(text, kind) !== at.maskedSha) out.localFixes.push({ path, template });
-    for (const u of ext.unparsed) out.unparsed.push({ module, path, line: u.line, name: u.name, error: u.error });
     for (const line of ext.stray) out.stray.push({ path, line });
   }
 
@@ -355,15 +363,29 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     for (const c of arrays) c.aliasSplit = { field: 'mainline', value };
   }
 
-  // unparsed: resolved by `existing` or by `accept`
+  // unparsed (DEC-65, DEC-67): a binding v14 reads is bound by hand in `existing` or blocks; one it does not
+  // read never blocks. A whole-file throw (no name) stays one blocker.
   for (const u of out.unparsed) {
-    const key = keyOf(u.module, u.name === null || u.name === undefined ? `line${u.line}` : u.name);
-    u.key = key;
-    if (u.field ? existing && getPath(existing, fieldParts(u.field)) !== undefined : u.name && existingFor(u.module, u.name) !== undefined) u.resolved = 'existing';
-    else if (accepted.has(key)) u.resolved = 'accept';
-    else {
+    if (u.name === null || u.name === undefined) {
+      u.key = u.module;
       u.resolved = null;
-      out.blocked.push(`unparsed ${key} at ${u.path}${u.line ? `:${u.line}` : ''}: ${u.error}`);
+      out.blocked.push(`unparsed ${u.module} at ${atLine(u.path, u.line)}: ${u.error}`);
+      continue;
+    }
+    const key = keyOf(u.module, u.name);
+    u.key = key;
+    const why = u.error;
+    if (!u.read) {
+      u.resolved = 'unread';
+      out.unread.push({ module: u.module, name: u.name, path: u.path, line: u.line, why, source: u.source });
+    } else if (u.field ? existing && getPath(existing, fieldParts(u.field)) !== undefined : existingFor(u.module, u.name) !== undefined) {
+      u.resolved = 'existing';
+      const own = existing && typeof existing === 'object' && getPath(existing, ['bindings', u.module, u.name]) !== undefined;
+      const field = u.field || (own ? `bindings.${u.module}.${u.name}` : fieldFor(u.module, u.name));
+      out.handBound.push({ module: u.module, name: u.name, field, path: u.path, line: u.line, why, source: u.source });
+    } else {
+      u.resolved = null;
+      out.blocked.push(`bind ${key} by hand in .agents/harness.json: the install's code was ${regionText(u.source)} at ${atLine(u.path, u.line)}`);
     }
   }
 

@@ -12,6 +12,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { pathToFileURL } = require('url');
 const { test } = require('node:test');
+const { isDeepStrictEqual } = require('node:util');
 
 const ROOT = path.join(__dirname, '..', '..');
 const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
@@ -95,8 +96,9 @@ test('JS form 1: a [B] block from the start marker to the end marker', async () 
   ].join('\n');
   assert.deepStrictEqual(findRegions(text, 'js'), [{ start: 3, end: 9, form: 'block' }]);
   const x = extractBindings(text, { kind: 'js' });
-  assert.deepStrictEqual(x.values, { LEDGER: 'docs/ledger.md', SLOTS: [1, 2, 3], TOTAL: 6 });
-  assert.deepStrictEqual(x.unparsed, []);
+  assert.deepStrictEqual(x.values, { LEDGER: 'docs/ledger.md', SLOTS: [1, 2, 3] });
+  assert.deepStrictEqual(x.unparsed, [{ name: 'TOTAL', line: 9, source: 'const TOTAL = SLOTS.length * 2; // refers to an earlier binding', error: 'not a literal value', refused: true }],
+    'an expression over an earlier binding is refused by strictB, never evaluated');
   assert.deepStrictEqual(x.stray, []);
   assert.strictEqual(x.gates, null);
 });
@@ -134,7 +136,7 @@ test('JS form 2: one declaration line with a trailing [B] marker, env defaults r
   assert.deepStrictEqual(x.stray, [], 'header prose that mentions [B] mid-line is neither a region nor stray');
 });
 
-test('JS form 3: a comment that starts with [B], more comments, one declaration that may span lines and hold functions', async () => {
+test('JS form 3: a comment that starts with [B], more comments, one declaration that may span lines; one that holds a function is refused', async () => {
   const { extractBindings, findRegions } = await load('extract.mjs');
   const text = [
     "import { basename } from 'node:path';",
@@ -158,8 +160,10 @@ test('JS form 3: a comment that starts with [B], more comments, one declaration 
   const x = extractBindings(text, { kind: 'js' });
   assert.deepStrictEqual(x.values, { MAINLINE: ['main', 'ledger'] });
   assert.ok(!('EXTRA_RULES' in x.values), 'a value holding a function never lands in values');
-  assert.ok(x.functions.EXTRA_RULES.startsWith('[') && x.functions.EXTRA_RULES.includes("name: 'ledger-dev'"));
-  assert.ok(x.functions.EXTRA_RULES.endsWith(']'), 'the whole value source, without the semicolon');
+  assert.deepStrictEqual(x.functions, {}, 'strictB refuses a function: no function binding comes out');
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['EXTRA_RULES', 9, 'holds a function', true]]);
+  assert.strictEqual(x.unparsed[0].source, text.split('\n').slice(8, 15).join('\n'), 'the whole declaration text, never cut');
+  assert.deepStrictEqual(x.lines, []);
 });
 
 test('JS v14 form: b(module, NAME, default) and Number(process.env.X ?? b(...)) read the default', async () => {
@@ -177,7 +181,7 @@ test('JS v14 form: b(module, NAME, default) and Number(process.env.X ?? b(...)) 
   assert.deepStrictEqual(other.unparsed.map((u) => u.name), ['LEDGER_DIR', 'WARN', 'RULES'], 'another module name is unparsed');
 });
 
-test('JS: a value that cannot be evaluated goes to unparsed, never out of the function; stray markers are listed', async () => {
+test('JS: a value strictB refuses goes to unparsed, a statement with no name to lines; stray markers are listed', async () => {
   const { extractBindings } = await load('extract.mjs');
   const text = [
     '// ---- [B] project bindings',
@@ -197,11 +201,83 @@ test('JS: a value that cannot be evaluated goes to unparsed, never out of the fu
   ].join('\n');
   const x = extractBindings(text, { kind: 'js' });
   assert.deepStrictEqual(x.values, { AFTER: 2 });
-  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line]), [['FROM_IMPORT', 2], ['LOOP', 3], ['notADeclaration', 4]],
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.refused]), [['FROM_IMPORT', 2, true], ['LOOP', 3, true]]);
+  assert.strictEqual(x.unparsed[0].error, 'holds a function');
+  assert.strictEqual(x.unparsed[1].error, 'holds a function');
+  assert.deepStrictEqual(x.lines, [{ line: 4, source: text.split('\n').slice(3, 7).join('\n'), why: 'not a const declaration' }],
     'a function in a block is one entry, its inner declarations are not read');
-  assert.match(x.unparsed[0].error, /HOSTS/);
-  assert.match(x.unparsed[1].error, /timed out/i);
   assert.deepStrictEqual(x.stray, [11, 13, 14]);
+});
+
+// DEC-57: the routes by which an install's [B] text reached the reading process's Function.
+const RE_CORE = '[/^src\\/core\\//]';
+const ESCAPES = [
+  ['b-ctor-caught', 'b.constructor', true],
+  ['b-ctor', 'b.constructor', false],
+  ['process-ctor-caught', 'process.constructor.constructor', true],
+  ['process-env-ctor-caught', 'process.env.constructor.constructor', true],
+  ['b-proto-ctor-caught', 'Object.getPrototypeOf(b).constructor', true],
+  ['array-ctor-caught', '[].constructor.constructor', true],
+];
+const block = (...decl) => ['// ---- [B] project bindings', ...decl, '// ---- end [B]', 'export const MECH = 1;'].join('\n');
+
+test('DEC-57: no escape route in a [B] region runs host code; each is refused', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const ran = [];
+  const notRefused = [];
+  for (const [id, route, caught] of ESCAPES) {
+    const marker = `__fx4a_ran_${id.replace(/-/g, '_')}`;
+    const code = `${route}('globalThis.${marker} = 1')()`;
+    const line = caught
+      ? `export const CRITICAL = (() => { try { ${code}; } catch (e) { e; } return ${RE_CORE}; })();`
+      : `export const CRITICAL = (${code}, ${RE_CORE});`;
+    delete globalThis[marker];
+    let x = null;
+    try {
+      x = extractBindings(block(line), { kind: 'js', module: 'review-gate-core' });
+    } catch {
+      // a throw is no host run; the refusal check below names it
+    }
+    if (globalThis[marker]) ran.push(id);
+    delete globalThis[marker];
+    const refused = x !== null && isDeepStrictEqual(x.values, {})
+      && isDeepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.source, u.refused]), [['CRITICAL', 2, line, true]]);
+    if (!refused) notRefused.push(id);
+  }
+  assert.deepStrictEqual(ran, [], 'routes whose code ran in this process');
+  assert.deepStrictEqual(notRefused, [], 'routes not refused');
+});
+
+test('DEC-66: a b() call that names another module is refused', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const x = extractBindings(block("export const X = b('other', 'X', 1);"), { kind: 'js', module: 'mine' });
+  assert.deepStrictEqual(x.values, {});
+  assert.deepStrictEqual(x.unparsed, [{ name: 'X', line: 2, source: "export const X = b('other', 'X', 1);", error: 'b() names module other, not mine', refused: true }]);
+  assert.deepStrictEqual(extractBindings(block("export const X = b('mine', 'X', 1);"), { kind: 'js', module: 'mine' }).values, { X: 1 });
+});
+
+test('a function statement and a stray expression in a region land in lines, not unparsed', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const text = block('run();', 'export function helper() {', '  return 1;', '}', "export const KEPT = 'kept';");
+  const x = extractBindings(text, { kind: 'js', module: 'shop' });
+  assert.deepStrictEqual(x.values, { KEPT: 'kept' });
+  assert.deepStrictEqual(x.unparsed, []);
+  assert.deepStrictEqual(x.lines, [
+    { line: 2, source: 'run();', why: 'not a const declaration' },
+    { line: 3, source: 'export function helper() {\n  return 1;\n}', why: 'not a const declaration' },
+  ]);
+});
+
+test('the two fx6 variants a closure trusted are refused on the strict side, with no value', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  for (const line of [
+    'export const CRITICAL = ({ import: [/^src\\/core\\//] }).import;',
+    "export const CRITICAL = (typeof process.versions === 'undefined' ? [/^src\\/core\\//] : []);",
+  ]) {
+    const x = extractBindings(block(line), { kind: 'js', module: 'review-gate-core' });
+    assert.ok(!('CRITICAL' in x.values), `${line}: a value`);
+    assert.deepStrictEqual(x.unparsed, [{ name: 'CRITICAL', line: 2, source: line, error: 'not a literal value', refused: true }], line);
+  }
 });
 
 test('toCarried: RegExp -> {re, flags}, deep; other values as they are', async () => {

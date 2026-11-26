@@ -188,7 +188,7 @@ test('an untouched value is a default; an untouched install carries nothing', as
   assert.deepStrictEqual([reg.value, reg.reason], ['.claude/registry.md', 'install-time default']);
   assert.deepStrictEqual(p.carried, []);
   assert.deepStrictEqual(p.harnessJson, { schema: 1, project: 'shop', home: 'mac', runtime: 'current' });
-  for (const k of ['functions', 'localFixes', 'unparsed', 'stray', 'conflicts', 'unknownTemplates', 'retired', 'retiredNames', 'edited', 'missing', 'keptExisting', 'blocked']) {
+  for (const k of ['localFixes', 'unparsed', 'stray', 'conflicts', 'unknownTemplates', 'retired', 'retiredNames', 'edited', 'missing', 'keptExisting', 'blocked', 'handBound', 'unread', 'localLines']) {
     assert.deepStrictEqual(p[k], [], k);
   }
 });
@@ -220,48 +220,122 @@ test('a mechanism line edit is a local fix', async () => {
   assert.deepStrictEqual(p.blocked, []);
 });
 
-test('an unparsed value blocks; accept or existing resolves it', async () => {
+const SR = '.claude/hooks/session-resume.mjs';
+const REGISTRY_CWD = { 'templates/session-resume.mjs': (t) => once(t, "export const REGISTRY = '.claude/registry.md';", 'export const REGISTRY = process.cwd();') };
+// The line of `top`'s `rel` that starts with `start`: [1-based line, its text].
+const lineAt = (top, rel, start) => {
+  const ls = fs.readFileSync(path.join(top, rel), 'utf8').split('\n');
+  const i = ls.findIndex((l) => l.startsWith(start));
+  assert.ok(i >= 0, `${rel}: no line starts with ${start}`);
+  return [i + 1, ls[i]];
+};
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+
+test('an unparsed value v14 reads blocks; existing binds it by hand (DEC-65)', async () => {
   const tpl = templates();
   if (!tpl) return;
   const { formatPlan } = await load('report.mjs');
   const { readManifest } = await load('manifest.mjs');
-  const top = makeInstall(tpl, { edit: { 'templates/session-resume.mjs': (t) => once(t, "export const REGISTRY = '.claude/registry.md';", 'export const REGISTRY = process.cwd();') } });
+  const top = makeInstall(tpl, { edit: REGISTRY_CWD });
+  const [line, source] = lineAt(top, SR, 'export const REGISTRY = ');
   const p = await plan(top);
-  assert.deepStrictEqual(p.unparsed.map((u) => [u.module, u.name, u.path, u.resolved]), [['session-resume', 'REGISTRY', '.claude/hooks/session-resume.mjs', null]]);
+  assert.deepStrictEqual(p.unparsed.map((u) => [u.module, u.name, u.path, u.line, u.resolved, u.refused, u.read]), [['session-resume', 'REGISTRY', SR, line, null, true, true]]);
   assert.strictEqual(p.blocked.length, 1);
-  assert.match(p.blocked[0], /^unparsed session-resume\.REGISTRY at \.claude\/hooks\/session-resume\.mjs:\d+: /);
+  assert.match(p.blocked[0], /^bind session-resume\.REGISTRY by hand in \.agents\/harness\.json: the install's code was export const REGISTRY = process\.cwd\(\);/);
+  assert.match(p.blocked[0], new RegExp(`^bind session-resume\\.REGISTRY by hand in \\.agents/harness\\.json: the install's code was ${esc(source)} at \\.claude/hooks/session-resume\\.mjs:${line}$`));
+  const localfix = 'MIGRATE bindings LOCALFIX .claude/hooks/session-resume.mjs REGISTRY (not a literal value)';
   const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
   assert.strictEqual(r.ready, false);
+  assert.ok(r.lines.includes(localfix), r.lines.join('\n'));
   assert.strictEqual(r.lines[r.lines.length - 2], `MIGRATE bindings FAIL ${p.blocked[0]}`);
   assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${p.blocked[0]}`);
 
-  const byAccept = await plan(top, { accept: ['session-resume.REGISTRY'] });
-  assert.deepStrictEqual(byAccept.blocked, []);
-  assert.strictEqual(byAccept.unparsed[0].resolved, 'accept');
   const byExisting = await plan(top, { existing: { registry: 'qzx/registry.md' } });
   assert.deepStrictEqual(byExisting.blocked, []);
   assert.strictEqual(byExisting.unparsed[0].resolved, 'existing');
   assert.strictEqual(byExisting.harnessJson.registry, 'qzx/registry.md');
+  assert.deepStrictEqual(byExisting.handBound, [{ module: 'session-resume', name: 'REGISTRY', field: 'registry', path: SR, line, why: 'not a literal value', source }]);
   const ok = formatPlan({ manifest: readManifest(top), bindings: byExisting, files: null });
-  assert.ok(ok.lines.includes(`MIGRATE bindings DIFF session-resume.REGISTRY unparsed at .claude/hooks/session-resume.mjs:${p.unparsed[0].line}, resolved by existing`), ok.lines.join('\n'));
+  assert.ok(ok.lines.includes(localfix), ok.lines.join('\n'));
+  assert.ok(ok.lines.includes(`MIGRATE bindings DIFF session-resume.REGISTRY unparsed at .claude/hooks/session-resume.mjs:${line}, resolved by existing`), ok.lines.join('\n'));
   assert.strictEqual(ok.lines[ok.lines.length - 1], 'MIGRATE READY');
 });
 
-test('a function binding with a changed body is listed in functions, never carried', async () => {
+test('a function binding v14 reads blocks unless existing binds it by hand (DEC-57, DEC-65)', async () => {
   const tpl = templates();
   if (!tpl) return;
   const { formatPlan } = await load('report.mjs');
-  const history = await historyWith(tpl, 'templates/session-resume.mjs', (e) => { e.functions.MAX_BYTES = sha256('() => 4000'); });
-  const asFunction = (body) => ({ 'templates/session-resume.mjs': (t) => once(t, 'export const MAX_BYTES = 4000;', `export const MAX_BYTES = ${body};`) });
-  const same = await plan(makeInstall(tpl, { edit: asFunction('() => 4000') }), { history });
-  assert.deepStrictEqual(same.functions, []);
-  assert.strictEqual(find(same.defaults, 'session-resume', 'MAX_BYTES').reason, 'install-time default');
-  const changed = await plan(makeInstall(tpl, { edit: asFunction('() => 987654') }), { history });
-  assert.deepStrictEqual(changed.functions.map((f) => [f.module, f.name, f.path]), [['session-resume', 'MAX_BYTES', '.claude/hooks/session-resume.mjs']]);
-  assert.strictEqual(find(changed.carried, 'session-resume', 'MAX_BYTES'), undefined);
-  assert.deepStrictEqual(changed.blocked, []);
-  const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: changed, files: null });
-  assert.ok(r.lines.includes('MIGRATE bindings DIFF session-resume.MAX_BYTES function'), r.lines.join('\n'));
+  const top = makeInstall(tpl, { edit: { 'templates/session-resume.mjs': (t) => once(t, 'export const MAX_BYTES = 4000;', 'export const MAX_BYTES = () => 987654;') } });
+  const [line, source] = lineAt(top, SR, 'export const MAX_BYTES = ');
+  const p = await plan(top);
+  assert.deepStrictEqual(p.unparsed.map((u) => [u.name, u.error, u.read, u.resolved]), [['MAX_BYTES', 'holds a function', true, null]]);
+  assert.deepStrictEqual(p.blocked, [`bind session-resume.MAX_BYTES by hand in .agents/harness.json: the install's code was ${source} at ${SR}:${line}`]);
+  assert.strictEqual(find(p.carried, 'session-resume', 'MAX_BYTES'), undefined);
+  assert.strictEqual(p.functions, undefined, 'no function list: no function binding comes out of extract');
+  const bound = await plan(top, { existing: { bindings: { 'session-resume': { MAX_BYTES: 987654 } } } });
+  assert.deepStrictEqual(bound.blocked, []);
+  assert.deepStrictEqual(bound.handBound, [{ module: 'session-resume', name: 'MAX_BYTES', field: 'bindings.session-resume.MAX_BYTES', path: SR, line, why: 'holds a function', source }]);
+  const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: bound, files: null });
+  assert.ok(r.lines.includes(`MIGRATE bindings LOCALFIX ${SR} MAX_BYTES (holds a function)`), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => l.endsWith(' function')), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+
+  // command-guard's function rules, as an old install wrote them
+  const rules = [
+    'export const EXTRA_RULES = [',
+    '  {',
+    "    name: 'no-db-reset',",
+    "    test: ({ argv }) => basename(argv[0] || '') === 'npx' && argv.includes('db-reset'),",
+    "    reason: 'a database reset drops the shared dev data: ask the owner to run it',",
+    '  },',
+    '];',
+  ].join('\n');
+  const guard = makeInstall(tpl, { extra: [{ path: '.claude/hooks/command-guard.mjs', template: CMD_GUARD, edit: (t) => once(t, 'export const EXTRA_RULES = [];', rules) }] });
+  const [gl] = lineAt(guard, '.claude/hooks/command-guard.mjs', 'export const EXTRA_RULES = ');
+  const g = await plan(guard);
+  assert.deepStrictEqual(g.blocked, [`bind command-guard.EXTRA_RULES by hand in .agents/harness.json: the install's code was ${rules.replace(/\n/g, '\\n').slice(0, 160)}... at .claude/hooks/command-guard.mjs:${gl}`]);
+  const data = [{ name: 'no-db-reset', re: '(^|[\\s;&|])npx\\s+(\\S+\\s+)*db-reset(\\s|$)', reason: 'a database reset drops the shared dev data: ask the owner to run it' }];
+  const gb = await plan(guard, { existing: { schema: 1, bindings: { 'command-guard': { EXTRA_RULES: data } } } });
+  assert.deepStrictEqual(gb.blocked, []);
+  assert.deepStrictEqual(gb.handBound.map((h) => [h.module, h.name, h.field, h.line, h.why, h.source]), [['command-guard', 'EXTRA_RULES', 'bindings.command-guard.EXTRA_RULES', gl, 'holds a function', rules]]);
+  assert.deepStrictEqual(gb.harnessJson.bindings, { 'command-guard': { EXTRA_RULES: data } });
+});
+
+test('the rollout shape: an existing that holds only schema and bindings keeps every carried field (DEC-66)', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const others = {
+    'templates/harness-guard.sh': (t) => once(t, ID_DEFAULT, "ID_PATTERN='QZX-[0-9][0-9][0-9]'"),
+    'templates/scripts/lib/unit-step-core.mjs': (t) => once(t, "export const STEPS_DIR = 'docs/plans';", "export const STEPS_DIR = 'qzx/unit-steps';"),
+  };
+  const plain = await plan(makeInstall(tpl, { edit: others }));
+  assert.deepStrictEqual(plain.blocked, []);
+  const top = makeInstall(tpl, { edit: { ...others, ...REGISTRY_CWD } });
+  const p = await plan(top, { existing: { schema: 1, bindings: { 'session-resume': { REGISTRY: 'x/registry.md' } } } });
+  assert.deepStrictEqual(p.blocked, []);
+  assert.deepStrictEqual(p.harnessJson, { ...plain.harnessJson, bindings: { 'session-resume': { REGISTRY: 'x/registry.md' } } });
+  assert.deepStrictEqual(Object.keys(p.harnessJson).slice(0, 4), ['schema', 'project', 'home', 'runtime']);
+  assert.deepStrictEqual(p.handBound.map((h) => [h.module, h.name, h.field]), [['session-resume', 'REGISTRY', 'bindings.session-resume.REGISTRY']]);
+});
+
+test('a refused binding v14 does not read never blocks: unread, a LOCALFIX line and a checklist item (DEC-67)', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { checklist } = await load('checklist.mjs');
+  const top = makeInstall(tpl, { edit: { 'templates/session-resume.mjs': (t) => once(t, "export const MAIN = 'main';", "export const OLD_HELPER = process.cwd(); // [B] an old helper\nexport const MAIN = 'main';") } });
+  const [line, source] = lineAt(top, SR, 'export const OLD_HELPER = ');
+  const p = await plan(top);
+  assert.deepStrictEqual(p.blocked, []);
+  assert.deepStrictEqual(p.unparsed.map((u) => [u.name, u.read, u.resolved]), [['OLD_HELPER', false, 'unread']]);
+  assert.deepStrictEqual(p.unread, [{ module: 'session-resume', name: 'OLD_HELPER', path: SR, line, why: 'not a literal value', source }]);
+  const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: p, files: null });
+  assert.ok(r.lines.includes(`MIGRATE bindings LOCALFIX ${SR} OLD_HELPER (not a literal value; v14 does not read session-resume.OLD_HELPER)`), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => l.includes('OLD_HELPER') && / (DIFF|FAIL) /.test(l)), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+  const ls = checklist({ plan: { bindings: p, files: {} }, top, snapshotDir: '/snap', runtimeDir: '/rt' });
+  assert.ok(ls.includes(`MIGRATE checklist unread session-resume.OLD_HELPER at ${SR}:${line} (not a literal value): v14 does not read it; re-create it as a project rule, or let v14 stand; name session-resume.OLD_HELPER on the project page`), ls.join('\n'));
+  assert.strictEqual(JSON.parse(JSON.stringify(p)).unread[0].source, source, 'the full source survives into the plan as JSON');
 });
 
 test('two copies of one template with different values are a conflict; equal copies give one item', async () => {
@@ -1007,22 +1081,28 @@ test('models: a changed choice is carried, an old key is retired, a missing host
   assert.deepStrictEqual(Object.keys(p.harnessJson), ['schema', 'project', 'home', 'runtime', 'models']);
 });
 
-test('models: an unparsable file blocks with an unparsed line; accept resolves it', async () => {
+test('models: an unparsable file blocks; existing models resolve it', async () => {
   const tpl = templates();
   if (!tpl) return;
   const { formatPlan } = await load('report.mjs');
   const { readManifest } = await load('manifest.mjs');
   const top = modelsInstall(tpl, '{ not json\n');
   const p = await plan(top);
-  assert.deepStrictEqual(p.unparsed.map((u) => [u.path, u.resolved]), [['.agents/harness-models.json', null]]);
-  assert.strictEqual(p.blocked.length, 1);
-  assert.match(p.blocked[0], /^unparsed harness-models\.hosts at \.agents\/harness-models\.json: /);
+  assert.deepStrictEqual(p.unparsed.map((u) => [u.path, u.resolved, u.read]), [['.agents/harness-models.json', null, true]]);
+  assert.deepStrictEqual(p.blocked, ["bind harness-models.hosts by hand in .agents/harness.json: the install's code was { not json at .agents/harness-models.json"]);
   const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
   assert.ok(r.lines.includes(`MIGRATE bindings FAIL ${p.blocked[0]}`), r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => l.startsWith('MIGRATE bindings LOCALFIX .agents/harness-models.json hosts (')), r.lines.join('\n'));
   assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${p.blocked[0]}`);
-  assert.deepStrictEqual((await plan(top, { accept: ['harness-models.hosts'] })).blocked, []);
+  const main = { model: 'qzx-model', effort: 'high' };
+  const bound = await plan(top, { existing: { models: { claude: { main } } } });
+  assert.deepStrictEqual(bound.blocked, []);
+  assert.deepStrictEqual(bound.handBound.map((h) => [h.module, h.name, h.field, h.path, h.line]), [['harness-models', 'hosts', 'models', '.agents/harness-models.json', null]]);
+  assert.deepStrictEqual(bound.harnessJson.models, { claude: { main } });
   const noHosts = await plan(modelsInstall(tpl, '{"schema": 1}\n'));
-  assert.match(noHosts.blocked[0], /^unparsed harness-models\.hosts at \.agents\/harness-models\.json: no hosts object$/);
+  assert.deepStrictEqual(noHosts.blocked, ['bind harness-models.hosts by hand in .agents/harness.json: the install\'s code was {"schema": 1} at .agents/harness-models.json']);
+  const nr = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: noHosts, files: null });
+  assert.ok(nr.lines.includes('MIGRATE bindings LOCALFIX .agents/harness-models.json hosts (no hosts object)'), nr.lines.join('\n'));
 });
 
 test('unit-stack: a stack_* body is bound as UPPER_SNAKE and the loader takes it', async () => {

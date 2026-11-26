@@ -4,6 +4,7 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OWN_AGENTS } from '../install/copy.mjs';
+import { regionText } from './bindings-plan.mjs';
 
 export const PAGE = '.agents/skills/task-runner/SKILL.md';
 export const PROCESS = '.agents/skills/task-runner/process.md';
@@ -86,12 +87,15 @@ export function checklist({ plan, top, snapshotDir, runtimeDir, accepted = [] } 
     item(`localfix diff ${old(x.path)} ${join(runtimeDir, ...String(x.template).split('/'))}`);
   }
 
-  for (const x of list(b.functions)) {
-    item(`function ${x.module}.${x.name} at ${at(x.path, x.line)}: not carried; its old body is in ${old(x.path)}`);
+  // DEC-65 to DEC-67: what migrate refused to read in the old [B] regions
+  for (const x of list(b.handBound)) {
+    item(`hand-bound ${x.module}.${x.name} in .agents/harness.json (${x.field}): the install's code was ${regionText(x.source)} at ${at(x.path, x.line)}`);
   }
-  for (const u of list(b.unparsed)) {
-    if (u.resolved !== 'accept') continue;
-    item(`unparsed ${u.key || `${u.module}.${u.name}`} at ${at(u.path, u.line)} accepted: not carried; the old copy is ${old(u.path)}`);
+  for (const x of list(b.unread)) {
+    item(`unread ${x.module}.${x.name} at ${at(x.path, x.line)} (${x.why}): v14 does not read it; re-create it as a project rule, or let v14 stand; name ${x.module}.${x.name} on the project page`);
+  }
+  for (const x of list(b.localLines)) {
+    item(`localfix ${at(x.path, x.line)} (${x.why}): ${regionText(x.source)}; name ${at(x.path, x.line)} on the project page`);
   }
   for (const x of list(b.edited)) {
     item(`edited ${x.path}: its edit after install is gone with the copy; the old copy is ${old(x.path)}`);
@@ -100,7 +104,7 @@ export function checklist({ plan, top, snapshotDir, runtimeDir, accepted = [] } 
     item(`retired ${x.module}.${x.name} from ${x.template}: not carried: ${JSON.stringify(x.value)}`);
   }
   for (const x of list(b.retired)) {
-    const names = [...Object.keys(x.values || {}), ...list(x.functions)];
+    const names = Object.keys(x.values || {});
     item(`retired ${x.path} template ${x.template}: nothing carried${names.length ? `: ${names.join(', ')}` : ''}`);
   }
   for (const d of list(accepted)) {

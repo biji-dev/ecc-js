@@ -484,8 +484,8 @@ async function main() {
     const r = await migrate(H2, t, ['--dry-run']);
     assert.strictEqual(r.status, 1, r.stdout + r.stderr);
     const out = linesOf(r.stdout);
-    assert.match(out[out.length - 1], /^MIGRATE BLOCKED unparsed /);
-    const fail = out.find((l) => l.startsWith('MIGRATE bindings FAIL unparsed '));
+    assert.match(out[out.length - 1], /^MIGRATE BLOCKED bind unit-step-core\.STEPS_DIR by hand in \.agents\/harness\.json: the install's code was /);
+    const fail = out.find((l) => l.startsWith('MIGRATE bindings FAIL bind unit-step-core.STEPS_DIR by hand in '));
     assert.ok(fail, r.stdout);
     const key = fail.split(' ')[4];
     assert.strictEqual(key, 'unit-step-core.STEPS_DIR');

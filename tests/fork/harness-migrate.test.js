@@ -261,7 +261,7 @@ function bindTemplate(rel, text, ctx) {
     }
     case 'command-guard.mjs': {
       t = once(t, 'export const EXTRA_RULES = [];', EXTRA_RULES_TEXT, rel);
-      oracle.functionBindings.push('command-guard.EXTRA_RULES');
+      oracle.handBound.push('command-guard.EXTRA_RULES');
       if (trunk) {
         t = once(t, "export const MAINLINE = ['main', 'master'];", `export const MAINLINE = ['${p.mainline}'];`, rel);
         bind('command-guard', 'MAINLINE', [p.mainline]);
@@ -587,7 +587,7 @@ function buildFixture({ dir, shape, project, repoRoot = defaultRepoRoot() }) {
   const stepsDir = 'docs/units';
   const oracle = {
     shape, project: p.project, repo: 'repo', skillVersion: s.version, templateCommit: s.commit, mainline: p.mainline,
-    unitBranch: p.branch, bindings: {}, gates: [], functionBindings: [], localFixes: [], editedBindingsAfterInstall: [],
+    unitBranch: p.branch, bindings: {}, gates: [], handBound: [], localFixes: [], editedBindingsAfterInstall: [],
     ownHooks: {}, settingsRemove: [], settingsKeep: [], heldRows: [], kept: [], provided: [],
   };
   const ctx = { s, p, shape, oracle, stepsDir };
@@ -835,7 +835,7 @@ function tmpDir(tag) {
 }
 
 const STUBS = ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push'];
-const CLI_LINE = /^MIGRATE \S+ (OK|DIFF|FAIL|SKIP|REWRITE|KEEP|ADD|CARRY)( |$)|^MIGRATE READY$/;
+const CLI_LINE = /^MIGRATE \S+ (OK|DIFF|FAIL|SKIP|REWRITE|KEEP|ADD|CARRY|LOCALFIX)( |$)|^MIGRATE READY$/;
 
 /** The CLI's environment: no NODE_*, no hook switch, no git location; HOME and HARNESS_HOME in temp dirs. */
 function cliEnv({ home, harnessHome }) {
@@ -869,14 +869,26 @@ async function installHome(harnessHome) {
   return rt;
 }
 
-/** A fresh fixture of `shape` with its own HOME and HARNESS_HOME. */
+// DEC-43 (2), DEC-65: the old install's function rule as data, bound by hand before migrating (the rollout shape)
+const EXTRA_RULES_DATA = [
+  { name: 'no-db-reset', re: '(^|[\\s;&|])npx\\s+(\\S+\\s+)*db-reset(\\s|$)', reason: 'a database reset drops the shared dev data: ask the owner to run it' },
+];
+const HAND_BOUND_JSON = { schema: 1, bindings: { 'command-guard': { EXTRA_RULES: EXTRA_RULES_DATA } } };
+
+/**
+ * A fresh fixture of `shape` with its own HOME and HARNESS_HOME. migrate refuses the old install's function
+ * rules (DEC-57), so the fixture commits .agents/harness.json binding command-guard.EXTRA_RULES first.
+ */
 async function setup(shape, tag) {
   const home = tmpDir(`${tag}-home`);
   const harnessHome = tmpDir(`${tag}-hh`);
   const { dir, expected } = buildFixture({ dir: tmpDir(`${tag}-fx`), shape, repoRoot: ROOT });
   const rt = await installHome(harnessHome);
   const env = cliEnv({ home, harnessHome });
-  return { dir, repo: join(dir, expected.repo), home, harnessHome, exp: expected, env, runtimeDir: rt.dir };
+  const fx = { dir, repo: join(dir, expected.repo), home, harnessHome, exp: expected, env, runtimeDir: rt.dir };
+  writeFileSync(join(fx.repo, '.agents/harness.json'), `${JSON.stringify(HAND_BOUND_JSON, null, 2)}\n`);
+  commitSetup(fx, 'bind command-guard.EXTRA_RULES by hand');
+  return fx;
 }
 
 /** `harness migrate <args>` from the installed copy, at the fixture's repo. -> {status, lines, out} */
@@ -986,16 +998,7 @@ async function judgmentHalf(fx, { pageLines }) {
     POINTER_BLOCK.end,
   ];
   writeFileSync(join(fx.repo, 'AGENTS.md'), `${kept}\n\n${pointer.join('\n')}\n`);
-
-  // DEC-43 (2): the owner rewrites the old install's function rule as data in harness.json
-  const harnessFile = join(fx.repo, '.agents/harness.json');
-  const obj = JSON.parse(readFileSync(harnessFile, 'utf8'));
-  if (!obj.bindings || typeof obj.bindings !== 'object') obj.bindings = {};
-  if (!obj.bindings['command-guard'] || typeof obj.bindings['command-guard'] !== 'object') obj.bindings['command-guard'] = {};
-  obj.bindings['command-guard'].EXTRA_RULES = [
-    { name: 'no-db-reset', re: '(^|[\\s;&|])npx\\s+(\\S+\\s+)*db-reset(\\s|$)', reason: 'a database reset drops the shared dev data: ask the owner to run it' },
-  ];
-  writeFileSync(harnessFile, `${JSON.stringify(obj, null, 2)}\n`);
+  // DEC-43 (2): the function rule is data in harness.json already, bound by hand before the dry run (setup)
 }
 
 // Shallow clone: every release commit the fixtures read must be here, else no case runs.
@@ -1029,12 +1032,25 @@ function registerCases() {
       // DEC-36: the dry run names the registration and writes no repos.json
       assert.strictEqual(last(dry, 2), `MIGRATE register ADD ${path.basename(fx.repo)}`, dry.out);
       assert.strictEqual(existsSync(join(fx.harnessHome, 'repos.json')), false);
+      // DEC-57, DEC-66: the old install's function rules are refused, a local fix the harness.json binding resolves
+      const guardLocalfix = 'MIGRATE bindings LOCALFIX .claude/hooks/command-guard.mjs EXTRA_RULES (holds a function)';
+      assert.ok(dry.lines.includes(guardLocalfix), dry.out);
+      assert.ok(dry.lines.some((l) => l.startsWith('MIGRATE bindings DIFF command-guard.EXTRA_RULES unparsed at .claude/hooks/command-guard.mjs:') && l.endsWith(', resolved by existing')), dry.out);
 
       // the bindings plan the CLI builds, as check-05a.mjs reads it against the oracle
       const aliasOf = (m, n) => (ALIASES[`${m}:${n}`] || ALIASES[n] || null)?.field ?? null;
       const man = readManifest(fx.repo);
       const plan = planBindings({
         top: fx.repo, manifest: man.manifest, history: loadHistory(), runtimeDir: fx.runtimeDir, aliasOf, host: 'mac', project: path.basename(fx.repo),
+        existing: JSON.parse(read(fx, '.agents/harness.json')),
+      });
+      assert.deepStrictEqual(plan.blocked, []);
+      assert.deepStrictEqual(plan.handBound.map((h) => `${h.module}.${h.name}`), exp.handBound);
+      const guardLines = read(fx, '.claude/hooks/command-guard.mjs').split('\n');
+      const handBoundItems = plan.handBound.map((h) => {
+        assert.strictEqual(h.source, EXTRA_RULES_TEXT, `${h.module}.${h.name}: the full source`);
+        const line = guardLines.findIndex((l) => l.startsWith('export const EXTRA_RULES = ')) + 1;
+        return `MIGRATE checklist hand-bound ${h.module}.${h.name} in .agents/harness.json (bindings.command-guard.EXTRA_RULES): the install's code was ${EXTRA_RULES_TEXT.replace(/\n/g, '\\n').slice(0, 160)}... at .claude/hooks/command-guard.mjs:${line}`;
       });
 
       // b. apply
@@ -1044,6 +1060,8 @@ function registerCases() {
       assert.strictEqual(last(apply), 'MIGRATE READY', apply.out);
       assert.strictEqual(last(apply, 2), `MIGRATE register ADD ${path.basename(fx.repo)}`, apply.out);
       assert.strictEqual(last(apply, 3), 'MIGRATE checklist run harness migrate --check', apply.out);
+      assert.ok(apply.lines.includes(guardLocalfix), apply.out);
+      for (const l of handBoundItems) assert.ok(apply.lines.includes(l), `${l}\n${apply.out}`);
       assert.deepStrictEqual(JSON.parse(readFileSync(join(fx.harnessHome, 'repos.json'), 'utf8')), {
         schema: 2, repos: [{ path: fx.repo, project: path.basename(fx.repo), home: 'mac' }],
       });
@@ -1182,9 +1200,10 @@ function registerCases() {
       const pre = migrate(fx, '--check');
       assert.strictEqual(pre.status, 1, pre.out);
       for (const l of pre.lines.filter((x) => x.startsWith('MIGRATE check FAIL '))) {
-        assert.match(l.slice('MIGRATE check FAIL '.length), /^(page |process\.md |AGENTS\.md|command-guard\.EXTRA_RULES: )/, l);
+        assert.match(l.slice('MIGRATE check FAIL '.length), /^(page |process\.md |AGENTS\.md)/, l);
       }
-      assert.ok(pre.lines.includes("MIGRATE check FAIL command-guard.EXTRA_RULES: the old install's function rules (no-db-reset) are not rewritten: set bindings.command-guard.EXTRA_RULES in .agents/harness.json (an empty list retires them)"), pre.out);
+      // the rules were bound as data before the dry run, so DEC-43's backstop already passes
+      assert.ok(pre.lines.includes("MIGRATE check OK project rules: the old install's function rules are rewritten as data"), pre.out);
       for (const what of [
         'bindings .agents/harness.json', 'manifest .agents/harness-manifest.json gone', 'stubs 4 current',
         'core.hooksPath .githooks', 'no harness copy left', 'no harness hook entry left',

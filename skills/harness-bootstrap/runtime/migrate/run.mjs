@@ -246,7 +246,7 @@ function worktreeMainline({ top, ctx, host }) {
     const m = readManifest(top);
     if (m) {
       const b = planBindings({
-        top, manifest: m.manifest, history: loadHistory(), runtimeDir: ctx.runtimeDir, aliasOf, host, project: projectOf(top, ctx.home, null), accept: [], existing: null, validate,
+        top, manifest: m.manifest, history: loadHistory(), runtimeDir: ctx.runtimeDir, aliasOf, host, project: projectOf(top, ctx.home, null), existing: null, validate,
       });
       return mainlineOf(b.harnessJson);
     }
@@ -517,7 +517,7 @@ export async function runMigrate({ mode, acceptFile = null, cwd = process.cwd(),
   try {
     const history = loadHistory();
     bindings = planBindings({
-      top, manifest: m.manifest, history, runtimeDir: ctx.runtimeDir, aliasOf, host, project, accept: [], existing, validate,
+      top, manifest: m.manifest, history, runtimeDir: ctx.runtimeDir, aliasOf, host, project, existing, validate,
     });
     files = planFiles({
       top,

@@ -1,5 +1,5 @@
 // harness-bootstrap migrate: the dry-run report (C6). It turns the bindings plan (bindings-plan.mjs) and the
-// files plan (files-plan.mjs, null until built) into `MIGRATE <step> OK|DIFF|FAIL|CARRY ...` lines, then
+// files plan (files-plan.mjs, null until built) into `MIGRATE <step> OK|DIFF|FAIL|CARRY|LOCALFIX ...` lines, then
 // `MIGRATE READY` or `MIGRATE BLOCKED <reason>`. Plain data in, plain data out: nothing here reads,
 // writes or spawns.
 import { dropLine } from './files-plan.mjs';
@@ -43,16 +43,21 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
     if (c.aliasSplit) diff('bindings', `${c.module}.${c.name} alias split: ${c.aliasSplit.field} takes ${json(c.aliasSplit.value)}, this value ${json(c.value)} goes to ${c.field}`);
   }
   for (const k of list(b.keptExisting)) diff('bindings', `${k.module}.${k.name} kept existing ${k.field} ${json(k.existing)}, the old install had ${json(k.value)}`);
-  for (const x of list(b.functions)) diff('bindings', `${x.module}.${x.name} function`);
   for (const x of list(b.conflicts)) {
     if (x.resolved) diff('bindings', `${x.module}.${x.name} conflict resolved by ${x.resolved}: ${x.values.map((v) => at(v.path, v.line)).join(', ')}`);
   }
+  // DEC-66, DEC-67: a refused [B] binding is a local fix, never a DIFF line and never a blocker here
+  const localfix = (what) => lines.push(`MIGRATE bindings LOCALFIX ${one(what)}`);
   for (const u of list(b.unparsed)) {
-    if (u.resolved) diff('bindings', `${u.key || `${u.module}.${u.name}`} unparsed at ${at(u.path, u.line)}, resolved by ${u.resolved}`);
+    if (u.name === null || u.name === undefined) continue; // a whole-file throw: its blocker says it
+    const unread = u.resolved === 'unread' ? `; v14 does not read ${u.module}.${u.name}` : '';
+    localfix(`${u.path} ${u.name} (${u.error}${unread})`);
+    if (u.resolved === 'existing') diff('bindings', `${u.key || `${u.module}.${u.name}`} unparsed at ${at(u.path, u.line)}, resolved by existing`);
   }
+  for (const x of list(b.localLines)) localfix(`${x.path} line ${x.line} (${x.why})`);
   for (const x of list(b.unknownTemplates)) diff('bindings', `${x.path} unknown template ${x.template}: compared with the runtime default only`);
   for (const x of list(b.retired)) {
-    const names = [...Object.keys(x.values || {}), ...list(x.functions)];
+    const names = Object.keys(x.values || {});
     diff('bindings', `${x.path} template ${x.template} retired, nothing carried${names.length ? `: ${names.join(', ')}` : ''}`);
   }
   for (const x of list(b.retiredNames)) diff('bindings', `${x.module}.${x.name} retired from ${x.template}, not carried: ${json(x.value)}`);

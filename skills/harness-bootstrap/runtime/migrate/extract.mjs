@@ -1,9 +1,10 @@
 // harness-bootstrap migrate: the [B] binding reader. It reads an install's copied harness file as text
 // and returns the values in its [B] regions, without importing the file (some installs run at import).
-// A JS value is evaluated alone in an empty vm context; a shell value is read by its quoting rules.
-// Nothing here writes or spawns.
+// A JS value comes from replay/strict-b.mjs strictB, the literal grammar, never evaluated here (DEC-57);
+// a shell value is read by its quoting rules. Nothing here writes or spawns.
 import vm from 'node:vm';
 import { createHash } from 'node:crypto';
+import { strictB } from '../replay/strict-b.mjs';
 
 const NAME = '[A-Za-z_$][\\w$]*';
 const JS_DECL = new RegExp(`^\\s*(?:export\\s+)?const\\s+(${NAME})\\s*=`);
@@ -53,13 +54,6 @@ export function toCarried(value) {
     return out;
   }
   return value;
-}
-
-function containsFunction(value, seen = new Set()) {
-  if (typeof value === 'function') return true;
-  if (value === null || typeof value !== 'object' || isRegExp(value) || seen.has(value)) return false;
-  seen.add(value);
-  return Object.values(value).some((v) => containsFunction(v, seen));
 }
 
 // Lines of comment runs (contiguous comment lines) that hold an [M] marker: the header prose.
@@ -232,21 +226,6 @@ function shellEnd(lines, i, last = lines.length - 1) {
   return j;
 }
 
-// The last line of the JS statement starting on line `i` that is not a const declaration (a function,
-// a let), or `i` when no prefix of up to 2000 lines compiles.
-function statementEnd(lines, i, last) {
-  for (let j = i; j <= Math.min(last, i + 2000); j += 1) {
-    const src = lines.slice(i, j + 1).join('\n').replace(/^\s*export\s+(default\s+)?/, '');
-    try {
-      new vm.Script(src);
-      return j;
-    } catch {
-      // not complete yet
-    }
-  }
-  return i;
-}
-
 function findJsRegions(lines, header) {
   const regions = [];
   let i = 0;
@@ -389,52 +368,41 @@ function markerLines(lines, kind, header) {
   return out;
 }
 
-function evaluate(source, known, module) {
-  const calls = [];
-  const sandbox = {
-    ...known,
-    process: { env: {} },
-    b: (m, n, d) => {
-      calls.push([m, n]);
-      return d;
-    },
-  };
-  const value = vm.runInNewContext(`(${source}\n)`, sandbox, { timeout: 100 });
-  if (module) for (const [m] of calls) if (m !== module) throw new Error(`b() names module ${m}, not ${module}`);
-  return value;
+// The text of the strictB entry at 1-based `line` in region `r`: its line up to the line before the next
+// entry's line in the region (or the region's end), trailing blank and comment-only lines dropped.
+function entrySource(lines, r, line, nextLine) {
+  const last = Math.max(line - 1, Math.min(r.end, nextLine === null ? r.end : nextLine - 2));
+  const out = lines.slice(line - 1, last + 1);
+  while (out.length > 1 && (out[out.length - 1].trim() === '' || JS_COMMENT.test(out[out.length - 1]))) out.pop();
+  return out.join('\n');
 }
 
-function extractJs(lines, regions, module, out) {
-  const known = {};
-  for (const r of regions) {
-    let i = r.start;
-    while (i <= r.end) {
-      const line = lines[i];
-      if (line.trim() === '' || JS_COMMENT.test(line)) { i += 1; continue; }
-      const decl = parseDecl(lines, i);
-      if (!decl) {
-        // a function, a let or any other statement: one entry for the whole statement
-        const m = /^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?|class|let|var)\s+([A-Za-z_$][\w$]*)/.exec(line);
-        out.unparsed.push({ name: m ? m[1] : null, line: i + 1, source: line.trim(), error: 'not a const declaration' });
-        i = statementEnd(lines, i, r.end) + 1;
-        continue;
-      }
-      if (decl.error) {
-        out.unparsed.push({ name: decl.name, line: i + 1, source: line.trim(), error: decl.error });
-        i += 1;
-        continue;
-      }
-      try {
-        const value = evaluate(decl.source, known, module);
-        known[decl.name] = value;
-        if (containsFunction(value)) out.functions[decl.name] = decl.source;
-        else out.values[decl.name] = toCarried(value);
-      } catch (error) {
-        out.unparsed.push({ name: decl.name, line: i + 1, source: decl.source, error: String(error && error.message) });
-      }
-      i = decl.end + 1;
+// The first b() call in `source` whose module (a string first argument) is not `module`, or null.
+function otherModule(source, module) {
+  for (const m of source.matchAll(/\bb\s*\(\s*(['"])([^'"\n]*)\1/g)) if (m[2] !== module) return m[2];
+  return null;
+}
+
+// Every JS [B] value comes from strictB, never from evaluating the install's text here (DEC-57).
+function extractJs(text, lines, regions, module, out) {
+  const entries = strictB(text, regions);
+  const regionOf = (line) => regions.find((r) => line - 1 >= r.start && line - 1 <= r.end);
+  entries.forEach((e, k) => {
+    const r = regionOf(e.line);
+    let nextLine = null;
+    for (let j = k + 1; j < entries.length && r; j += 1) {
+      if (entries[j].line > e.line && regionOf(entries[j].line) === r) { nextLine = entries[j].line; break; }
     }
-  }
+    const source = r ? entrySource(lines, r, e.line, nextLine) : lines[e.line - 1] ?? '';
+    if (e.name === null) {
+      out.lines.push({ line: e.line, source, why: e.why });
+      return;
+    }
+    const other = e.ok && module ? otherModule(source, module) : null;
+    if (other !== null) out.unparsed.push({ name: e.name, line: e.line, source, error: `b() names module ${other}, not ${module}`, refused: true });
+    else if (e.ok) out.values[e.name] = toCarried(e.value);
+    else out.unparsed.push({ name: e.name, line: e.line, source, error: e.why, refused: true });
+  });
 }
 
 function assignInto(line, i, out) {
@@ -499,20 +467,25 @@ function extractStack(lines, r, out) {
     }
     const end = shellEnd(lines, i, r.end - 1);
     if (SH_ASSIGN.test(line)) assignInto(lines.slice(i, end + 1).join('\n'), i, out);
-    else out.unparsed.push({ name: null, line: i + 1, source: line.trim(), error: 'not an assignment or a function' });
+    else out.lines.push({ line: i + 1, source: line.trim(), why: 'not an assignment or a function' });
     i = end + 1;
   }
 }
 
-/** The [B] bindings of `text`: { values, functions, gates, unparsed, regions, stray }. Never throws on content. */
+/**
+ * The [B] bindings of `text`: { values, functions, gates, unparsed, regions, stray, lines }. Never throws on
+ * content. `functions` is always {} (strictB refuses a function). A refused JS binding is an `unparsed` entry
+ * {name, line, source, error, refused: true}; a thing in a region with no name (a function statement, a stray
+ * expression) is a `lines` entry {line, source, why}, never in `unparsed`.
+ */
 export function extractBindings(text, { kind, module } = {}) {
   const lines = norm(text).split('\n');
   const header = headerLines(lines, kind);
   const regions = kind === 'js' ? findJsRegions(lines, header) : kind === 'sh' ? findShRegions(lines, header) : null;
   if (!regions) throw new Error(`unknown kind: ${kind}`);
-  const out = { values: {}, functions: {}, gates: null, unparsed: [], regions, stray: [] };
+  const out = { values: {}, functions: {}, gates: null, unparsed: [], regions, stray: [], lines: [] };
   if (kind === 'js') {
-    extractJs(lines, regions, module, out);
+    extractJs(String(text), lines, regions, module, out);
   } else {
     for (const r of regions) {
       if (r.form === 'gates') extractGates(lines, r, out);

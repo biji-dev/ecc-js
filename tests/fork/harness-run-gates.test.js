@@ -740,7 +740,8 @@ test('cache: with no docs pattern (or an empty one) a README edit runs a gate th
   fs.writeFileSync(path.join(repo, 'README.md'), '# GOOD\n');
   assert.strictEqual(run(repo, [], { cache: true }).status, 0, 'GOOD README passes');
   fs.writeFileSync(path.join(repo, 'README.md'), '# BAD\n');
-  for (const env of [undefined, { RUN_GATES_DOCS_ONLY: '' }]) {
+  // DEC-64 (FX7 adversarial B F-2): '-v' is a pattern, not a grep option, so README.md is no docs path under it
+  for (const env of [undefined, { RUN_GATES_DOCS_ONLY: '' }, { RUN_GATES_DOCS_ONLY: '-v' }]) {
     const b = run(repo, [], { cache: true, env });
     assert.strictEqual(b.status, 1, 'the gate re-ran and failed on the edited README: ' + b.stdout);
     assert.ok(!b.stdout.includes('REUSED'), b.stdout);

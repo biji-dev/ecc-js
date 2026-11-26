@@ -603,7 +603,7 @@ compute_scope() {
   if [ -z "$CHANGED" ]; then
     NOTE="SCOPED: nothing changed since $SINCE"
   else
-    outside=$(printf '%s\n' "$CHANGED" | grep -vE "$SCOPED_PATHS" | head -n 1)
+    outside=$(printf '%s\n' "$CHANGED" | grep -vE -- "$SCOPED_PATHS" | head -n 1)
     if [ -n "$outside" ]; then
       NOTE="PROMOTED to FULL: $outside"
       MODE=full
@@ -1148,7 +1148,7 @@ try_reuse() {
     grep -Eq '^SUMMARY [0-9]+ passed, 0 failed' "$rec" 2>/dev/null || continue
     diff=$(git diff-tree -r --name-only "$t" "$KEY" 2>/dev/null) || continue
     [ -n "$diff" ] || continue
-    bad=$(printf '%s\n' "$diff" | grep -Ev "$DOCS_RX" | head -n 1)
+    bad=$(printf '%s\n' "$diff" | grep -Ev -- "$DOCS_RX" | head -n 1)
     if [ -z "$bad" ]; then
       print_reused "$rec" "$t" "docs-only change since "
       return 0

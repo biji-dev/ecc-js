@@ -236,6 +236,9 @@ test('planFiles: the exact plan of a fixture install, and nothing written', asyn
     upstreamNotes: { file: 'docs/harness/upstream-notes.md', exists: false },
     deletedTests: [],
     selfTests: [],
+    unread: [],
+    readLimit: 64 * 1024 * 1024,
+    husky: null,
     blocked: [],
   });
 });
@@ -411,7 +414,8 @@ test('planFiles (DEC-39): husky keeps core.hooksPath; a hook it wraps calls the 
     h('pre-commit', true, guard('sh .githooks/harness-guard.sh "$@"'), '.githooks/pre-commit "$@"', false),
     h('pre-merge-commit', true, [], '.githooks/pre-merge-commit "$@"', true),
     h('pre-push', true, [], '.githooks/pre-push "$@"', true),
-    h('reference-transaction', true, guard('sh .githooks/harness-guard.sh "$@"'), null, false),
+    // husky does not run it, but its guard call goes: the stub call is ready for the day a wrapper runs it
+    h('reference-transaction', true, guard('sh .githooks/harness-guard.sh "$@"'), '.githooks/reference-transaction "$@"', false),
   ]);
   const r = formatPlan({ manifest, bindings: {}, files: plan });
   assert.strictEqual(r.ready, true, r.lines.join('\n'));
@@ -420,8 +424,8 @@ test('planFiles (DEC-39): husky keeps core.hooksPath; a hook it wraps calls the 
     'MIGRATE hooks OK pre-commit stays at .husky/pre-commit, runs .githooks/pre-commit',
     'MIGRATE hooks OK pre-merge-commit creates .husky/pre-merge-commit, runs .githooks/pre-merge-commit',
     'MIGRATE hooks OK pre-push creates .husky/pre-push, runs .githooks/pre-push',
-    'MIGRATE hooks OK reference-transaction stays at .husky/reference-transaction',
-    'MIGRATE husky DIFF reference-transaction not run by husky (pre-existing): .husky/_ has no reference-transaction',
+    'MIGRATE hooks OK reference-transaction stays at .husky/reference-transaction, runs .githooks/reference-transaction',
+    'MIGRATE husky DIFF reference-transaction not run by husky (pre-existing)',
   ]) assert.ok(r.lines.includes(l), `${l}\n${r.lines.join('\n')}`);
   // a hook that calls its stub already needs nothing
   put(top, '.husky/pre-push', lines('.githooks/pre-push "$@"'));

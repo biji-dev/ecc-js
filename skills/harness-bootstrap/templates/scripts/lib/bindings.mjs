@@ -20,6 +20,7 @@
 // A guard list (GUARD_LISTS) never throws either: an entry that does not revive stays as written,
 // for usableEntries to drop. Any other binding whose pattern does not compile throws where it is
 // read, on purpose (fail closed).
+// Every regex the loader builds has g and y dropped (DEC-51), so no test() carries lastIndex to the next.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -159,13 +160,15 @@ export function loadBindings({ cwd = process.cwd(), ref = process.env.HARNESS_BI
   return out;
 }
 
+const stateless = (flags) => String(flags ?? '').replace(/[gy]/g, '');
+
 /** A JSON value with every {"re": "...", "flags": "..."} turned into a RegExp, at any depth. */
 export function revive(value) {
   if (Array.isArray(value)) return value.map(revive);
   if (value && typeof value === 'object') {
     const keys = Object.keys(value);
     if (typeof value.re === 'string' && keys.every(k => k === 're' || k === 'flags')) {
-      return new RegExp(value.re, typeof value.flags === 'string' ? value.flags : '');
+      return new RegExp(value.re, stateless(typeof value.flags === 'string' ? value.flags : ''));
     }
     return Object.fromEntries(keys.map(k => [k, revive(value[k])]));
   }
@@ -233,9 +236,10 @@ export function usableEntries(module, name, list) {
     if (why !== null) {
       out.dropped.push({ module, name, index, why });
     } else if (kind === 'pattern') {
-      out.kept.push(e instanceof RegExp ? e : new RegExp(e.re, e.flags === undefined ? '' : e.flags));
+      out.kept.push(e instanceof RegExp ? new RegExp(e.source, stateless(e.flags)) : new RegExp(e.re, stateless(e.flags)));
     } else {
-      out.kept.push({ name: e.name, re: new RegExp(e.re, e.flags), reason: e.reason, owner: e.owner === true });
+      const flags = e.flags !== undefined ? e.flags : e.re instanceof RegExp ? e.re.flags : '';
+      out.kept.push({ name: e.name, re: new RegExp(e.re instanceof RegExp ? e.re.source : e.re, stateless(flags)), reason: e.reason, owner: e.owner === true });
     }
   });
   return out;

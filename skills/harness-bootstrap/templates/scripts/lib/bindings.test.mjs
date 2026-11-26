@@ -493,3 +493,57 @@ test('validateBindings (DEC-44): each unusable guard list entry, as written, is 
   ]);
   assert.deepEqual(validateBindings({ schema: 1, bindings: { 'command-guard': { EXTRA_RULES: {} } } }), ['bindings.command-guard.EXTRA_RULES must be a list']);
 });
+
+test('alias CRITICAL (DEC-51): a {re, flags} with g revives without it, so every critical path matches', () => {
+  const data = { schema: 1, paths: { critical: [{ re: '^src/auth/', flags: 'g' }] } };
+  const got = bindingFrom(data, 'review-gate-core', 'CRITICAL', []);
+  assert.equal(got.length, 1);
+  assert.equal(got[0].test('src/auth/a.ts'), true);
+  assert.equal(got[0].test('src/auth/a.ts'), true, 'a second test() of the same path still matches');
+  assert.ok(['src/auth/a.ts', 'src/auth/b.ts', 'src/auth/c.ts'].every((p) => got.some((re) => re.test(p))), 'every critical path matches');
+  assert.equal(got[0].flags, '');
+  const gi = bindingFrom({ schema: 1, paths: { critical: [{ re: '^src/auth/', flags: 'gi' }] } }, 'review-gate-core', 'CRITICAL', []);
+  assert.equal(gi[0].flags, 'i');
+});
+
+test('usableEntries PROTECTED (DEC-51): a pattern entry with g or y is kept without them, revived or a RegExp', () => {
+  const data = { schema: 1, bindings: { 'edit-guard': { PROTECTED: [{ re: '^gen/', flags: 'gy' }] } } };
+  const { kept, dropped } = usableEntries('edit-guard', 'PROTECTED', bindingFrom(data, 'edit-guard', 'PROTECTED', []));
+  assert.deepEqual(dropped, []);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].test('gen/a.ts'), true);
+  assert.equal(kept[0].test('gen/a.ts'), true, 'a second test() of the same path still matches');
+  assert.ok(['gen/a.ts', 'gen/b.ts', 'gen/c.ts'].every((p) => kept.some((re) => re.test(p))), 'every protected path matches');
+  assert.equal(kept[0].flags, '');
+  const direct = usableEntries('edit-guard', 'PROTECTED', [/^gen\//g]).kept[0];
+  assert.equal(direct.source, '^gen\\/');
+  assert.equal(direct.flags, '');
+});
+
+test('usableEntries EXTRA_RULES (DEC-51): a rule regex drops g and y and keeps its other flags', () => {
+  const data = { schema: 1, bindings: { 'command-guard': { EXTRA_RULES: [{ name: 'r', re: '^make', reason: 'x', flags: 'g' }] } } };
+  const { kept, dropped } = usableEntries('command-guard', 'EXTRA_RULES', bindingFrom(data, 'command-guard', 'EXTRA_RULES', []));
+  assert.deepEqual(dropped, []);
+  assert.equal(kept[0].re.test('make all'), true);
+  assert.equal(kept[0].re.test('make all'), true, 'a second test() of the same command still matches');
+  assert.equal(kept[0].re.flags, '');
+  const ruled = usableEntries('command-guard', 'EXTRA_RULES', [{ name: 'r', re: /^make/gi, reason: 'x' }]).kept[0];
+  assert.equal(ruled.re.source, '^make');
+  assert.equal(ruled.re.flags, 'i');
+  const every = usableEntries('command-guard', 'EXTRA_RULES', [{ name: 'r', re: /^make/dgimsuy, reason: 'x' }]).kept[0];
+  assert.equal(every.re.flags, 'dimsu', 'd, i, m, s and u stay');
+});
+
+test('revive (DEC-51): g and y are dropped at any depth, and an entry with them is never a problem', () => {
+  assert.equal(revive({ a: { b: [{ re: 'x', flags: 'gimsy' }] } }).a.b[0].flags, 'ims');
+  assert.equal(entryProblem('rule', { name: 'r', re: 'x', reason: 'y', flags: 'gy' }), null);
+  assert.equal(entryProblem('pattern', { re: 'x', flags: 'g' }), null);
+  assert.deepEqual(validateBindings({
+    schema: 1,
+    paths: { critical: [{ re: '^src/auth/', flags: 'g' }] },
+    bindings: {
+      'edit-guard': { PROTECTED: [{ re: '^gen/', flags: 'gy' }] },
+      'command-guard': { EXTRA_RULES: [{ name: 'r', re: 'x', reason: 'y', flags: 'gy' }] },
+    },
+  }), []);
+});

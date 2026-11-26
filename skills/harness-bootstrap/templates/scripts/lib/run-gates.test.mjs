@@ -17,15 +17,19 @@ import { fileURLToPath } from 'node:url';
 const UNCOUNTED = [];
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SCRIPT = path.join(ROOT, 'scripts', 'run-gates.sh');
+// an install keeps scripts/run-gates.sh; the skill's templates keep run-gates.sh beside scripts/
+const SCRIPT = [path.join(ROOT, 'scripts', 'run-gates.sh'), path.join(ROOT, 'run-gates.sh')].find((f) => fs.existsSync(f)) ?? path.join(ROOT, 'scripts', 'run-gates.sh');
 const SOURCE = fs.readFileSync(SCRIPT, 'utf8');
 const BLOCK = /# >>> harness:gates[\s\S]*?# <<< harness:gates/;
 
 // HARNESS_ROLE is dropped too: under a wrapped run (HARNESS_ROLE=executor) every FULL run here would be refused.
 const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') && !k.startsWith('RUN_GATES_') && k !== 'HARNESS_ROLE'));
 Object.assign(ENV, { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' });
+// no run reaches this host's home, its leases or a repository's bindings: a test that needs one sets it
+const HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'run-gates-home-')));
+Object.assign(ENV, { HOME, HARNESS_HOME: path.join(HOME, '.harness'), HARNESS_LEASE_DIR: path.join(HOME, 'leases'), HARNESS_BINDINGS: 'off' });
 
-const dirs = [];
+const dirs = [HOME];
 after(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
 });
@@ -109,6 +113,9 @@ function runCopy(lines, args, opts = {}) {
     RUN_GATES_GATE_JOBS: '1',
     RUN_GATES_SERIAL: '',
     RUN_GATES_GATE_TIMEOUT: '3600',
+    RUN_GATES_LIGHT_PATHS: String.raw`(^|/)[^/]+\.(state\.md|steps\.jsonl)$|^\.agents/|^\.githooks/|^\.claude/|^\.codex/|^\.zcode/|^docs/harness/`,
+    RUN_GATES_BUDGET_FULL_MIN: '15',
+    RUN_GATES_BUDGET_SCOPED_MIN: '3',
     ...(o.admit === undefined ? { RUN_GATES_ADMIT: '' } : {}),
     ...o.env,
   };
@@ -143,10 +150,14 @@ function waitFor(file, text) {
   }
 }
 
-test('--list names every bound gate with its mode, in order', () => {
+test('--list names every bound gate with its mode, in order (the unbound template: 99, no gates bound)', () => {
   const bound = gates();
-  assert.ok(bound.length > 0, 'no gate is bound');
   const r = spawnSync('bash', [SCRIPT, '--list'], { cwd: ROOT, encoding: 'utf8', env: ENV });
+  if (bound.length === 0) {
+    assert.equal(r.status, 99, r.stdout + r.stderr);
+    assert.match(r.stderr, /^run-gates: no gates bound/m);
+    return;
+  }
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.stdout.trim().split('\n'), bound.map((g) => `${g.name} ${g.mode}`));
 });
@@ -157,8 +168,10 @@ test("every counted gate runs through run-counted, and its regex takes run-count
   for (const g of counted.filter((c) => !UNCOUNTED.includes(c.name))) {
     const kind = /--kind (\S+)/.exec(g.cmd)?.[1];
     const min = /--min (\d+)/.exec(g.cmd)?.[1];
-    assert.ok(g.cmd.includes('run-counted.mjs') && kind && min, `${g.name} counts without run-counted --kind --min: ${g.cmd}`);
-    fs.accessSync(path.join(ROOT, 'scripts', 'run-counted.mjs'));
+    const runtime = /\bharness run run-counted\b/.test(g.cmd);
+    assert.ok((runtime || g.cmd.includes('run-counted.mjs')) && kind && min, `${g.name} counts without run-counted --kind --min: ${g.cmd}`);
+    // `harness run run-counted` is the runtime's; a v13 copy's `node scripts/run-counted.mjs` ships beside this test
+    if (!runtime) fs.accessSync(path.join(ROOT, 'scripts', 'run-counted.mjs'));
     assert.ok(grepMatches(g.rx, `COUNTED ${kind} ${min} passed (min ${min})\n`), `${g.name}: '${g.rx}' misses run-counted's COUNTED line`);
     for (const bad of [`run-counted: FAIL 1 skipped (must be 0)\n`, `run-counted: FAIL no ${kind} summary line\n`, `COUNTED ${kind} 0 passed (min ${min})\n`]) {
       assert.ok(!grepMatches(g.rx, bad), `${g.name}: '${g.rx}' takes ${bad.trim()}`);
@@ -1118,4 +1131,82 @@ test('paths: --snapshot decides on the commit: a product-only commit skips the p
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.doesNotMatch(run.stdout, /^SKIP /m);
   assert.equal(h.n(), 1);
+});
+
+test('known reds and the flaky retry: one call is `run-counted.mjs` or `harness run run-counted`; two in any mix are two', () => {
+  const ONE = ['tests/a.test.mjs :: one'];
+  const once = (why, cmd, retried) => {
+    const f = flaky(ONE);
+    f.setFails(1);
+    const bin = tmp('run-gates-bin-');
+    // a stand-in `harness`: every call is one call of the stand-in run-counted
+    fs.writeFileSync(path.join(bin, 'harness'), `#!/bin/bash\nexec bash ${f.fake}\n`, { mode: 0o755 });
+    const r = runCopy([`gate_counted t always '^COUNTED node [1-9][0-9]* passed' '${cmd(f)}'`], ['--no-cache'], {
+      repo: flakyRepo(),
+      env: { ...FLAKY_ENV, PATH: `${bin}:${ENV.PATH}` },
+    });
+    assert.equal(f.n(), retried ? 2 : 1, `${why}: ${r.stdout}${r.stderr}`);
+    assert.equal(/flaky/.test(r.stdout), retried, `${why}: ${r.stdout}`);
+  };
+  once('harness run run-counted', () => 'harness run run-counted --kind node --min 1 -- node --test', true);
+  once('run-counted.mjs', (f) => `bash ${f.fake}`, true);
+  once('two harness run run-counted calls', () => 'harness run run-counted --kind node -- a && harness run run-counted --kind node -- b', false);
+  once('one of each', (f) => `harness run run-counted --kind node -- bash ${f.fake}`, false);
+});
+
+/** The rows in <cache>/runs.jsonl. */
+function runRows(cache) {
+  const file = path.join(cache, 'runs.jsonl');
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+const ROW_KEYS = ['at', 'mode', 'top', 'tree', 'secs', 'passed', 'failed', 'skipped', 'known', 'budgetMin', 'breach'];
+
+test('run rows: a run past its budget prints BUDGET after the SUMMARY, exit unchanged, one row with breach true; a REUSED run adds none', () => {
+  const r = runCopy(["gate slow always 'sleep 2'", "gate bad always 'exit 1'"], [], { env: { RUN_GATES_BUDGET_FULL_MIN: '0.01' } });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const at = r.lines.findIndex((l) => l.startsWith('SUMMARY '));
+  assert.match(r.lines[at + 1] ?? '', /^BUDGET full \d+\.\d\d min over 0\.01 min$/, r.stdout);
+  const rows = runRows(r.cache);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(Object.keys(rows[0]), ROW_KEYS);
+  assert.match(rows[0].at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  assert.equal(rows[0].mode, 'full');
+  assert.equal(rows[0].top, r.repo);
+  assert.match(rows[0].tree, /^[0-9a-f]{40,64}$/);
+  assert.ok(rows[0].secs >= 2, JSON.stringify(rows[0]));
+  assert.deepEqual([rows[0].passed, rows[0].failed, rows[0].skipped, rows[0].known, rows[0].budgetMin, rows[0].breach], [1, 1, 0, 0, 0.01, true]);
+  // the BUDGET line is in the record: a REUSED run prints it again, and adds no row
+  const c = counter();
+  const slow = (body) => c.gate('t', 'always', `sleep 2; ${body}`);
+  const pass = runCopy([slow('')], [], { env: { RUN_GATES_BUDGET_FULL_MIN: '0.01' } });
+  assert.equal(pass.status, 0, pass.stdout + pass.stderr);
+  const again = runCopy([slow('')], [], { repo: pass.repo, cache: pass.cache, env: { RUN_GATES_BUDGET_FULL_MIN: '0.01' } });
+  assert.match(again.lines[0], REUSED_RX, again.stdout);
+  assert.match(again.lines.at(-1), /^BUDGET full \d+\.\d\d min over 0\.01 min$/, again.stdout);
+  assert.equal(runRows(pass.cache).length, 1, 'a REUSED run added a row');
+});
+
+test('run rows: a fast run prints no BUDGET line (breach false); scoped and snapshot rows carry their own budget; a light row has budgetMin null; no gate run, no row', () => {
+  const c = counter();
+  const fast = runCopy([c.gate()], ['--no-cache']);
+  assert.equal(fast.status, 0, fast.stdout + fast.stderr);
+  assert.doesNotMatch(fast.stdout, /^BUDGET /m);
+  const shared = { repo: fast.repo, cache: fast.cache };
+  runCopy([c.gate()], ['--since', 'HEAD', '--no-cache'], shared);
+  runCopy([c.gate()], ['--snapshot', '--no-cache'], shared);
+  gitOk(fast.repo, 'checkout', '-q', '-b', 'unit');
+  commitFile(fast.repo, '.agents/x.json', '{}\n');
+  const light = runCopy([c.gate(), c.gate('f', 'full')], ['--no-cache'], shared);
+  assert.equal(light.lines.at(-1), 'SUMMARY 1 passed, 0 failed, 1 skipped (light)', light.stdout);
+  // every gate skipped: none ran, no row
+  const skipped = runCopy([c.gate('f', 'full')], ['--no-cache'], shared);
+  assert.equal(skipped.lines.at(-1), 'SUMMARY 0 passed, 0 failed, 1 skipped (light)', skipped.stdout);
+  const rows = runRows(fast.cache).map((w) => [w.mode, w.budgetMin, w.breach, w.passed, w.skipped]);
+  assert.deepEqual(rows, [
+    ['full', 15, false, 1, 0],
+    ['scoped', 3, false, 1, 0],
+    ['snapshot', 15, false, 1, 0],
+    ['light', null, false, 1, 1],
+  ]);
 });

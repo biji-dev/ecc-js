@@ -15,14 +15,23 @@ const TEMPLATE = path.join(ROOT, 'skills', 'harness-bootstrap', 'templates', 'ru
 /**
  * Hermetic git env for every spawn: all inherited GIT_* variables are dropped first (a stray
  * GIT_DIR or GIT_INDEX_FILE would redirect the fixtures), then no global or system config
- * (and so no global hooks) is read. `extra` is applied last.
+ * (and so no global hooks) is read. HOME, HARNESS_HOME and HARNESS_LEASE_DIR are temp dirs and
+ * HARNESS_BINDINGS is off, so no run reaches this host's home, its leases or a repository's
+ * bindings. `extra` is applied last.
  */
+const SAFE_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'run-gates-home-')));
+const SAFE = {
+  HOME: SAFE_HOME,
+  HARNESS_HOME: path.join(SAFE_HOME, '.harness'),
+  HARNESS_LEASE_DIR: path.join(SAFE_HOME, 'leases'),
+  HARNESS_BINDINGS: 'off',
+};
 function gitEnv(extra = {}) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (key.startsWith('GIT_')) delete env[key];
   }
-  return { ...env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', ...extra };
+  return { ...env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', ...SAFE, ...extra };
 }
 
 const OPEN_MARKER = '# >>> harness:gates';
@@ -1489,6 +1498,425 @@ test('mutant that sends the timeout to the gate\'s pid alone leaves the gate\'s 
   }
 });
 
-console.log(`\nPassed: ${passed}`);
-console.log(`Failed: ${failed}`);
-process.exit(failed > 0 ? 1 : 0);
+// ── bindings, harness gates, the light run (harness v14 S3: SK1, SK2, SK3, DEC-40) ────────────
+// Each case below starts its runs in a process group of their own (runGroup), killed as a group
+// on a timeout and once the run exits.
+
+const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
+const HARNESS_CLI = path.join(SKILL, 'runtime', 'harness.mjs');
+const asyncTests = [];
+function atest(name, fn) {
+  asyncTests.push([name, fn]);
+}
+
+/** Runs `cmd args` detached; its group is killed on a timeout and when the leader exits. */
+function runGroup(cmd, args, { cwd, env, timeoutMs = 120000 }) {
+  return new Promise(resolve => {
+    const child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', d => { stdout += d; });
+    child.stderr.on('data', d => { stderr += d; });
+    const killGroup = () => {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // the group is gone
+      }
+    };
+    const timer = setTimeout(killGroup, timeoutMs);
+    let status = null;
+    child.on('error', e => { stderr += e.message; });
+    child.on('exit', (code, signal) => {
+      clearTimeout(timer);
+      status = code === null ? signal : code;
+      killGroup();
+    });
+    child.on('close', () => resolve({ status, stdout, stderr, lines: stdout.split('\n').filter(l => l !== '') }));
+  });
+}
+
+/** run(), in a process group of its own. */
+function runG(repo, args, opts = {}) {
+  const { cmd, env } = runnerEnv(repo, args, opts);
+  return runGroup(cmd[0], cmd[1], { cwd: repo, env });
+}
+
+/** PATH without any directory that holds a `harness`, so only a test's own one is found. */
+const PATH_NO_HARNESS = (process.env.PATH || '').split(':').filter(d => d && !fs.existsSync(path.join(d, 'harness'))).join(':');
+
+/** Writes `rel` in `repo` (directories made) and commits it. */
+function commitFile(repo, rel, text) {
+  fs.mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+  fs.writeFileSync(path.join(repo, rel), text);
+  git(repo, 'add', rel);
+  git(repo, 'commit', '-q', '-m', rel);
+}
+
+/**
+ * A stand-in `harness` in a temp bin: `harness bindings --sh ...` writes its arguments and cwd to
+ * files beside it, prints `lines` and `err` (stderr) and exits `code`.
+ */
+function stubHarness(lines, { code = 0, err = '' } = {}) {
+  const bin = tmp('run-gates-stub-');
+  const args = path.join(bin, 'args');
+  const cwd = path.join(bin, 'cwd');
+  const body = [
+    '#!/bin/bash',
+    `printf '%s\\n' "$*" > ${args}`,
+    `pwd -P > ${cwd}`,
+    "cat <<'EOF'",
+    ...lines,
+    'EOF',
+    err ? `echo ${JSON.stringify(err)} >&2` : ':',
+    `exit ${code}`,
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(bin, 'harness'), body, { mode: 0o755 });
+  const read = f => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').trim() : null);
+  return { bin, args: () => read(args), cwd: () => read(cwd), PATH: `${bin}:${PATH_NO_HARNESS}` };
+}
+
+/** A temp bin whose `harness` runs this skill's runtime CLI. */
+function realHarnessBin(bin = tmp('run-gates-cli-')) {
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, 'harness'), `#!/bin/bash\nexec node ${HARNESS_CLI} "$@"\n`, { mode: 0o755 });
+  return bin;
+}
+
+const BIND_NAMES = 'SCOPED_PATHS DOCS_ONLY KEY_EXTRA SNAPSHOT_COPY ADMIT GATE_TIMEOUT MAINLINE PRODUCT_PATHS RECORDS RETRY_FLAKY GATE_JOBS SERIAL LIGHT_PATHS BUDGET_FULL_MIN BUDGET_SCOPED_MIN';
+const BIND_PROBLEM = 'run-gates: the bindings have problems (harness bindings --check)';
+const NOT_ON_PATH = 'run-gates: .agents/harness.json is here but harness is not on PATH (run it as: harness gates)';
+
+/** A repo with inline gates and a committed .agents/harness.json (what is in it is the stub's to say). */
+function boundRepo(gates = ["gate a always 'true'", "gate b full 'true'"]) {
+  const repo = makeRepo(withGates(SOURCE, gates));
+  commitFile(repo, '.agents/harness.json', '{"schema": 1, "project": "shop"}\n');
+  return { repo, file: path.join(repo, '.agents', 'harness.json') };
+}
+
+console.log('\nrun-gates.sh: bindings (SK1)');
+
+atest('bindings: a bound SCOPED_PATHS and MAINLINE take effect, read once in the top; RUN_GATES_MAINLINE still wins', async () => {
+  const { repo, file } = boundRepo();
+  const stub = stubHarness(["SCOPED_PATHS='^web/'", "MAINLINE='trunk'", '# not a run-gates binding: X']);
+  const env = { HARNESS_BINDINGS: file, PATH: stub.PATH };
+  fs.mkdirSync(path.join(repo, 'web'));
+  fs.writeFileSync(path.join(repo, 'web', 'x.js'), 'x\n');
+  const scoped = await runG(repo, ['--since', 'HEAD'], { env });
+  assert.strictEqual(scoped.status, 0, scoped.stdout + scoped.stderr);
+  assert.ok(scoped.lines.includes('SKIP b (full only)'), scoped.stdout);
+  assert.strictEqual(scoped.lines[scoped.lines.length - 1], 'SUMMARY 1 passed, 0 failed, 1 skipped (scoped)');
+  assert.strictEqual(stub.args(), `bindings --sh run-gates ${BIND_NAMES}`);
+  assert.strictEqual(stub.cwd(), repo);
+  const inline = await runG(repo, ['--since', 'HEAD'], { env: { ...env, HARNESS_BINDINGS: 'off' } });
+  assert.ok(inline.lines.includes('PROMOTED to FULL: web/x.js'), `with bindings off the template SCOPED_PATHS stands: ${inline.stdout}`);
+  fs.rmSync(path.join(repo, 'web'), { recursive: true });
+  git(repo, 'checkout', '-q', '-b', 'unit');
+  commitFile(repo, '.agents/y.json', '{}\n');
+  // the bound mainline does not exist: no reference commit, so no light run
+  const bound = await runG(repo, [], { env });
+  assert.strictEqual(bound.lines[bound.lines.length - 1], 'SUMMARY 2 passed, 0 failed, 0 skipped (full)', bound.stdout);
+  const envWins = await runG(repo, [], { env: { ...env, RUN_GATES_MAINLINE: 'main' } });
+  assert.strictEqual(envWins.lines[envWins.lines.length - 1], 'SUMMARY 1 passed, 0 failed, 1 skipped (light)', envWins.stdout);
+});
+
+atest('bindings: a bound gate list replaces the inline one whole; without HARNESS_GATES_BOUND=1 the inline gates stay; HARNESS_BINDINGS=off reads nothing', async () => {
+  const { repo, file } = boundRepo();
+  const list = ["gate x always 'true'", "gate_counted y full '^ok' 'echo ok'", 'HARNESS_GATES_BOUND=1'];
+  const stub = stubHarness(list);
+  const bound = await runG(repo, ['--list'], { env: { HARNESS_BINDINGS: file, PATH: stub.PATH } });
+  assert.strictEqual(bound.status, 0, bound.stderr);
+  assert.deepStrictEqual(bound.lines, ['x always', 'y full']);
+  const values = stubHarness(["MAINLINE='main'"]);
+  const kept = await runG(repo, ['--list'], { env: { HARNESS_BINDINGS: file, PATH: values.PATH } });
+  assert.deepStrictEqual(kept.lines, ['a always', 'b full']);
+  const off = stubHarness(list);
+  const offRun = await runG(repo, ['--list'], { env: { HARNESS_BINDINGS: 'off', PATH: off.PATH } });
+  assert.deepStrictEqual(offRun.lines, ['a always', 'b full']);
+  assert.strictEqual(off.args(), null, 'HARNESS_BINDINGS=off ran harness bindings');
+  // a bound gate line is checked like an inline one
+  const bad = stubHarness(["gate x sometimes 'true'", 'HARNESS_GATES_BOUND=1']);
+  const badRun = await runG(repo, ['--list'], { env: { HARNESS_BINDINGS: file, PATH: bad.PATH } });
+  assert.strictEqual(badRun.status, 99, badRun.stdout + badRun.stderr);
+  assert.ok(badRun.stderr.includes("gate 'x': mode must be always, full or paths"), badRun.stderr);
+});
+
+atest('bindings: .agents/harness.json with no harness on PATH exits 99 naming harness gates; harness bindings exiting 1 exits 99 after its stderr; no file, nothing read', async () => {
+  const { repo, file } = boundRepo();
+  // HARNESS_BINDINGS empty reads the top's file; no harness is on this PATH, so none can run
+  const none = await runG(repo, [], { env: { HARNESS_BINDINGS: '', PATH: PATH_NO_HARNESS } });
+  assert.strictEqual(none.status, 99, none.stdout + none.stderr);
+  assert.ok(none.stderr.startsWith(`${NOT_ON_PATH}\n`), none.stderr);
+  assert.ok(!none.lines.some(l => /^(PASS|FAIL|SUMMARY) /.test(l)), none.stdout);
+  const stub = stubHarness(["MAINLINE='main'"], { code: 1, err: 'shop: gates[0].mode must be always, full or paths' });
+  const failing = await runG(repo, [], { env: { HARNESS_BINDINGS: file, PATH: stub.PATH } });
+  assert.strictEqual(failing.status, 99, failing.stdout + failing.stderr);
+  assert.strictEqual(failing.stderr, `shop: gates[0].mode must be always, full or paths\n${BIND_PROBLEM}\n`);
+  assert.ok(!failing.lines.some(l => /^(PASS|FAIL|SUMMARY) /.test(l)), failing.stdout);
+  git(repo, 'rm', '-q', '.agents/harness.json');
+  git(repo, 'commit', '-q', '-m', 'no bindings');
+  const quiet = stubHarness(["gate x always 'true'", 'HARNESS_GATES_BOUND=1']);
+  const v13 = await runG(repo, ['--list'], { env: { HARNESS_BINDINGS: '', PATH: quiet.PATH } });
+  assert.deepStrictEqual(v13.lines, ['a always', 'b full']);
+  assert.strictEqual(quiet.args(), null, 'a repo without .agents/harness.json ran harness bindings');
+});
+
+atest('bindings: HARNESS_BINDINGS=<file> with no harness.json at the top: the real harness bindings gives the file\'s gates and values', async () => {
+  const repo = makeRepo(withGates(SOURCE, ["gate a always 'true'"]));
+  const dir = tmp('run-gates-bindfile-');
+  const ran = path.join(dir, 'ran');
+  const file = path.join(dir, 'harness.json');
+  fs.writeFileSync(file, `${JSON.stringify({
+    schema: 1,
+    project: 'ledger',
+    paths: { scoped: '^web/' },
+    gates: [{ name: 'lint', mode: 'always', cmd: `echo lint >> ${ran}` }, { name: 'unit', mode: 'full', cmd: 'true' }],
+  }, null, 2)}\n`);
+  const env = { HARNESS_BINDINGS: file, PATH: `${realHarnessBin()}:${PATH_NO_HARNESS}` };
+  const list = await runG(repo, ['--list'], { env });
+  assert.strictEqual(list.status, 0, list.stderr);
+  assert.deepStrictEqual(list.lines, ['lint always', 'unit full']);
+  fs.mkdirSync(path.join(repo, 'web'));
+  fs.writeFileSync(path.join(repo, 'web', 'x.js'), 'x\n');
+  const r = await runG(repo, ['--since', 'HEAD'], { env });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.ok(r.lines.includes('SKIP unit (full only)'), r.stdout);
+  assert.strictEqual(fs.readFileSync(ran, 'utf8'), 'lint\n');
+});
+
+console.log('\nrun-gates.sh: harness gates (SK2, DEC-40)');
+
+/**
+ * A repo whose .agents/harness.json binds one gate, `probe`, that writes its NODE_OPTIONS, the
+ * HARNESS_CALLER_NODE_* names it sees and its PATH to a file; a temp HARNESS_HOME whose bin holds a
+ * `harness` running this skill's CLI; and the env `harness gates` runs in.
+ */
+function gatesFixture() {
+  const repo = makeRepo(withGates(SOURCE, ["gate a always 'true'"]));
+  const dir = tmp('run-gates-cli-home-');
+  const home = path.join(dir, 'harness-home');
+  realHarnessBin(path.join(home, 'bin'));
+  const out = path.join(dir, 'probe.json');
+  const probe = path.join(dir, 'probe.cjs');
+  fs.writeFileSync(probe, [
+    "const fs = require('fs');",
+    'const names = Object.keys(process.env).filter(k => k.startsWith("HARNESS_CALLER_NODE_"));',
+    'fs.writeFileSync(process.argv[2], JSON.stringify({ nodeOptions: process.env.NODE_OPTIONS ?? null, names, path: process.env.PATH }));',
+    '',
+  ].join('\n'));
+  const file = path.join(repo, '.agents', 'harness.json');
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, `${JSON.stringify({ schema: 1, project: 'shop', gates: [{ name: 'probe', mode: 'always', cmd: `node ${probe} ${out}` }] }, null, 2)}\n`);
+  git(repo, 'add', '.agents');
+  git(repo, 'commit', '-q', '-m', 'bindings');
+  const env = gitEnv({ HARNESS_HOME: home, HARNESS_BINDINGS: file, RUN_GATES_ADMIT: '', RUN_GATES_NO_CACHE: '1', RUN_GATES_INSTANT_SECS: '0', PATH: PATH_NO_HARNESS });
+  delete env.NODE_OPTIONS;
+  delete env.HARNESS_ROLE;
+  delete env.RUN_GATES_LOG_DIR;
+  for (const k of Object.keys(env)) if (k.startsWith('HARNESS_CALLER_NODE_')) delete env[k];
+  const readProbe = () => JSON.parse(fs.readFileSync(out, 'utf8'));
+  return { repo, home, env, out, readProbe };
+}
+
+/** A copy of the runtime whose `harness gates` passes process.env on as it is (no callerNodeEnv). */
+function noCallerEnvRuntime() {
+  const root = tmp('run-gates-mutant-runtime-');
+  fs.cpSync(path.join(SKILL, 'runtime'), path.join(root, 'runtime'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'templates', 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(SKILL, 'templates', 'run-gates.sh'), path.join(root, 'templates', 'run-gates.sh'));
+  fs.copyFileSync(path.join(SKILL, 'templates', 'scripts', 'lib', 'bindings.mjs'), path.join(root, 'templates', 'scripts', 'lib', 'bindings.mjs'));
+  const gates = path.join(root, 'runtime', 'commands', 'gates.mjs');
+  const text = fs.readFileSync(gates, 'utf8');
+  const mutant = text.replace('const env = callerNodeEnv(process.env);', 'const env = { ...process.env };');
+  assert.notStrictEqual(mutant, text, 'mutation did not apply');
+  fs.writeFileSync(gates, mutant);
+  return path.join(root, 'runtime', 'harness.mjs');
+}
+
+atest('harness gates: --list prints the bound gates; --help and -h print the usage (0); outside a repository: exit 2 and the line', async () => {
+  const f = gatesFixture();
+  const list = await runGroup('node', [HARNESS_CLI, 'gates', '--list'], { cwd: f.repo, env: f.env });
+  assert.strictEqual(list.status, 0, list.stdout + list.stderr);
+  assert.deepStrictEqual(list.lines, ['probe always']);
+  const usage = 'usage: run-gates.sh [--since <ref> | --snapshot] [--no-cache] | --list | --help\n';
+  for (const flag of ['--help', '-h']) {
+    const h = await runGroup('node', [HARNESS_CLI, 'gates', flag], { cwd: f.repo, env: f.env });
+    assert.deepStrictEqual([h.status, h.stdout, h.stderr], [0, usage, ''], flag);
+  }
+  const outside = await runGroup('node', [HARNESS_CLI, 'gates', '--list'], { cwd: tmp('run-gates-outside-'), env: f.env });
+  assert.deepStrictEqual([outside.status, outside.stdout, outside.stderr], [2, '', 'harness gates: not in a repository with .agents/harness.json\n']);
+});
+
+atest('harness gates: HARNESS_CALLER_NODE_OPTIONS reaches a gate as NODE_OPTIONS, no HARNESS_CALLER_NODE_* name does, <HARNESS_HOME>/bin is first on its PATH; a mutant without callerNodeEnv fails the probe', async () => {
+  const f = gatesFixture();
+  const env = { ...f.env, HARNESS_CALLER_NODE_OPTIONS: '--no-warnings' };
+  const r = await runGroup('node', [HARNESS_CLI, 'gates'], { cwd: f.repo, env });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.strictEqual(r.lines[r.lines.length - 1], 'SUMMARY 1 passed, 0 failed, 0 skipped (full)');
+  const seen = f.readProbe();
+  assert.strictEqual(seen.nodeOptions, '--no-warnings');
+  assert.deepStrictEqual(seen.names, []);
+  assert.strictEqual(seen.path.split(':')[0], path.join(f.home, 'bin'));
+  fs.rmSync(f.out);
+  const m = await runGroup('node', [noCallerEnvRuntime(), 'gates'], { cwd: f.repo, env });
+  assert.strictEqual(m.status, 0, m.stdout + m.stderr);
+  const mutant = f.readProbe();
+  assert.notStrictEqual(mutant.nodeOptions, '--no-warnings', 'the mutant still restored NODE_OPTIONS');
+  assert.deepStrictEqual(mutant.names, ['HARNESS_CALLER_NODE_OPTIONS']);
+});
+
+console.log('\nrun-gates.sh: the light run (SK3)');
+
+/** A repo with an always, a full and a paths gate, each appending `<name>:<RUN_GATES_MODE>` to `ran`. */
+function lightRepo(extra = []) {
+  const ran = path.join(tmp('run-gates-ran-'), 'ran');
+  const g = (name, mode) => `gate ${name} ${mode} 'echo ${name}:$RUN_GATES_MODE >> ${ran}'`;
+  const repo = makeRepo(withGates(SOURCE, [g('a', 'always'), g('f', 'full'), g('p', 'paths'), ...extra]));
+  const readRan = () => (fs.existsSync(ran) ? fs.readFileSync(ran, 'utf8').split('\n').filter(Boolean) : []);
+  const head = () => git(repo, 'rev-parse', 'HEAD').trim();
+  return { repo, readRan, head };
+}
+const lightSkips = r12 => [
+  `SKIP f (light: only docs, records or harness paths changed since ${r12})`,
+  `SKIP p (light: only docs, records or harness paths changed since ${r12})`,
+];
+const last = r => r.lines[r.lines.length - 1];
+
+atest('light: a branch changing only .agents/ runs the always gates, prints the light SKIP for the full and paths gates, ends (light); its gates see RUN_GATES_MODE=full', async () => {
+  const L = lightRepo();
+  const mb = L.head();
+  git(L.repo, 'checkout', '-q', '-b', 'unit');
+  commitFile(L.repo, '.agents/x.json', '{}\n');
+  const r = await runG(L.repo, []);
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  for (const s of lightSkips(mb.slice(0, 12))) assert.ok(r.lines.includes(s), `${s}: ${r.stdout}`);
+  assert.strictEqual(last(r), 'SUMMARY 1 passed, 0 failed, 2 skipped (light)');
+  assert.deepStrictEqual(L.readRan(), ['a:full']);
+});
+
+atest('light: .agents/ plus a product path is FULL; records only is light; LIGHT_PATHS empty never is; a --since run (promoted to FULL) never is', async () => {
+  const L = lightRepo();
+  git(L.repo, 'checkout', '-q', '-b', 'mixed');
+  commitFile(L.repo, '.agents/x.json', '{}\n');
+  commitFile(L.repo, 'src/a.js', 'a\n');
+  const mixed = await runG(L.repo, []);
+  assert.strictEqual(last(mixed), 'SUMMARY 3 passed, 0 failed, 0 skipped (full)', mixed.stdout);
+  git(L.repo, 'checkout', '-q', 'main');
+  git(L.repo, 'checkout', '-q', '-b', 'records');
+  commitFile(L.repo, 'plans/unit/u1.state.md', '# state\n');
+  fs.writeFileSync(path.join(L.repo, 'plans', 'unit', 'u1.steps.jsonl'), '{}\n');
+  const records = await runG(L.repo, []);
+  assert.strictEqual(last(records), 'SUMMARY 1 passed, 0 failed, 2 skipped (light)', records.stdout);
+  git(L.repo, 'checkout', '-q', 'main');
+  git(L.repo, 'checkout', '-q', '-b', 'harness');
+  fs.rmSync(path.join(L.repo, 'plans'), { recursive: true, force: true });
+  commitFile(L.repo, '.agents/x.json', '{}\n');
+  const off = await runG(L.repo, [], { env: { RUN_GATES_LIGHT_PATHS: '' } });
+  assert.strictEqual(last(off), 'SUMMARY 3 passed, 0 failed, 0 skipped (full)', off.stdout);
+  const since = await runG(L.repo, ['--since', 'main']);
+  assert.ok(since.lines.includes('PROMOTED to FULL: .agents/x.json'), since.stdout);
+  assert.strictEqual(last(since), 'SUMMARY 3 passed, 0 failed, 0 skipped (full)', since.stdout);
+});
+
+atest('light: a bound DOCS_ONLY path alone is REUSED from the mainline\'s FULL record when one exists, else light', async () => {
+  const env = { RUN_GATES_DOCS_ONLY: '^docs/' };
+  const L = lightRepo();
+  const main = await runG(L.repo, [], { cache: true, env });
+  assert.strictEqual(last(main), 'SUMMARY 3 passed, 0 failed, 0 skipped (full)', main.stdout);
+  git(L.repo, 'checkout', '-q', '-b', 'unit');
+  commitFile(L.repo, 'docs/x.md', '# x\n');
+  const reused = await runG(L.repo, [], { cache: true, env });
+  assert.ok(DOCS_ONLY_RX.test(reused.lines[0]), reused.stdout);
+  assert.strictEqual(last(reused), 'SUMMARY 3 passed, 0 failed, 0 skipped (full)');
+  assert.strictEqual(L.readRan().length, 3, 'a gate ran for the docs-only branch');
+  const fresh = lightRepo();
+  git(fresh.repo, 'checkout', '-q', '-b', 'unit');
+  commitFile(fresh.repo, 'docs/x.md', '# x\n');
+  const light = await runG(fresh.repo, [], { cache: true, env });
+  assert.strictEqual(last(light), 'SUMMARY 1 passed, 0 failed, 2 skipped (light)', light.stdout);
+});
+
+atest('light: the clean mainline tip (no merge) runs FULL and records the baseline; a light merge onto it runs light and records none', async () => {
+  const red = "gate red always 'echo \"run-counted: FAILED tests/a.test.mjs :: one\"; exit 1'";
+  const L = lightRepo([red]);
+  const baseline = path.join(L.repo, '.git', 'run-gates-cache', 'baseline');
+  const tip = await runG(L.repo, [], { cache: true });
+  assert.strictEqual(tip.status, 1, tip.stdout + tip.stderr);
+  assert.strictEqual(last(tip), 'SUMMARY 3 passed, 1 failed, 0 skipped (full)');
+  assert.strictEqual(fs.readdirSync(baseline).length, 1, 'the tip run recorded no baseline');
+  for (const f of fs.readdirSync(baseline)) fs.rmSync(path.join(baseline, f));
+  git(L.repo, 'checkout', '-q', '-b', 'unit');
+  commitFile(L.repo, '.agents/x.json', '{}\n');
+  git(L.repo, 'checkout', '-q', 'main');
+  git(L.repo, 'merge', '-q', '--no-ff', '-m', 'merge unit', 'unit');
+  const merged = await runG(L.repo, [], { cache: true });
+  assert.strictEqual(last(merged), 'SUMMARY 1 passed, 1 failed, 2 skipped (light)', merged.stdout);
+  assert.deepStrictEqual(fs.readdirSync(baseline), [], 'a light run recorded the baseline');
+});
+
+/**
+ * Runs on branch `unit` after `prepare`, merges it --no-ff onto main (moved first by `move`), runs
+ * on the mainline: returns both runs and how many gates each ran.
+ */
+async function mergeCase(prepare, { env = {}, move } = {}) {
+  const L = lightRepo();
+  git(L.repo, 'checkout', '-q', '-b', 'unit');
+  prepare(L.repo);
+  const branch = await runG(L.repo, [], { cache: true, env });
+  assert.strictEqual(branch.status, 0, branch.stdout + branch.stderr);
+  const n1 = L.readRan().length;
+  git(L.repo, 'checkout', '-q', 'main');
+  if (move) move(L.repo);
+  git(L.repo, 'merge', '-q', '--no-ff', '-m', 'merge unit', 'unit');
+  const mainline = await runG(L.repo, [], { cache: true, env });
+  assert.strictEqual(mainline.status, 0, mainline.stdout + mainline.stderr);
+  return { branch, mainline, n1, n2: L.readRan().length - n1 };
+}
+
+atest('reuse at the merge: a FULL product branch, merged --no-ff onto the unmoved mainline, is REUSED there', async () => {
+  const c = await mergeCase(repo => commitFile(repo, 'src/a.js', 'a\n'));
+  assert.strictEqual(last(c.branch), 'SUMMARY 3 passed, 0 failed, 0 skipped (full)');
+  assert.ok(REUSED_RX.test(c.mainline.lines[0]), c.mainline.stdout);
+  assert.strictEqual(c.n2, 0, 'a gate ran on the mainline after the merge');
+});
+
+atest('reuse at the merge: a product-only branch whose paths gate skipped is REUSED on the mainline after the merge (R = HEAD^1)', async () => {
+  const c = await mergeCase(repo => commitFile(repo, 'src/a.js', 'a\n'), { env: { RUN_GATES_PRODUCT_PATHS: '^src/' } });
+  assert.ok(c.branch.lines.some(l => /^SKIP p \(no path outside PRODUCT_PATHS changed since [0-9a-f]{12}\)$/.test(l)), c.branch.stdout);
+  assert.ok(REUSED_RX.test(c.mainline.lines[0]), c.mainline.stdout);
+  assert.ok(c.mainline.lines.some(l => /^SKIP p \(no path outside PRODUCT_PATHS/.test(l)), c.mainline.stdout);
+  assert.strictEqual(c.n2, 0, 'a gate ran on the mainline after the merge');
+});
+
+atest('reuse at the merge: a light branch is REUSED on the mainline after the merge', async () => {
+  const c = await mergeCase(repo => commitFile(repo, '.agents/x.json', '{}\n'));
+  assert.strictEqual(last(c.branch), 'SUMMARY 1 passed, 0 failed, 2 skipped (light)');
+  assert.ok(REUSED_RX.test(c.mainline.lines[0]), c.mainline.stdout);
+  assert.strictEqual(last(c.mainline), 'SUMMARY 1 passed, 0 failed, 2 skipped (light)');
+  assert.strictEqual(c.n2, 0, 'a gate ran on the mainline after the merge');
+});
+
+atest('reuse at the merge: with a moved mainline (another product commit landed) the merge is not REUSED and the full gates run', async () => {
+  const c = await mergeCase(repo => commitFile(repo, 'src/a.js', 'a\n'), { move: repo => commitFile(repo, 'src/b.js', 'b\n') });
+  assert.ok(!c.mainline.lines.some(l => /^REUSED /.test(l)), c.mainline.stdout);
+  assert.strictEqual(last(c.mainline), 'SUMMARY 3 passed, 0 failed, 0 skipped (full)');
+  assert.strictEqual(c.n2, 3);
+});
+
+(async () => {
+  for (const [name, fn] of asyncTests) {
+    try {
+      await fn();
+      console.log(`  ✓ ${name}`);
+      passed += 1;
+    } catch (error) {
+      console.log(`  ✗ ${name}`);
+      console.log(`    Error: ${error.message}`);
+      failed += 1;
+    }
+  }
+  console.log(`\nPassed: ${passed}`);
+  console.log(`Failed: ${failed}`);
+  process.exit(failed > 0 ? 1 : 0);
+})();

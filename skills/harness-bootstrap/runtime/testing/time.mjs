@@ -13,8 +13,9 @@
  * files the same top N. ms are rounded to integers; a file in two gates is summed. No bound gate: the
  * one line `TESTTIME no bound gates`. Exit 0 when at least one file was timed, else 1.
  *
- * Each runner runs with cwd `top`, env = process.env plus the timing env, RUN_GATES_MODE=full and
- * RUN_GATES_TOP=<top>, stdio ignored, in a process group of its own. Past GATE_TIMEOUT seconds the
+ * Each runner runs with cwd `top`, env = callerNodeEnv(process.env) plus the timing env, RUN_GATES_MODE=full
+ * and RUN_GATES_TOP=<top>, stdio ignored, in a process group of its own.
+ * DEC-40: a runner is product code, so it gets the caller's NODE_* back (the shim's HARNESS_CALLER_NODE_*). Past GATE_TIMEOUT seconds the
  * group gets SIGTERM, then SIGKILL 5 s later, and the gate is skipped; whatever a runner leaves in
  * its group when it exits gets the same. A non-zero exit with a JUnit file still counts: a failing
  * test has a time too. SIGINT or SIGTERM to this process goes to the running group, and no further
@@ -27,6 +28,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, timingArgv } from '../../templates/scripts/lib/run-counted-core.mjs';
+import { callerNodeEnv } from '../lib/spawn.mjs';
 
 export const GATE_TIMEOUT = 3600;
 const KILL_GRACE_MS = 5000;
@@ -297,7 +299,7 @@ async function timeGate({ g, i, top, dir, spawnImpl, timeoutSec }) {
   const timing = timingArgv(call.kind, call.argv, outFile);
   if (!timing) return { why: "not the runner's own argv" };
   fs.rmSync(outFile, { force: true });
-  const env = { ...process.env, ...timing.env, RUN_GATES_MODE: 'full', RUN_GATES_TOP: top };
+  const env = { ...callerNodeEnv(process.env), ...timing.env, RUN_GATES_MODE: 'full', RUN_GATES_TOP: top };
   const res = await runRunner({ argv: timing.argv, cwd: top, env, spawnImpl, timeoutSec });
   if (res.interrupted) return { interrupted: res.interrupted };
   if (res.error) return { why: `the runner did not start: ${res.error}` };

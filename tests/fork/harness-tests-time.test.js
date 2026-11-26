@@ -48,6 +48,7 @@ const HOME = tmp('tests-time-home-');
 const ENV = {
   HOME,
   HARNESS_HOME: path.join(HOME, 'harness-home'),
+  HARNESS_LEASE_DIR: path.join(HOME, 'leases'),
   PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`,
   GIT_CONFIG_GLOBAL: os.devNull,
   GIT_CONFIG_NOSYSTEM: '1',
@@ -77,8 +78,15 @@ async function runGroup(args, { cwd, env = ENV, timeoutMs = 60000 } = {}) {
   }
 }
 
-// `bind`: the case reads the temp repository's .agents/harness.json; otherwise HARNESS_BINDINGS=off
-const harness = (args, cwd, { bind = true } = {}) => runGroup([HARNESS, ...args], { cwd, env: bind ? ENV : { ...ENV, HARNESS_BINDINGS: 'off' } });
+/** The nearest .agents/harness.json up from `dir` (a temp repository's), else 'off'. */
+function bindingsFile(dir) {
+  for (let d = dir; ; d = path.dirname(d)) {
+    if (fs.existsSync(path.join(d, '.agents', 'harness.json'))) return path.join(d, '.agents', 'harness.json');
+    if (path.dirname(d) === d) return 'off';
+  }
+}
+// `bind`: HARNESS_BINDINGS names the temp repository's .agents/harness.json; otherwise it is off
+const harness = (args, cwd, { bind = true, env = {} } = {}) => runGroup([HARNESS, ...args], { cwd, env: { ...ENV, HARNESS_BINDINGS: bind ? bindingsFile(cwd) : 'off', ...env } });
 
 /** A temp repository with .agents/harness.json binding `gates`, and test files under test/. */
 function repo(gates, files = {}) {
@@ -422,6 +430,64 @@ async function main() {
     }
     const outside = await harness(['tests', 'time'], tmp('tests-time-outside-'), { bind: false });
     assert.deepStrictEqual([outside.status, outside.out, outside.err], [2, '', 'harness tests: not in a repository with .agents/harness.json\n']);
+  });
+
+  console.log("\nharness tests time: the caller's NODE_* reach the runner (DEC-40)");
+
+  // a node test file that writes the NODE_OPTIONS and the HARNESS_CALLER_NODE_* names it sees
+  const probeFiles = {
+    'test/probe.test.mjs': [
+      "import { test } from 'node:test';",
+      "import fs from 'node:fs';",
+      "test('probe', () => {",
+      "  const names = Object.keys(process.env).filter((k) => k.startsWith('HARNESS_CALLER_NODE_'));",
+      "  fs.writeFileSync('probe.json', JSON.stringify({ nodeOptions: process.env.NODE_OPTIONS ?? null, names }));",
+      '});',
+      '',
+    ].join('\n'),
+  };
+  const probeGates = [{ name: 'probe', mode: 'always', cmd: 'harness run run-counted --kind node --min 1 -- node --test --test-reporter=tap test/probe.test.mjs' }];
+  const readProbe = (top) => JSON.parse(fs.readFileSync(path.join(top, 'probe.json'), 'utf8'));
+
+  await test('harness tests time: HARNESS_CALLER_NODE_OPTIONS reaches the runner as NODE_OPTIONS, and no HARNESS_CALLER_NODE_* name does', async () => {
+    const top = repo(probeGates, probeFiles);
+    assert.strictEqual(ENV.NODE_OPTIONS, undefined);
+    const r = await harness(['tests', 'time'], top, { env: { HARNESS_CALLER_NODE_OPTIONS: '--no-warnings' } });
+    assert.strictEqual(r.status, 0, r.out + r.err);
+    assert.deepStrictEqual(readProbe(top), { nodeOptions: '--no-warnings', names: [] });
+  });
+
+  await test('mutant: a timeGate that passes process.env on as it is (no callerNodeEnv) fails the probe', async () => {
+    const root = tmp('tests-time-mutant-');
+    fs.mkdirSync(path.join(root, 'runtime', 'testing'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'runtime', 'lib'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'templates', 'scripts', 'lib'), { recursive: true });
+    const text = fs.readFileSync(TIME, 'utf8');
+    const mutant = text.replace('{ ...callerNodeEnv(process.env), ...timing.env', '{ ...process.env, ...timing.env');
+    assert.notStrictEqual(mutant, text, 'mutation did not apply');
+    fs.writeFileSync(path.join(root, 'runtime', 'testing', 'time.mjs'), mutant);
+    fs.copyFileSync(path.join(SKILL, 'runtime', 'lib', 'spawn.mjs'), path.join(root, 'runtime', 'lib', 'spawn.mjs'));
+    fs.copyFileSync(CORE, path.join(root, 'templates', 'scripts', 'lib', 'run-counted-core.mjs'));
+    const mutantTime = await import(url(path.join(root, 'runtime', 'testing', 'time.mjs')));
+    const top = repo(probeGates, probeFiles);
+    const saved = { NODE_OPTIONS: process.env.NODE_OPTIONS, HARNESS_CALLER_NODE_OPTIONS: process.env.HARNESS_CALLER_NODE_OPTIONS };
+    delete process.env.NODE_OPTIONS;
+    process.env.HARNESS_CALLER_NODE_OPTIONS = '--no-warnings';
+    try {
+      const data = { gates: probeGates };
+      assert.strictEqual(await timeTests({ top, data, log: () => {} }), 0);
+      assert.deepStrictEqual(readProbe(top), { nodeOptions: '--no-warnings', names: [] }, 'the shipped timeGate, in this process');
+      fs.rmSync(path.join(top, 'probe.json'));
+      assert.strictEqual(await mutantTime.timeTests({ top, data, log: () => {} }), 0);
+      const seen = readProbe(top);
+      assert.notStrictEqual(seen.nodeOptions, '--no-warnings', 'the mutant still gave the runner NODE_OPTIONS');
+      assert.deepStrictEqual(seen.names, ['HARNESS_CALLER_NODE_OPTIONS']);
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   for (const dir of created) fs.rmSync(dir, { recursive: true, force: true });

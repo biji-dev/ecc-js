@@ -197,7 +197,9 @@ call it; never maintain the same sequence in three skill files.
   (`read`, `printf -v`, `for`, a nameref, `${NAME:=…}`); `NAME+=` and `NAME[i]=`
   count as assignments;
   `NODE_OPTIONS` and `$HOME/…` entries pass, as the guard's node runs with every
-  `NODE_*` unset; a
+  `NODE_*` unset (the shim moves each to `HARNESS_CALLER_NODE_*`; only `harness run`,
+  `harness gates` and `harness tests time` give them back, to the product code they
+  start, and a harness check never does); a
   `git config` write of `core.hooksPath` (setting it to the project's `[B]`
   `HOOKS_DIR`, to `<top>/<HOOKS_DIR>` or to
   `"$(git rev-parse --show-toplevel)/<HOOKS_DIR>"` stays allowed), a force-push or delete of the mainline,

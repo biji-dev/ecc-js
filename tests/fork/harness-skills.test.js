@@ -777,7 +777,7 @@ test('v11: the owner key asks on Claude Code, a claim hears only what blocks it,
     '`WAIT <unit> — …`, exit 1 with `--claim`: a harness unit while a product unit is held or parked',
     '**Never a unit, never mid-unit, never the reason to pause one.**',
     '**Asks are the run\'s last action.**',
-    'Executors and reviewers run `bash scripts/run-gates.sh --since <slice base>`, never FULL',
+    'Executors and reviewers run `harness gates --since <slice base>`, never FULL',
     '**Known reds.**',
     'prints `KNOWN` instead of `FAIL`: it counts as no failure, is never a fix round, never a reason to re-run FULL and never cached.',
   ]) assert.ok(runner.includes(part), `runner.md lacks: ${part}`);

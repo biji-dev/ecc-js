@@ -116,8 +116,8 @@ What it does that a bare call does not:
   effort need an explicit flag.
 - **An honest exit:** 0 only for a non-empty verdict with no failure or error event; 1
   failed; 2 usage; 3 unavailable (quota, login, missing binary → take the Claude
-  fallback); 4 reserved (the budget guard or the owner's switch → do it with
-  Claude); 5 refused (the provider's safety filter → rerun that one pass on Opus,
+  fallback); 4 reserved (the budget guard, the owner's switch, or the family switch
+  past 90% with no claude-run → do it with Claude); 5 refused (the provider's safety filter → rerun that one pass on Opus,
   never on Codex again). It prints **one result line**, and that line is what the
   ledger quotes.
   > Origin: the CLI exited 0 on runs that produced no verdict (a usage limit, an
@@ -129,7 +129,10 @@ What it does that a bare call does not:
   non-essential kinds past a threshold (default 85%), so quota goes to the checks
   that matter. **Past 90% the wrapper switches the family** for every kind (to
   `claude-run` where the host has it, else the Claude fallback, `degraded`) and
-  says so in one line; never a stop.
+  says so in one line; never a stop: `codex-run: switched kind=<k> to claude-run —
+  weekly <p>% > 90%` (the exit is claude-run's), or `codex-run: switched kind=<k> to
+  Claude (degraded) — weekly <p>% > 90% (<why not claude-run>)` (exit 4). The ledger
+  outcome is `switched`.
   > Origin, the v13 week: one install's Codex meter stood at 134%.
 - **`--rules-for <files>`** appends the area rule files that apply. Codex reads
   `AGENTS.md` but not path-scoped rule folders. A missing resolver is a usage

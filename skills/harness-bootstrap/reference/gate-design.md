@@ -177,6 +177,15 @@ condition named → Small.**
 
 > Origin, the v13 week: one dependency bump wrote 3,528 record lines.
 
+`[M]` **`--tier trivial` gives `skip` only for two diffs:** (a) a non-empty list of
+`TRIVIAL` manifests and lockfiles, each adding at least one line, none critical, a
+guard or binary (a dependency bump), or (b) one production file of at most 2 changed
+lines that adds one and is not a test, critical, a guard, an instruction file, a
+harness path or binary. Anything else is reviewed as small and names why (`not trivial
+(<path>): reviewed as small; …`, or `not trivial (no reviewed path): …` for an empty
+list); a fix or a docs-only change at tier trivial routes exactly as small. A pure
+deletion is never trivial.
+
 `[M]` **Tier by diff, not by path.** A diff that only adds tests or docs under a
 critical path, with no line of a test deleted or edited, is Small;
 `review-gate.mjs` reads the numstat and routes it as cold. A test edit that
@@ -411,8 +420,16 @@ locally on its own when
   coverage map leaves uncovered.
 
 **The owner merges** a diff to a guard, a gate, a reviewed block or the rules block:
-`GUARDS` in `review-gate-core.mjs` names their paths, and the landing check says
-`NONE` on them, so no agent judges its own edit. **A critical path no review read
+`GUARDS` (review-gate-core's binding in `.agents/harness.json`) names their paths, and
+the landing check says `NONE` on them, so no agent judges its own edit.
+`review-gate.mjs --landing` judges with every binding as the base commit binds it
+(`CRITICAL`, `GUARDS`, `NON_PRODUCTION`, `TESTS`, `INSTRUCTIONS` and the rest), never
+the branch's or the caller's (`HARNESS_BINDINGS` and `HARNESS_BINDINGS_REF` are ignored
+for a landing); it reads the base's `.agents/harness.json` through its own git, with
+replace refs and grafts off, and `.agents/harness.json` itself is always a guard, so a
+branch never loosens its own gate. A base with no bindings file (a v13 install) takes
+every template default; a file at the base it cannot read (a symlink, a directory, a
+submodule, a git failure, bindings that do not parse) is exit 2, never the defaults. **A critical path no review read
 is `RE-REVIEW`, never `NONE`:** the second family's adversarial pass reads it where
 the owner's click used to stand in, from the latest review row's tree that holds
 reviewed content for it, else from the base. `NONE` is left for a guard path, an

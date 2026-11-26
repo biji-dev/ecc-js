@@ -189,7 +189,7 @@ async function main() {
     const r = await run(process.execPath, [HARNESS, 'guard', 'matrix', '--only', 'g1,m1,c1,e1'], { cwd: home, env: childEnv(home) });
     assert.deepStrictEqual([r.status, r.stdout], [0, 'MATRIX 4/4\n'], r.stderr);
     const u = await run(process.execPath, [HARNESS, 'guard', 'nope'], { cwd: home, env: childEnv(home) });
-    assert.deepStrictEqual([u.status, u.stdout, u.stderr], [1, '', 'harness guard: usage: harness guard matrix [--only <id,id,...>]\n']);
+    assert.deepStrictEqual([u.status, u.stdout, u.stderr], [1, '', 'harness guard: usage: harness guard matrix [--only <id,id,...>] | audit [--days <n>] [--no-matrix] | check [<dir>]\n']);
     assert.ok(!fs.existsSync(path.join(home, 'harness-home', 'guard-log')), 'the matrix wrote the guard log of the HARNESS_HOME it was given');
   });
 

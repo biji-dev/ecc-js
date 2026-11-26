@@ -6,6 +6,7 @@
 // entry of ours left, no own git hook that runs a harness file that is gone, the project page, AGENTS.md's blocks, the .gitignore daily line, the upstream notes
 // and the own-agent copies. Each line is `MIGRATE check OK|DIFF|FAIL <what>`; the last is `MIGRATE READY`
 // or `MIGRATE BLOCKED <the first FAIL's what>`. DIFF never blocks. It only reads: its one spawn is git.
+// guardChecks runs only the bindings, stubs, core.hooksPath and own-hook checks, for harness guard check and audit.
 import { spawnSync } from 'node:child_process';
 import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
@@ -76,13 +77,17 @@ function headLines(file, n) {
   }
 }
 
-/** git -C top with the GIT_* environment dropped (as files-plan.mjs runs it). */
+/**
+ * git --no-optional-locks -C top with the GIT_* environment dropped (as files-plan.mjs runs it) and
+ * GIT_OPTIONAL_LOCKS=0: no git it runs refreshes the index or takes an optional lock.
+ */
 function git(top, args) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (!k.startsWith('GIT_') || /^GIT_CONFIG_(GLOBAL|NOSYSTEM|SYSTEM)$/.test(k) || k === 'GIT_CEILING_DIRECTORIES') env[k] = v;
   }
-  const r = spawnSync('git', ['-C', top, ...args], {
+  env.GIT_OPTIONAL_LOCKS = '0';
+  const r = spawnSync('git', ['--no-optional-locks', '-C', top, ...args], {
     env, encoding: 'utf8', timeout: 30000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
   });
   return { status: r.error ? null : r.status, stdout: r.stdout || '', stderr: (r.error && r.error.message) || r.stderr || '' };
@@ -489,4 +494,30 @@ export async function checkMigration({ top, harnessHome = null, runtimeDir = nul
   }
   lines.push(`MIGRATE BLOCKED ${firstFail}`);
   return { code: 1, lines };
+}
+
+/**
+ * The hooks part of the check, for `harness guard check` and the guard audit: the bindings, the four stubs,
+ * core.hooksPath and the own hooks, in that order, each wrapped as checkMigration wraps it. Read-only: the
+ * checks read files and run `git config --get core.hooksPath`; an own hook's text is read, never run.
+ * -> {code: 1 when an item is FAIL, else 0, items: [{status, what}]}.
+ */
+export function guardChecks({ top, runtimeDir = null } = {}) {
+  const items = [];
+  const r = (status, what) => {
+    items.push({ status, what: one(what) });
+  };
+  const run = (name, fn) => {
+    try {
+      return fn();
+    } catch (error) {
+      r('FAIL', `${name} threw: ${error && error.message}`);
+      return null;
+    }
+  };
+  run('bindings', () => checkBindings(top, r));
+  const stubs = run('stubs', () => checkStubs(top, r));
+  const hooksKind = run('hooksPath', () => checkHooksPath(top, r));
+  run('own hooks', () => checkOwnHookCalls(top, r, stubs, runtimeDir, hooksKind));
+  return { code: items.some((x) => x.status === 'FAIL') ? 1 : 0, items };
 }

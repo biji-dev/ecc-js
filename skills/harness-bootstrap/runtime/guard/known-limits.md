@@ -41,3 +41,8 @@ Such a command is listed here, is never a P1 and never starts a unit: its backst
 - a script or file a command runs: not read. The git hooks and pre-push are the backstop.
 - env's clear-all on a line that runs git: refused for every command on that line, git or not (rule 4).
 - a loop in the background: any while or until loop is refused there, including a bounded `while read` over a file (rule 5). Bound it with timeout, or run it in the foreground.
+
+## Accepted findings
+
+- cite-host-override: the host-override rule has no real catch yet; its cite is the v13 analysis's matrix probe (row o3). The audit shows it as known until a transcript gives one; then cites.json takes that command and this line goes.
+- husky-wrap: in a husky layout a hook husky does not wrap (reference-transaction, unless the install's prepare script adds it) never runs; harness migrate --check shows it as a DIFF and the audit lists it; pre-push still refuses a push of a moved mainline.

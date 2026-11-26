@@ -186,7 +186,7 @@ function run(opts, home) {
   if (note) out(note);
   if (repos.length === 0) {
     const file = path.join(home, 'repos.json');
-    out(reg.schema === 2 ? `no repositories for this host in ${file}: harness install registers them` : `no repositories registered in ${file}: run --register <repo>`);
+    out(reg.schema === 2 ? `no repositories for this host in ${file}: harness migrate --apply in each one registers it` : `no repositories registered in ${file}: run --register <repo>`);
     return 0;
   }
   const exported = [];

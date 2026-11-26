@@ -226,8 +226,10 @@ export async function install({
       lines.push('INSTALL schedule SKIP not built');
     } else {
       if (typeof mod.installSchedule !== 'function') throw new Error(`${scheduleFile} exports no installSchedule`);
-      lines.push(...linesOf(await mod.installSchedule({ home, harnessHome: hh, host, shim, dryRun })));
-      scheduled = true;
+      const out = linesOf(await mod.installSchedule({ home, harnessHome: hh, host, shim, dryRun }));
+      lines.push(...out);
+      // DEC-29: the old job goes only once the review schedule is really in place, never after its SKIP or FAIL
+      scheduled = !out.some((l) => /^(SKIP|FAIL)\b/.test(l));
     }
   } catch (err) {
     return fail('schedule', err);

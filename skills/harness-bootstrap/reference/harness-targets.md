@@ -22,7 +22,7 @@ read it:
 | Path | Holds |
 |---|---|
 | `.agents/harness.json` | the bindings: only the values that differ from the defaults, at most 150 lines |
-| `.githooks/pre-commit`, `pre-merge-commit`, `reference-transaction`, `pre-push` | four stubs that hand each hook to `harness git-hook <name>`, with `core.hooksPath` set to `.githooks`; a project's own hook is `<name>.local` beside its stub |
+| `.githooks/pre-commit`, `pre-merge-commit`, `reference-transaction`, `pre-push` | four stubs that hand each hook to `harness git-hook <name>`, with `core.hooksPath` set to `.githooks`; a project's own hook is `<name>.local` beside its stub. Under husky `core.hooksPath` stays at `.husky/_`, and each `.husky/<name>` calls its stub first |
 | `.agents/skills/task-runner/SKILL.md` | the project page, at most 80 lines: the plan or change documents, the id shape, the product rules and one pointer to the runtime's runner |
 | the pointer block in `AGENTS.md` | one block, `harness:begin pointer` to `harness:end pointer`, that sends every agent to the page and the runtime's runner; beside it only the `rules`, `policy`, `risk-map`, `merge` and `earned` blocks |
 
@@ -31,12 +31,15 @@ generated agent, no `process.md` and no manifest. Per agent host, `harness insta
 does the rest once:
 
 - **Claude Code:** the hooks go into `~/.claude/settings.json`, with a backup, and do
-  nothing outside a harness repository. The agents are the plugin's:
+  nothing outside a harness repository; `EnterWorktree` goes into its
+  `permissions.allow` (uninstall takes it out only if install added it). The agents are the plugin's:
   `ecc:claim-auditor`, `ecc:blast-radius-auditor`, `ecc:plan-conformance-auditor`,
   `ecc:implementer` and `ecc:crosscheck-auditor`.
 - **Codex:** the hooks go into `~/.codex/hooks.json`, which Codex asks the owner to
   trust once. The agents are `~/.codex/agents/<name>.toml`, the same names without
-  `ecc:`.
+  `ecc:`, each with its `model`, `model_reasoning_effort = "high"` and `sandbox_mode`
+  (`read-only` for an auditor, `workspace-write` for the implementer); a file without
+  the generated header is the owner's and stays.
 - **ZCode:** the hooks go into `~/.zcode/cli/config.json`. ZCode has no user agents,
   so a ZCode install keeps its per-repository agent files; the project's
   `.zcode/config.json` keeps only its own entries.
@@ -44,7 +47,12 @@ does the rest once:
 `[M]` **`harness migrate --check` is the test.** It passes when the page is at most 80
 lines and names the plan file, the ids and the product rules, `AGENTS.md` holds the
 pointer block, and no harness copy is left. `harness doctor` checks the host side:
-the runtime, the shim, the host file and each agent host's wiring.
+the runtime, the shim and its PATH link, the host file, the registry (schema 2, each
+entry homed here), each agent host's wiring, Claude Code's `EnterWorktree` allow entry,
+Codex's agent files and a hook's no-op time outside a repository. Inside a harness
+repository homed here that the registry lacks it prints `DOCTOR WARN repo-unregistered
+<top>: harness migrate --apply`. It cannot read whether Codex trusts the hooks, so
+`codex-hook-trust` is always a `WARN` naming how to approve them.
 
 `[M]` **The sections below are the per-repository forms up to v13:** what
 `harness-status.js` fingerprints, and what `harness migrate` reads, carries and

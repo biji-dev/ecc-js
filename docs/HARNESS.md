@@ -422,8 +422,8 @@ tighten the defaults and may never loosen them.
 Then a **fresh agent on the judgment model reviews the install**, with one fix round and one
 re-review. All four recorded install reviews found at least one P1 (self-reported; a total of 1
 P0 and 10 P1, the P0 being a guard that let an unclaimed branch commit). The install lands on a
-`harness/<slug>` branch, the repository is registered on its home host for the daily note, and
-the machine sweep is offered once per host.
+`harness/<slug>` branch, `harness migrate --apply` registers the repository on its home host for
+the daily note (`MIGRATE register ADD <project>`), and the machine sweep is offered once per host.
 
 ### Phase D and on
 
@@ -450,21 +450,31 @@ model where a miss cannot be corrected forward.
 v14 an upgrade is a host update plus one migration per repository, with no owner card:
 
 1. **`harness install`, once per host,** then `harness doctor` until it ends `DOCTOR OK`. It also
-   removes the old weekly retro job ([§16](#16-distribution-and-rollout)).
-2. **`harness migrate --dry-run`** writes nothing and prints one `MIGRATE <step>` line per step:
+   removes the old weekly retro job and moves `repos.json` to schema 2
+   ([§16](#16-distribution-and-rollout)).
+2. **`harness migrate --dry-run`**, in the main checkout (a linked worktree blocks, and takes the
+   migration when it merges the mainline), writes nothing and prints one `MIGRATE <step>` line per step:
    each value it carries into `.agents/harness.json`, the copies it deletes, each project hook that
-   moves to `<name>.local`, each permission grant it rewrites. It ends `MIGRATE READY` or
-   `MIGRATE BLOCKED <reason>`.
+   moves to `<name>.local`, each permission grant it rewrites, each gate rewritten to `harness run
+   <x>` (an env prefix kept), each gate that runs only the harness's self-tests, dropped (`MIGRATE
+   gates DROP <name> (harness self-test, T7)`), each test of a deleted copy, deleted with it (`MIGRATE
+   files DELETE <f> (tests a deleted copy <p>)`), and the registration (`MIGRATE register OK|ADD|SKIP`).
+   It ends `MIGRATE READY` or `MIGRATE BLOCKED <reason>`, and every block names its fix: a gate
+   that mixes self-tests with product tests, or names them in another form, a kept file that
+   imports a deleted copy, a `core.hooksPath` other than `.githooks` or husky's `.husky/_`.
 3. **`harness migrate --apply`,** the script half, between units on a clean tree: it snapshots
    outside the repository, writes the bindings, runs the golden replay and the guard matrix
    against the old copy before deleting anything, deletes the copies and the manifest, writes the
-   stubs and times the tests. Any failure before the delete restores the snapshot.
+   stubs and times the tests, then registers the repository. Under husky it keeps
+   `core.hooksPath`, and each `.husky/<name>` calls its stub first. Any failure from the bindings
+   to the grants restores the snapshot; the test timing after them only reports.
 4. **The checklist,** the judgment half: `MIGRATE checklist` lines the session works through. It
    builds the project page (at most 80 lines), folds `process.md` into it, replaces the harness
    blocks in `AGENTS.md` with one pointer block, and turns each local fix into an upstream-notes
    line.
 5. **`harness migrate --check`** is the test: the page fits and names the plan file, the ids and
-   the product rules, `AGENTS.md` holds the pointer block, and no harness copy is left.
+   the product rules, `AGENTS.md` holds the pointer block, the stubs are current and run, and no
+   harness copy is left.
 
 An install with no manifest takes `harness-status.js` and the decision sheet first, which write the
 manifest migrate reads. Up to v13 every upgrade went that way: a sheet
@@ -500,6 +510,7 @@ AGENTS.md                 rules, stakes and policy, risk map, merge and standing
 CLAUDE.md                 line 1 is @AGENTS.md, then Claude specifics only
 CODEOWNERS                never-auto paths as required review, where the platform supports it
 .githooks/                pre-commit, pre-merge-commit, reference-transaction and pre-push stubs; <name>.local is the project's own hook
+.husky/<name>             under husky, which keeps core.hooksPath: the project's hook, calling its stub first
 .claude/
   registry.md             the lock; gitignored
   skills/task-runner      committed relative symlink to the project page
@@ -521,11 +532,13 @@ On each host, under $HARNESS_HOME (default ~/.agents/harness):
 runtime/<version>/        this skill without its tests, the own agents and INSTALLED.json; current links one
 bin/harness               the shim, linked onto PATH
 host.json                 the host's name and each role's model
-repos.json                the registered repositories, each with its one home host
+repos.json                the registered repositories, each with its one home host; harness migrate --apply adds one
+wired.json                what install added to each agent host's settings, so uninstall takes out only that
+migrate/<project>/<stamp>/old/   each file migrate --apply touched, as it was
 daily/ weekly/ check/ deep/   the iteration review's notes and the weekly check
 guard-log/                the generic guard's log, one file a day
-backup/                   the old weekly retro job, as install removed it
-The user settings of Claude Code, Codex and ZCode hold the hook entries; Codex's user agents are its five .toml files.
+backup/                   the old weekly retro job, as install removed it (its plist, or the crontab before)
+The user settings of Claude Code, Codex and ZCode hold the hook entries, each change backed up beside the file as <file>.harness-bak-<stamp>; Claude Code's also allows EnterWorktree; Codex's user agents are its five .toml files.
 ```
 
 Runtime directories stay gitignored: `.review-work/`, `.codex-runs/`, `.claude-runs/`,
@@ -578,7 +591,7 @@ These stay in the plugin and run from it, or from the runtime it installs:
 |---|---|
 | [`scripts/harness-status.js`](../skills/harness-bootstrap/scripts/harness-status.js) | Read-only inspection for Phase 0 and upgrades |
 | [`runtime/harness.mjs`](../skills/harness-bootstrap/runtime/harness.mjs) | The `harness` command ([Appendix B](#appendix-b-commands)); `install` copies the skill into the runtime |
-| [`scripts/retro-weekly.mjs`](../skills/harness-bootstrap/scripts/retro-weekly.mjs) | The old weekly job. `harness install` removes its schedule; `--run` exports by hand for one more release, and `--register` adds a repository to `repos.json` |
+| [`scripts/retro-weekly.mjs`](../skills/harness-bootstrap/scripts/retro-weekly.mjs) | The old weekly job. `harness install` removes its schedule; `--run` exports by hand for one more release; `--register` writes only a schema 1 `repos.json` and refuses schema 2, so `harness migrate --apply` registers a repository |
 | [`scripts/machine-sweep.mjs`](../skills/harness-bootstrap/scripts/machine-sweep.mjs) | Reports reclaimable disk by default across 14 categories; applies only what `--approve` allowed; never uses sudo |
 
 ### Shapes worth knowing
@@ -1734,11 +1747,19 @@ and `ecc:claim-auditor`, and a project's own agents by bare name.
 **The runtime per host (v14).** The plugin carries the skill; `node <skill dir>/runtime/harness.mjs
 install` copies it into `$HARNESS_HOME/runtime/<version>/` once per host and prints one `INSTALL` line
 per step, ending `INSTALLED <version> current`: the runtime, the `current` link, the shim and its PATH
-link, the host file, the registry, each agent host's wiring, the schedule and the old retro job's
-removal. `harness doctor` prints `DOCTOR OK`, `WARN` or `FAIL` per check (the runtime, the shim and
-PATH, the host file, the registry and each repository's home, each agent host's wiring, Codex's agents
-and hook trust, and a hook that stays silent outside a harness repository) and ends `DOCTOR OK` when
-nothing fails. `harness rollback` points `current` back, and `harness uninstall` unwires a host.
+link, the host file, the registry (moved to schema 2, an entry homed on another host dropped after a
+`repos.json.bak-<stamp>` copy), each agent host's wiring (`WIRE <host> added <n> removed <n>
+unchanged <n>`, Claude Code's `EnterWorktree` allow entry, Codex's agent files), the schedule and the
+old retro job's removal, both `SKIP` in a home that is not the account's. The first failing step
+ends it, `INSTALL FAIL <step> <why>`. `harness doctor` prints `DOCTOR OK`, `WARN` or `FAIL` per check
+(the runtime, the shim and PATH, the host file, the registry and each repository's home, each agent
+host's wiring and the `EnterWorktree` entry, Codex's agents and hook trust, a hook's median no-op time
+outside a harness repository, a `FAIL` over 50 ms, and, inside a harness repository homed here that
+`repos.json` lacks, `DOCTOR WARN repo-unregistered <top>: harness migrate --apply`) and ends `DOCTOR
+OK` when nothing fails. `harness rollback [--to <version>]` points `current` back (`ROLLBACK <from> ->
+<to>`). `harness uninstall` unwires each host and removes the schedule, the shim, its PATH link and
+`current`, keeps the runtime versions (unless `--purge-runtime`) and the data, and ends
+`UNINSTALLED`.
 
 **Versions.** The plugin version is `<upstream>-js.<build>`, and hosts cache by it, so a change that
 ships needs `npm run fork:bump`. A session opened before an update keeps the older skill. The skills'
@@ -2191,7 +2212,11 @@ Both versions are shown here rather than one being picked.
   neither `harness migrate` nor `harness-status.js` sees it; the checklist step removes it by hand.
 - **`harness-status.js` reads the manifest only,** which `harness migrate` deletes. On a v14 repository Phase 0 is
   `harness migrate --check` and `harness bindings --check`.
-- **No `harness` command registers a repository.** `retro-weekly.mjs --register` still writes `repos.json`.
+- **No `harness` command registered a repository; v14 closes it with `harness migrate --apply`.** It adds the
+  repository to `repos.json` on its home host (`MIGRATE register ADD <project>`), even when there is nothing else
+  to migrate, and `harness doctor` warns about a harness repository the registry lacks (`repo-unregistered`).
+  `retro-weekly.mjs --register` writes only schema 1 and refuses schema 2; on a host with no `repos.json` it
+  still creates schema 1, and migrate's register then fails until `harness install` runs again.
 - **Least-validated component:** the segment runner, with 2 runs and one halt. It is not installed by default.
 
 ### What v13 must show
@@ -2347,7 +2372,7 @@ origin. Rules ship into each project's `AGENTS.md` from `templates/agents-rules.
 
 ```bash
 node <skill dir>/scripts/harness-status.js <repo> --text      # read-only status
-node <skill dir>/scripts/retro-weekly.mjs --list              # registered repositories; --register <repo> adds one
+node <skill dir>/scripts/retro-weekly.mjs --list              # registered repositories; --register <repo> writes schema 1 only
 node <skill dir>/scripts/machine-sweep.mjs                    # report only; applies nothing
 node <coordinate-sessions dir>/scripts/board-check.mjs --plan <board>   # write sets disjoint: exit 0
 node <coordinate-sessions dir>/scripts/board-check.mjs <board>          # FENCE, OVERLAP and the other live lines
@@ -2361,13 +2386,13 @@ node <coordinate-sessions dir>/scripts/worktree-add.mjs --branch <b> --path <p> 
 yet exits 3 with `NOT BUILT`.
 
 ```bash
-node <skill dir>/runtime/harness.mjs install [--hosts claude,codex,zcode] [--dry-run]   # once per host: INSTALLED <v> current
-harness doctor [--no-probe] [--json]                          # DOCTOR OK, or one DOCTOR FAIL <check> per failure
+node <skill dir>/runtime/harness.mjs install [--host <name>] [--hosts claude,codex,zcode] [--from <skillDir>] [--dry-run]   # once per host: INSTALLED <v> current
+harness doctor [--hosts claude,codex,zcode] [--no-probe] [--json]   # DOCTOR OK, or one DOCTOR FAIL <check> <why> per failure
 harness version [--json]                                      # the runtime in use and where it lives
 harness rollback [--to <v>] [--dry-run]                       # point current at the previous version
-harness uninstall [--purge-runtime] [--dry-run]               # unwire the host, remove the shim
+harness uninstall [--hosts claude,codex,zcode] [--purge-runtime] [--dry-run]   # unwire the host, remove the shim: UNINSTALLED
 harness host [--json]                                         # this host's name and models, from host.json
-harness migrate --dry-run | --apply | --check                 # move a repository onto the runtime: MIGRATE READY
+harness migrate --dry-run | --apply | --check [--json] [--accept <key>]   # move a repository onto the runtime and register it: MIGRATE READY
 harness bindings --check | --json | --sh <module> [NAME...]   # BINDINGS OK <source>, or BINDINGS FAIL <n>
 harness run <script> [args...]                                # a template script at the repository top; --help lists them
 harness hook <name> | harness git-hook <name>                 # an agent host's hook; what each .githooks stub runs

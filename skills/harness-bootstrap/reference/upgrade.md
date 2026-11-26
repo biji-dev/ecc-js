@@ -821,13 +821,21 @@ install`, then `harness doctor` until it ends `DOCTOR OK` (SKILL.md › Phase C)
 same install removes the old Monday retro job, the launchd label
 `local.harness.retro-weekly` or its crontab line, and keeps a copy under
 `$HARNESS_HOME/backup/`; neither `harness rollback` nor `harness uninstall` puts it
-back. No repository runs `retro-weekly.mjs --install` again.
+back. It does this, and schedules the review, only in the account's own home; any
+other home prints `INSTALL legacy-retro SKIP <home> is not the account home`. It also
+moves `$HARNESS_HOME/repos.json` to schema 2 and keeps only the entries homed on this host
+(`REGISTRY KEEP|DROP|UNKNOWN <path>`, after a `repos.json.bak-<stamp>` copy). No
+repository runs `retro-weekly.mjs --install` again.
 
 `[M]` **Which installs it takes.** An install with a manifest, from v6 on, goes
 straight to `harness migrate`: no sheet, no owner card and no upgrade unit. An install
 with no manifest takes Steps 1 to 3 first, and migrate reads the manifest they write.
 `MIGRATE BLOCKED no harness install found` means there is neither a manifest nor a
-bindings file; `MIGRATE READY nothing to do` means the bindings file is already there.
+bindings file; `MIGRATE READY nothing to do` means the bindings file is already there
+(`--apply` still rewrites any stub that is not current and registers the repository).
+Run it in the main checkout: a linked worktree blocks before anything is read, `MIGRATE
+BLOCKED a linked worktree of <main>: run harness migrate in that checkout; this
+worktree takes the migration when it merges <mainline>`.
 
 `[M]` **The script half.** In the repository, between units:
 
@@ -836,9 +844,30 @@ bindings file; `MIGRATE READY nothing to do` means the bindings file is already 
   <reason>`: each `[B]` value it carries (`MIGRATE bindings OK carry <module>.<NAME> ->
   <field>`), the copies it deletes and keeps (`MIGRATE files OK delete <n> keep <n>`),
   each project hook that moves, and each permission grant it rewrites or keeps
-  (`MIGRATE grants REWRITE|KEEP <file>:<line>`).
+  (`MIGRATE grants REWRITE|KEEP <file>:<line>`). Its last line before the end is
+  `MIGRATE register OK|ADD <project>|SKIP <why>`; a schema 1 registry is `MIGRATE
+  register FAIL … run harness install`, then `MIGRATE BLOCKED register`.
+- **Gates.** A gate that runs `node scripts/<x>.mjs` for a script the runtime holds
+  runs `harness run <x>`, any env prefix kept (`MIGRATE gates REWRITE <gate> <from> ->
+  <to>`). A gate whose whole command is `node --test` over the harness's self-tests
+  (each test file the manifest lists), alone or after `node scripts/run-counted.mjs
+  --kind node --min <n> --`, is dropped: `MIGRATE gates DROP <name> (harness self-test,
+  T7): <k> test files, <N> tests` (`tests not counted` without a `--min`). A test of a
+  deleted copy goes with it: `MIGRATE files DELETE <f> (tests a deleted copy <p>)`.
+- **Blocks name their fix.** A gate that names self-tests in any other form, or beside
+  product tests in one command or one glob, blocks: move the product files to a product
+  gate with a recounted `--min`, or rewrite it to the plain form, then run migrate
+  again. So does a kept file that imports or links to a deleted copy: rewrite it on the
+  runtime (`harness run <script>` or a `harness` command) or delete it.
+- **Husky.** With `core.hooksPath` at husky's `.husky/_`, migrate keeps it, reads the
+  project's hooks from `.husky/`, writes the stubs to `.githooks/`, rewrites the
+  documented guard line (`sh .githooks/harness-guard.sh "$@" || exit 1`) to
+  `.githooks/<name> "$@" || exit 1`, and creates `.husky/<name>` for a stub hook husky
+  wraps and the project lacks. A hook husky does not wrap is `MIGRATE husky DIFF <name>
+  not run by husky (pre-existing)`; any other guard call blocks, naming the fix.
 - `harness migrate --apply` refuses on uncommitted tracked changes, and when
-  `core.hooksPath` is set to anything but `.githooks`. It snapshots every file it
+  `core.hooksPath` is set to anything but `.githooks` (absolute or relative, left as
+  written) or husky's `.husky/_`. It snapshots every file it
   touches outside the repository. Then it writes `.agents/harness.json` with the values
   that differ from the defaults; runs the golden replay and the guard matrix against
   the old copy, before anything is deleted; deletes the copies the runtime provides and
@@ -846,7 +875,8 @@ bindings file; `MIGRATE READY nothing to do` means the bindings file is already 
   and takes any full test run out of the git hooks; times the tests; adds
   `.agents/harness/daily/` to `.gitignore`; creates `docs/harness/upstream-notes.md`
   where it is missing; and rewrites a grant that named a deleted script to the
-  `harness` command. A `FAIL` or `DIFF` before the delete restores the snapshot. The
+  `harness` command. A `FAIL` or `DIFF` before the delete, or any failure up to the
+  grants, restores the snapshot; the test timing only reports. The
   retro's `REPORTS.retro` is dropped, since the digest is no longer committed.
 - It ends with the checklist, then `MIGRATE READY`.
 
@@ -879,7 +909,9 @@ the session's, in the same change:
 
 `[M]` **`harness migrate --check` is the test.** It passes when the page is at most 80
 lines and names the plan file, the ids and the product rules, `AGENTS.md` holds the
-pointer block and no harness copy is left, and ends `MIGRATE READY`; `harness bindings
+pointer block and no harness copy is left, the four stubs are current and
+`core.hooksPath` is `.githooks` (or husky's, each hook husky runs calling its stub
+first), and ends `MIGRATE READY`; `harness bindings
 --check` prints `BINDINGS OK <source>`. The change lands on its own `harness/<slug>`
 branch, and the owner reads it in the weekly digest.
 

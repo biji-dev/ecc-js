@@ -111,7 +111,7 @@ test('reposForHost: schema 2 keeps the entries whose home is this host, and none
 
 test('a schema 2 registry is harness install\'s: adding or removing an entry throws, a schema 1 one does not', () => {
   const two = { schema: 2, repos: [{ path: '/r/shop', project: 'shop', home: 'alpha' }] };
-  assert.equal(SCHEMA2_WRITE, 'repos.json is schema 2: harness install registers repositories');
+  assert.equal(SCHEMA2_WRITE, 'repos.json is schema 2: harness migrate --apply registers a repository');
   assert.throws(() => assertWritable(two), (e) => e.message === SCHEMA2_WRITE);
   assert.throws(() => addRepo(two, { path: '/r/ledger', project: 'ledger' }), (e) => e.message === SCHEMA2_WRITE);
   assert.throws(() => removeRepo(two, 'shop'), (e) => e.message === SCHEMA2_WRITE);
@@ -359,7 +359,7 @@ test('on a schema 2 registry the CLI runs, lists and dry-runs only this host\'s 
   for (const args of [['--register', ledger], ['--unregister', 'shop']]) {
     const refused = cli(f, args);
     assert.equal(refused.status, 2, args.join(' '));
-    assert.equal(refused.stderr.split('\n')[0], 'retro-weekly: repos.json is schema 2: harness install registers repositories');
+    assert.equal(refused.stderr.split('\n')[0], 'retro-weekly: repos.json is schema 2: harness migrate --apply registers a repository');
     assert.equal(fs.readFileSync(reposFile, 'utf8'), text, 'the registry is untouched');
   }
   fs.rmSync(path.join(f.home, 'host.json'));

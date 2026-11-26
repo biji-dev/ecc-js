@@ -647,6 +647,8 @@ function testWordKind(rel, self, top) {
 // brace, bracket, space, ; & | ( ) < > #): what the shell passes on as written, a * or ? glob aside
 const PLAIN_WORD = /^(?:[A-Za-z0-9_@%+=:,./*?-]+|'[A-Za-z0-9_@%+=:,./*?-]*'|"[A-Za-z0-9_@%+=:,./*?-]*")$/;
 const PLAIN_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// F-40: the only names an assignment of the plain form sets: none of them changes what node loads or runs
+const SAFE_ASSIGNMENT = /^(?:NO_COLOR|FORCE_COLOR|CI|TZ|LANG|LC_[A-Z]+|TERM)=/;
 const RUN_COUNTED = /^(?:\.\/)?scripts\/run-counted\.mjs$/;
 // the node --test options the plain form takes; none of them loads a module
 const TEST_FLAGS = new Set(['--test', '--test-only', '--test-force-exit', '--test-update-snapshots', '--experimental-test-coverage', '--experimental-test-snapshots', '--experimental-test-module-mocks']);
@@ -672,11 +674,21 @@ function unlinked(top, rel) {
   }
 }
 
+/** The paths from top of the entries of `dir` whose name a `*`/`?` glob matches (dot files too). */
+function globMatches(top, dir, pat) {
+  const re = globRe(pat);
+  let names = [];
+  try { names = readdirSync(join(top, dir)); } catch { names = []; }
+  return names.filter((n) => re.test(n)).map((n) => (dir ? `${dir}/${n}` : n));
+}
+
 /**
- * DEC-41: `cmd` as the one plain form, or null when it is not: optional bare env assignments, then `node`,
+ * DEC-41: `cmd` as the one plain form, or null when it is not: optional bare env assignments (F-40: of the
+ * SAFE_ASSIGNMENT names only), then `node`,
  * then optionally `scripts/run-counted.mjs` (or `./`) with `--kind node` and `--min N` only, `--` and `node`
  * again; then `--test` with the TEST_FLAGS options, then at least one operand: a path from top (`./` allowed,
- * no `..`, not absolute, no symlink on the way) or a `*`/`?` glob in its last part only.
+ * no `..`, not absolute, no symlink on the way) or a `*`/`?` glob in its last part only, no file it matches
+ * a symlink (F-41).
  * -> {operands: [{word, rel, glob}], min: N | null}
  */
 function plainForm(cmd, top) {
@@ -684,7 +696,10 @@ function plainForm(cmd, top) {
   if (!raw.length || raw[0] === '' || !raw.every((w) => PLAIN_WORD.test(w))) return null;
   const w = raw.map((x) => (x[0] === "'" || x[0] === '"' ? x.slice(1, -1) : x));
   let i = 0;
-  while (i < w.length && PLAIN_ASSIGNMENT.test(w[i]) && raw[i] === w[i]) i += 1;
+  while (i < w.length && PLAIN_ASSIGNMENT.test(w[i]) && raw[i] === w[i]) {
+    if (!SAFE_ASSIGNMENT.test(w[i])) return null;
+    i += 1;
+  }
   if (w[i] !== 'node') return null;
   i += 1;
   let min = null;
@@ -727,6 +742,8 @@ function plainForm(cmd, top) {
     const dir = cut < 0 ? '' : rel.slice(0, cut);
     if (glob && (HAS_GLOB.test(dir) || rel.includes('**'))) return null;
     if (!unlinked(top, glob ? dir : rel)) return null;
+    // F-41: and no file the glob matches is a symbolic link
+    if (glob && top && globMatches(top, dir, rel.slice(cut + 1)).some((p) => !unlinked(top, p))) return null;
     operands.push({ word, rel, glob });
   }
   return { operands, min };
@@ -1021,7 +1038,17 @@ const MODULE_FILE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/;
 const TS_MODULE = /\.(?:[cm]?ts|tsx)$/;
 // F-29: a module up to this size is read; a bigger one blocks (DEC-41: what it imports is unknown)
 export const MAX_MODULE_BYTES = 64 * 1024 * 1024;
-const IMPORT_SPEC = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)(['"])(\.\.?\/[^'"\n]*)\1/g;
+// F-43: the words that take a specifier, then spaces and comments, then a quoted literal or a template
+// literal that starts like a relative path (`./`, `../`, `.` or `..` alone, or a backslash escape); `require(`
+// also stands for `module.require(` and `import.meta.require(`; `new URL(` reads a path next to the module
+// (a test that spawns or reads a harness file through fileURLToPath)
+const IMPORT_GAP = String.raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*`;
+const IMPORT_SPEC = new RegExp(
+  String.raw`(?:\bfrom|\bimport\s*\(|\bimport|\brequire\s*\(|\brequire\.resolve\s*\(|\bimport\.meta\.resolve\s*\(|\bnew\s+URL\s*\()`
+  + IMPORT_GAP
+  + String.raw`(?:(['"])((?:\.\.?[\/\\]|\\)[^'"\n]*|\.\.?)\1|` + '`' + String.raw`((?:\.\.?[\/\\]|\\)[^` + '`' + String.raw`]*|\.\.?)` + '`)',
+  'g',
+);
 // DEC-41 (c): every tail a specifier may leave off, in Node (CommonJS and ESM) and TypeScript, any order
 const TAILS = [
   '', '.js', '.mjs', '.cjs', '.jsx', '.json', '.node', '.ts', '.tsx', '.d.ts', '.mts', '.cts',
@@ -1067,17 +1094,75 @@ function packageMain(top, dir) {
  * to, known for sure: no `?query` or `#hash`, an explicit extension, that exact path a regular file reached
  * through no symbolic link and in the case on disk, and (a TypeScript importer of `.js`, `.mjs` or `.cjs`)
  * no TypeScript source of the same stem. Else `may`: every file an extension, an index file, a
- * package.json main, a TypeScript source or a symbolic link could make it, in any resolver's order.
+ * package.json main, a TypeScript source or a symbolic link could make it, in any resolver's order, for
+ * every form the literal may stand for (F-42: specForms; a `%XX` or backslash escape is never certain).
  * -> {certain: path | null, may: [path]}
  */
 function resolveImport(top, realTop, file, spec, cache) {
+  const forms = specForms(spec);
+  if (forms.length === 1 && forms[0] === spec) return resolveForm(top, realTop, file, spec, true, cache);
+  const may = new Set();
+  for (const f of forms) for (const x of resolveForm(top, realTop, file, f, false, cache).may) may.add(x);
+  return { certain: null, may: sortPaths([...may]) };
+}
+
+/** A literal's text with its JavaScript escapes decoded (`\u..`, `\u{..}`, `\x..`, a legacy octal, `\<c>`). */
+function jsUnescape(s) {
+  const named = { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v' };
+  return s.replace(/\\(?:u\{([0-9A-Fa-f]+)\}|u([0-9A-Fa-f]{4})|x([0-9A-Fa-f]{2})|([0-3][0-7]{0,2}|[4-7][0-7]?)|([\s\S]))/g, (all, cp, u, x, oct, c) => {
+    const hex = cp ?? u ?? x;
+    if (hex !== undefined) return Number.parseInt(hex, 16) <= 0x10ffff ? String.fromCodePoint(Number.parseInt(hex, 16)) : all;
+    if (oct !== undefined) return String.fromCharCode(Number.parseInt(oct, 8));
+    return named[c] ?? c;
+  });
+}
+
+/**
+ * F-42: every relative specifier a literal's text may stand for: as written (a CommonJS path), with its
+ * JavaScript escapes decoded, without a `?query` or `#hash` and with its `%XX` escapes decoded (an ESM URL).
+ * Only the text itself, as written, can resolve with certainty.
+ */
+function specForms(text) {
+  const out = new Set();
+  for (const s of new Set([text, jsUnescape(text)])) {
+    for (const f of [s, s.replace(/[?#].*$/, '')]) {
+      out.add(f);
+      try { out.add(decodeURIComponent(f)); } catch { /* not a URL escape */ }
+    }
+  }
+  return [...out].filter((f) => /^\.\.?(?:\/|$)/.test(f));
+}
+
+/**
+ * F-43: the path prefixes from top a template literal's static start may reach: the importer's directory
+ * joined to it as written, and through the real path of its directory part; '' when that is everything.
+ */
+function templatePrefixes(top, realTop, file, start) {
+  const out = new Set();
+  for (const f of specForms(start)) {
+    const p = posix.join(posix.dirname(file), f);
+    if (p === '..' || p.startsWith('../')) continue;
+    const lex = p === '.' || p === './' ? '' : p.replace(/^\.\//, '');
+    out.add(lex);
+    const cut = lex.lastIndexOf('/');
+    if (cut <= 0) continue;
+    try {
+      const r = toPosix(relative(realTop, realpathSync.native(join(top, lex.slice(0, cut)))));
+      if (r && r !== '..' && !r.startsWith('../') && !isAbsolute(r)) out.add(`${r}${lex.slice(cut)}`);
+    } catch { /* no such directory: the lexical prefix only */ }
+  }
+  return [...out];
+}
+
+/** One relative specifier form: certain only when `sure` (see resolveImport). */
+function resolveForm(top, realTop, file, spec, sure, cache) {
   const none = { certain: null, may: [] };
-  const base = posix.normalize(posix.join(posix.dirname(file), spec.replace(/[?#].*$/, ''))).replace(/\/+$/, '');
+  const base = posix.normalize(posix.join(posix.dirname(file), spec)).replace(/\/+$/, '');
   if (base === '.' || base === '..' || base.startsWith('../')) return none;
   const ts = TS_MODULE.test(file);
   const m = ts ? /\.([mc]?)js$/.exec(base) : null;
   const mapped = m ? [`${base.slice(0, -m[0].length)}.${m[1]}ts`, ...(m[1] ? [] : [`${base.slice(0, -m[0].length)}.tsx`]), `${base.slice(0, -m[0].length)}.d.${m[1]}ts`] : [];
-  if (!/[?#]/.test(spec) && posix.extname(base) && realFile(top, realTop, base, cache) === base
+  if (sure && posix.extname(base) && realFile(top, realTop, base, cache) === base
     && mapped.every((c) => realFile(top, realTop, c, cache) === undefined)) return { certain: base, may: [] };
   const cands = [...mapped, ...TAILS.map((t) => `${base}${t}`)];
   const main = packageMain(top, base);
@@ -1124,7 +1209,15 @@ function deadImports(top, kept, provided, listedTests, limit = MAX_MODULE_BYTES)
     const text = readText(join(top, f));
     if (text === null) continue;
     const t = [];
-    for (const mt of text.matchAll(IMPORT_SPEC)) t.push({ spec: mt[2], ...resolveImport(top, realTop, f, mt[2], cache) });
+    for (const mt of text.matchAll(IMPORT_SPEC)) {
+      const spec = mt[2] ?? mt[3];
+      const hole = mt[3] === undefined ? -1 : spec.search(/(?<!\\)\$\{/);
+      // F-43: a module load from a template with a ${..} part may reach every file its static start leads
+      // to; in `new URL(` it is a computed path, like path.join, which migrate does not read
+      if (hole >= 0 && /^new\b/.test(mt[0])) continue;
+      if (hole >= 0) t.push({ spec, certain: null, may: [], prefixes: templatePrefixes(top, realTop, f, spec.slice(0, hole)) });
+      else t.push({ spec, prefixes: [], ...resolveImport(top, realTop, f, spec, cache) });
+    }
     if (t.length) targets.set(f, t);
   }
   const dead = new Set(provided);
@@ -1150,7 +1243,7 @@ function deadImports(top, kept, provided, listedTests, limit = MAX_MODULE_BYTES)
       continue;
     }
     for (const t of list) {
-      const gone = t.may.filter((x) => dead.has(x));
+      const gone = sortPaths([...new Set([...t.may.filter((x) => dead.has(x)), ...[...dead].filter((x) => t.prefixes.some((p) => x.startsWith(p)))])]);
       if (gone.length) blocks.push(`kept ${f} imports '${t.spec}', which may resolve to ${gone.join(' or ')}, ${gone.length === 1 ? 'a harness file' : 'harness files'} migrate deletes: ${IMPORT_FIX}`);
     }
   }

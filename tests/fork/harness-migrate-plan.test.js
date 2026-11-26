@@ -696,6 +696,42 @@ test('planGates (DEC-41): only the plain form drops; a cd through a symlink, a d
   assert.deepStrictEqual(g.gates, gates.slice(2));
 });
 
+test('planGates (DEC-41 round 3): env assignments of the fixed names only; every file a glob matches is no symlink (F-40, F-41)', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-r3-')));
+  dirs.push(top);
+  const selfTests = ['scripts/lib/self.test.mjs', 'scripts/lib/two.test.mjs'];
+  for (const p of ['scripts/lib/self.test.mjs', 'product-setup.mjs', 'shared/suite.test.mjs']) {
+    fs.mkdirSync(path.join(top, path.dirname(p)), { recursive: true });
+    fs.writeFileSync(path.join(top, p), '// a file\n');
+  }
+  // a listed self-test replaced by a link to a product suite (F-41)
+  fs.symlinkSync('../../shared/suite.test.mjs', path.join(top, 'scripts/lib/two.test.mjs'));
+  const S = 'scripts/lib/self.test.mjs';
+  const gates = [
+    { name: 'safe_env', mode: 'full', cmd: `NO_COLOR=1 FORCE_COLOR=0 CI=true TZ=UTC LANG=C LC_ALL=C TERM=dumb node --test ${S}` },
+    { name: 'node_options', mode: 'full', cmd: `NODE_OPTIONS=--import=./product-setup.mjs node scripts/run-counted.mjs --kind node --min 2 -- node --test --test-reporter=tap ${S}` },
+    { name: 'node_path', mode: 'full', cmd: `NODE_PATH=shared node --test ${S}` },
+    { name: 'path', mode: 'full', cmd: `PATH=./bin:/usr/bin node --test ${S}` },
+    { name: 'other_env', mode: 'full', cmd: `DATABASE_URL=x node --test ${S}` },
+    { name: 'linked_match', mode: 'full', cmd: 'node --test scripts/lib/*.test.mjs' },
+  ];
+  const g = planGates(gates, [], null, top, selfTests);
+  assert.deepStrictEqual(g.drops, [{ gate: 'safe_env', part: null, files: 1, tests: null }]);
+  assert.deepStrictEqual(g.blocked, [
+    NOT_PLAIN('node_options', S),
+    NOT_PLAIN('node_path', S),
+    NOT_PLAIN('path', S),
+    NOT_PLAIN('other_env', S),
+    NOT_PLAIN('linked_match', 'scripts/lib/*.test.mjs'),
+  ]);
+  assert.deepStrictEqual(g.gates, gates.slice(1));
+  // the link gone, the glob drops again
+  fs.rmSync(path.join(top, 'scripts/lib/two.test.mjs'));
+  fs.writeFileSync(path.join(top, 'scripts/lib/two.test.mjs'), '// a file\n');
+  assert.deepStrictEqual(planGates([gates[5]], [], null, top, selfTests).drops, [{ gate: 'linked_match', part: null, files: 2, tests: null }]);
+});
+
 test('planGates (DEC-39): an env prefix with a quoted value or a variable still takes the harness run rewrite; a command substitution blocks', async () => {
   const { planGates } = await load('files-plan.mjs');
   const provided = ['scripts/run-counted.mjs'];

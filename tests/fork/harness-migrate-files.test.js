@@ -608,6 +608,44 @@ test('planFiles (DEC-38 round 1, DEC-41): an import resolved with certainty, els
   assert.ok(!none.blocked.includes(over), none.blocked.join('\n'));
 });
 
+test('planFiles (DEC-41 round 3): a percent or backslash escape, a comment, a template literal, require.resolve and import.meta.resolve are read (F-42, F-43)', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const top = tmpDir('resolve-r3');
+  git(top, ['init', '-q', '-b', 'main']);
+  const gen = (p) => ({ path: p, kind: 'generated', template: `templates/${p}` });
+  const manifest = { schema: 1, entries: ['scripts/lib/unit step-core.mjs', 'scripts/lib/core.mjs', 'scripts/lib/core.cjs', 'scripts/lib/dyn-a.mjs'].map(gen) };
+  for (const e of manifest.entries) put(top, e.path, lines('export const x = 1;'));
+  put(top, 'percent.mjs', lines("import { x } from './scripts/lib/unit%20step-core.mjs';"));
+  put(top, 'escape.mjs', lines("export { x } from './scripts/lib/\\u0063ore.mjs';"));
+  put(top, 'template.mjs', lines('export const x = (await import(`./scripts/lib/core.mjs`)).x;'));
+  put(top, 'comment.mjs', lines("export const x = (await import(/* webpackChunkName: 'h' */ './scripts/lib/core.mjs')).x;"));
+  put(top, 'line-comment.mjs', lines('export const x = (await import(', '  // the harness core', "  './scripts/lib/core.mjs')).x;"));
+  put(top, 'resolve.cjs', lines("module.exports = require(require.resolve('./scripts/lib/core.cjs'));"));
+  put(top, 'meta.mjs', lines("export const u = import.meta.resolve('./scripts/lib/core.mjs');"));
+  put(top, 'dynamic.mjs', lines('export const load = (n) => import(`./scripts/lib/dyn-${n}.mjs`);'));
+  // a path next to the module that a test spawns or reads
+  put(top, 'spawn.test.mjs', lines("const script = fileURLToPath(new URL('./scripts/lib/core.mjs', import.meta.url));"));
+  // a template whose static part reaches no deleted file is no block, nor a computed path in new URL
+  put(top, 'src/kept-a.mjs', lines('export const k = 1;'));
+  put(top, 'src/dyn-ok.mjs', lines('export const load = (n) => import(`./kept-${n}.mjs`);'));
+  put(top, 'read-all.test.mjs', lines('export const read = (file) => readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)));'));
+  const plan = planFiles({ top, manifest, history: null });
+  const certain = (f, p) => `kept ${f} imports ${p}, a harness file migrate deletes${IMPORT_FIX}`;
+  const may = (f, spec, p) => `kept ${f} imports '${spec}', which may resolve to ${p}, a harness file migrate deletes${IMPORT_FIX}`;
+  assert.deepStrictEqual(plan.blocked, [
+    certain('comment.mjs', 'scripts/lib/core.mjs'),
+    may('dynamic.mjs', './scripts/lib/dyn-${n}.mjs', 'scripts/lib/dyn-a.mjs'),
+    may('escape.mjs', './scripts/lib/\\u0063ore.mjs', 'scripts/lib/core.mjs'),
+    certain('line-comment.mjs', 'scripts/lib/core.mjs'),
+    certain('meta.mjs', 'scripts/lib/core.mjs'),
+    may('percent.mjs', './scripts/lib/unit%20step-core.mjs', 'scripts/lib/unit step-core.mjs'),
+    certain('resolve.cjs', 'scripts/lib/core.cjs'),
+    certain('spawn.test.mjs', 'scripts/lib/core.mjs'),
+    certain('template.mjs', 'scripts/lib/core.mjs'),
+  ]);
+  assert.deepStrictEqual(plan.deletedTests, []);
+});
+
 test('planFiles: invalid settings JSON is blocked; a manifest path outside the repository is blocked', async () => {
   const { planFiles } = await load('files-plan.mjs');
   const top = tmpDir('blocked');

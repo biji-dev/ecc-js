@@ -1,0 +1,444 @@
+// harness-bootstrap migrate: the bindings plan. It reads each template-backed file an old install copied,
+// takes the values in its [B] regions, and keeps only the ones that are the project's own: a value equal to
+// the install-time template default or to the runtime's current default is a default, not a binding (N6).
+// The result is the v14 bindings file `.agents/harness.json` (C3) plus everything the page must see.
+// Pure apart from reading files under `top` and `runtimeDir`: nothing here writes or spawns.
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { extractBindings, kindOf, maskedSha } from './extract.mjs';
+import { lookup, matchMasked } from './history.mjs';
+import { fileEntries, moduleOf } from './manifest.mjs';
+
+const MAX_LINES = 150;
+const MAX_GUARD_LINES = 50;
+const DEFAULT_MAINLINE = 'main'; // the runtime's mainline when harness.json names none
+// C3's field order; any other field an existing harness.json holds follows, in its own order.
+const ORDER = ['schema', 'project', 'home', 'runtime', 'mainline', 'registry', 'idPattern', 'gates', 'precommit',
+  'budgets', 'paths', 'dirs', 'log', 'guard', 'models', 'bindings'];
+// Fields whose keys merge one by one with an existing harness.json; `bindings` merges per module and name.
+const KEYED = new Set(['budgets', 'paths', 'dirs', 'log', 'guard', 'models']);
+
+const norm = (text) => String(text).replace(/\r\n/g, '\n');
+const sha256 = (text) => createHash('sha256').update(text).digest('hex');
+const has = (obj, key) => obj !== null && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, key);
+// The JSON form of a value: what harness.json and history.json hold (undefined reads as null).
+const jsonOf = (v) => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
+const eq = (a, b) => isDeepStrictEqual(a, b);
+const byteOrder = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const keyOf = (module, name) => `${module}.${name}`;
+const prettyLines = (v) => JSON.stringify(v, null, 2).split('\n').length;
+// DEC-12: `mainline` feeds an array default as [value], so for that field alone a one-string array is that string.
+const asField = (field, v) => (field === 'mainline' && Array.isArray(v) && v.length === 1 && typeof v[0] === 'string' ? v[0] : v);
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+// A shell template's lowercase value name (unit-stack's stack_* functions) is bound as UPPER_SNAKE, the
+// only form the loader takes; comparisons with the defaults still use the name as extracted.
+const boundName = (kind, name) => (kind === 'sh' && /^[a-z_][a-z0-9_]*$/.test(name) ? name.toUpperCase() : name);
+// v14 reads models from host.json; harness.json `models` holds only a repository's own choices.
+const MODELS_TEMPLATE = 'templates/harness-models.json';
+
+// The `hosts` object of a models file's text; throws when the text does not parse or holds none.
+function hostsOf(text) {
+  const data = JSON.parse(text);
+  if (!isObject(data) || !isObject(data.hosts)) throw new Error('no hosts object');
+  return data.hosts;
+}
+
+// The three largest top-level fields or bindings[module][NAME] entries, by their own pretty-printed lines.
+function largestItems(obj) {
+  const items = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (k !== 'bindings' || !isObject(v)) { items.push([k, prettyLines(v)]); continue; }
+    for (const [mod, names] of Object.entries(v)) {
+      if (!isObject(names)) { items.push([`bindings.${mod}`, prettyLines(names)]); continue; }
+      for (const [n, val] of Object.entries(names)) items.push([`bindings.${mod}.${n}`, prettyLines(val)]);
+    }
+  }
+  items.sort((a, b) => b[1] - a[1] || byteOrder(a[0], b[0]));
+  return items.slice(0, 3);
+}
+
+/** The parts of a dotted field. `bindings.<module>.<NAME>` keeps a module name that holds a dot whole. */
+export function fieldParts(field) {
+  if (field.startsWith('bindings.')) {
+    const rest = field.slice('bindings.'.length);
+    const dot = rest.lastIndexOf('.');
+    return ['bindings', rest.slice(0, dot), rest.slice(dot + 1)];
+  }
+  return field.split('.');
+}
+
+function getPath(obj, parts) {
+  let cur = obj;
+  for (const p of parts) {
+    if (!has(cur, p)) return undefined;
+    cur = cur[p];
+  }
+  return cur;
+}
+
+function setPath(obj, parts, value) {
+  let cur = obj;
+  for (const p of parts.slice(0, -1)) {
+    if (!has(cur, p) || cur[p] === null || typeof cur[p] !== 'object' || Array.isArray(cur[p])) cur[p] = {};
+    cur = cur[p];
+  }
+  cur[parts[parts.length - 1]] = value;
+}
+
+// The 1-based line where NAME is declared inside a [B] region of `lines`, or undefined.
+function lineOf(lines, regions, kind, name) {
+  const esc = name.replace(/[$]/g, '\\$');
+  const re = kind === 'js'
+    ? new RegExp(`^\\s*(?:export\\s+)?const\\s+${esc}\\s*=`)
+    : new RegExp(`^\\s*(?:${esc}=|${esc}\\s*\\(\\))`);
+  for (const r of regions) {
+    for (let i = r.start; i <= r.end; i += 1) if (re.test(lines[i])) return i + 1;
+  }
+  return undefined;
+}
+
+// The first line of the gates region, 1-based.
+const gatesLine = (regions) => {
+  const r = regions.find((x) => x.form === 'gates');
+  return r ? r.start + 1 : undefined;
+};
+
+function readText(file) {
+  try {
+    return norm(readFileSync(file, 'utf8'));
+  } catch (error) {
+    if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EISDIR')) return null;
+    throw error;
+  }
+}
+
+/**
+ * The bindings plan for the install at `top`. See the spec of slice 05a for each list.
+ * aliasOf(module, NAME) -> a dotted field ('dirs.steps') or null; validate(obj) -> errors[] (null: skip).
+ */
+export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host, project, accept = [], existing = null, validate = null }) {
+  const m = manifest && manifest.manifest && manifest.file ? manifest.manifest : manifest;
+  const alias = typeof aliasOf === 'function' ? aliasOf : () => null;
+  const accepted = new Set(accept || []);
+  const out = {
+    harnessJson: null, carried: [], defaults: [], functions: [], localFixes: [], unparsed: [], stray: [], conflicts: [],
+    unknownTemplates: [], retired: [], retiredNames: [], edited: [], missing: [], keptExisting: [], blocked: [],
+    dropped: [], models: [], modelsRetired: [],
+  };
+  const templateOf = new Map(); // module -> the template its runtime default is read from
+  const observations = []; // one per value read: {module, name, value, path, line?, field?, cls, reason?, note?}
+  const runtimeCache = new Map();
+  const runtimeOf = (template, kind, module) => {
+    if (!runtimeCache.has(template)) {
+      const text = readText(join(runtimeDir, template));
+      runtimeCache.set(template, text === null ? null : extractBindings(text, { kind, module }));
+    }
+    return runtimeCache.get(template);
+  };
+
+  for (const entry of fileEntries(m)) {
+    const { path, template } = entry;
+    const kind = kindOf(template);
+    const text = readText(join(top, path));
+    if (text === null) {
+      out.missing.push({ path, template });
+      continue;
+    }
+    if (template === MODELS_TEMPLATE) {
+      // the file is deleted by the files plan; a key it holds that differs from the runtime's is carried
+      let hosts;
+      try {
+        hosts = hostsOf(text);
+      } catch (error) {
+        out.unparsed.push({ module: 'harness-models', path, line: null, name: 'hosts', error: String(error && error.message), field: 'models' });
+      }
+      if (hosts) {
+        const rtText = readText(join(runtimeDir, MODELS_TEMPLATE));
+        const rt = rtText === null ? {} : hostsOf(rtText);
+        for (const [h, keys] of Object.entries(hosts)) {
+          if (!isObject(keys)) {
+            out.unparsed.push({ module: 'harness-models', path, line: null, name: 'hosts', error: `hosts.${h} is not an object`, field: 'models' });
+            continue;
+          }
+          for (const [k, raw] of Object.entries(keys)) {
+            const value = jsonOf(raw);
+            if (!has(rt, h) || !isObject(rt[h]) || !has(rt[h], k)) out.modelsRetired.push({ host: h, key: k, value });
+            else if (!eq(value, jsonOf(rt[h][k]))) out.models.push({ host: h, key: k, value, runtime: jsonOf(rt[h][k]) });
+          }
+        }
+      }
+      if (typeof entry.sha256 === 'string' && sha256(text) !== entry.sha256) out.edited.push({ path, template });
+      continue;
+    }
+    const knownPath = has(history && history.templates, template);
+    const isTest = /\.test\./.test(template.split('/').pop()); // build-history skips them: [B] there is prose
+    if (!kind || isTest || (!knownPath && !text.includes('[B]'))) {
+      // json, md, a test, or a script whose template never held [B]: nothing to carry; an edit is lost on delete
+      if (kind && !existsSync(join(runtimeDir, template))) out.retired.push({ path, template, values: {} });
+      else if (typeof entry.sha256 === 'string' && sha256(text) !== entry.sha256) out.edited.push({ path, template });
+      continue;
+    }
+    const module = moduleOf(template);
+    if (!templateOf.has(module)) templateOf.set(module, { template, kind });
+    let ext;
+    try {
+      ext = extractBindings(text, { kind, module });
+    } catch (error) {
+      out.unparsed.push({ module, path, line: null, name: null, error: String(error && error.message) });
+      continue;
+    }
+    const lines = text.split('\n');
+
+    let at = lookup(history, template, entry.templateSha256);
+    let note;
+    if (!at) {
+      const matches = matchMasked(history, template, maskedSha(text, kind));
+      if (matches.length === 1) {
+        at = history.templates[template][matches[0]];
+        note = 'matched by masked text';
+      } else {
+        at = null;
+        out.unknownTemplates.push({ path, template, templateSha256: entry.templateSha256 || null, matches: matches.length });
+      }
+    }
+
+    const now14 = existsSync(join(runtimeDir, template)) ? runtimeOf(template, kind, module) : null;
+    if (!now14) {
+      const values = jsonOf(ext.values);
+      if (ext.gates !== null) values.gates = jsonOf(ext.gates);
+      out.retired.push({ path, template, values, functions: Object.keys(ext.functions) });
+      continue;
+    }
+
+    // values
+    for (const [name, raw] of Object.entries(ext.values)) {
+      const value = jsonOf(raw);
+      const obs = { module, name: boundName(kind, name), value, path, line: lineOf(lines, ext.regions, kind, name), note };
+      if (at && has(at.defaults, name) && eq(value, at.defaults[name])) Object.assign(obs, { cls: 'default', reason: 'install-time default' });
+      else if (has(now14.values, name) && eq(value, jsonOf(now14.values[name]))) Object.assign(obs, { cls: 'default', reason: 'equals the runtime default' });
+      else if (!has(now14.values, name) && !has(now14.functions, name)) Object.assign(obs, { cls: 'retired', template });
+      else obs.cls = 'carried';
+      observations.push(obs);
+    }
+
+    // gates: carried whole, as the top-level `gates`
+    if (ext.gates !== null) {
+      const value = jsonOf(ext.gates);
+      const obs = { module, name: 'gates', value, path, line: gatesLine(ext.regions), field: 'gates', note };
+      if (at && eq(value, at.gates)) Object.assign(obs, { cls: 'default', reason: 'install-time default' });
+      else if (now14.gates !== null && eq(value, jsonOf(now14.gates))) Object.assign(obs, { cls: 'default', reason: 'equals the runtime default' });
+      else obs.cls = 'carried';
+      observations.push(obs);
+    }
+
+    // function bindings: never carried (N10)
+    for (const [name, source] of Object.entries(ext.functions)) {
+      const h = sha256(source);
+      const line = lineOf(lines, ext.regions, kind, name);
+      if (at && has(at.functions, name) && at.functions[name] === h) out.defaults.push({ module, name, path, line, reason: 'install-time default', function: true });
+      else if (has(now14.functions, name) && sha256(now14.functions[name]) === h) out.defaults.push({ module, name, path, line, reason: 'equals the runtime default', function: true });
+      else out.functions.push({ module, name, path, line });
+    }
+
+    if (at && maskedSha(text, kind) !== at.maskedSha) out.localFixes.push({ path, template });
+    for (const u of ext.unparsed) out.unparsed.push({ module, path, line: u.line, name: u.name, error: u.error });
+    for (const line of ext.stray) out.stray.push({ path, line });
+  }
+
+  // the effective value `existing` gives module.NAME: bindings[module][NAME] beats an alias field
+  const fieldFor = (module, name) => (name === 'gates' && module === 'run-gates' ? 'gates' : alias(module, name) || `bindings.${module}.${name}`);
+  const existingFor = (module, name) => {
+    if (!existing || typeof existing !== 'object') return undefined;
+    const own = getPath(existing, ['bindings', module, name]);
+    if (own !== undefined) return own;
+    const field = fieldFor(module, name);
+    return field.startsWith('bindings.') ? undefined : getPath(existing, fieldParts(field));
+  };
+
+  // merge: one item per module.NAME; different values for one module.NAME are a conflict
+  const groups = new Map();
+  for (const o of observations) {
+    const k = keyOf(o.module, o.name);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(o);
+  }
+  for (const k of [...groups.keys()].sort(byteOrder)) {
+    const obs = groups.get(k);
+    const { module, name } = obs[0];
+    const distinct = [];
+    for (const o of obs) if (!distinct.some((v) => eq(v, o.value))) distinct.push(o.value);
+    if (distinct.length > 1) {
+      const resolved = existingFor(module, name) !== undefined ? 'existing' : null;
+      out.conflicts.push({ module, name, values: obs.map((o) => ({ path: o.path, line: o.line, value: o.value })), resolved });
+      if (!resolved) out.blocked.push(`conflict ${k}: ${distinct.length} values in ${obs.map((o) => o.path).join(', ')}`);
+      continue;
+    }
+    const first = obs.find((o) => o.cls === 'carried') || obs[0];
+    const item = { module, name, value: first.value, path: first.path };
+    if (first.line !== undefined) item.line = first.line;
+    if (obs.length > 1) item.paths = obs.map((o) => o.path);
+    if (first.note) item.note = first.note;
+    if (first.cls === 'carried') out.carried.push({ ...item, field: first.field || fieldFor(module, name) });
+    else if (first.cls === 'retired') out.retiredNames.push({ ...item, template: first.template });
+    else out.defaults.push({ ...item, reason: first.reason });
+  }
+
+  // DEC-28: retro digests are not committed, so a carried REPORTS never carries a retro path
+  const reports = out.carried.findIndex((c) => c.module === 'harness-due-core' && c.name === 'REPORTS');
+  if (reports >= 0) {
+    const c = out.carried[reports];
+    if (c.value !== null && typeof c.value === 'object' && !Array.isArray(c.value) && has(c.value, 'retro') && c.value.retro !== null) {
+      out.dropped.push({ module: c.module, name: 'REPORTS', key: 'retro', was: c.value.retro });
+      c.value = { ...c.value, retro: null };
+    }
+    const t = templateOf.get(c.module);
+    const now14 = t ? runtimeCache.get(t.template) : null;
+    if (now14 && has(now14.values, 'REPORTS') && eq(c.value, jsonOf(now14.values.REPORTS))) {
+      out.carried.splice(reports, 1);
+      const item = { ...c, reason: 'equals the runtime default after DEC-28' };
+      delete item.field;
+      out.defaults.push(item);
+    }
+  }
+
+  // F-13: a `mainline` value that is a list of two or more branches (command-guard MAINLINE, its protected
+  // branches) cannot be the string field. The whole list stays the module binding, which the loader reads
+  // before the alias field; its first branch is an ordinary mainline carry, dropped when it is the
+  // runtime default and resolved against the other mainline carries below.
+  const arrays = [];
+  for (const c of [...out.carried]) {
+    if (c.field !== 'mainline' || !Array.isArray(c.value) || c.value.length < 2 || !c.value.every((v) => typeof v === 'string')) continue;
+    c.field = `bindings.${c.module}.${c.name}`;
+    c.splitArray = true;
+    arrays.push(c);
+    if (c.value[0] === DEFAULT_MAINLINE) continue;
+    const first = { ...c, value: c.value[0], field: 'mainline', fromArray: true };
+    delete first.splitArray;
+    out.carried.push(first);
+  }
+
+  // one alias field fed by several modules with different values: the most frequent value takes it
+  const byField = new Map();
+  for (const c of out.carried) {
+    if (c.field.startsWith('bindings.') || c.field === 'gates') continue;
+    if (!byField.has(c.field)) byField.set(c.field, []);
+    byField.get(c.field).push(c);
+  }
+  for (const [field, items] of byField) {
+    const values = [];
+    for (const c of items) {
+      const value = asField(field, c.value);
+      let v = values.find((x) => eq(x.value, value));
+      if (!v) values.push((v = { value, count: 0, firstModule: c.module }));
+      v.count += 1;
+      if (c.module < v.firstModule) v.firstModule = c.module;
+    }
+    if (values.length < 2) continue;
+    values.sort((a, b) => b.count - a.count || byteOrder(a.firstModule, b.firstModule));
+    const winner = values[0].value;
+    for (const c of items) {
+      if (eq(asField(field, c.value), winner)) continue;
+      // a list's first branch that loses: the list is already the module binding, so it just goes
+      if (c.fromArray) {
+        out.carried.splice(out.carried.indexOf(c), 1);
+        continue;
+      }
+      c.aliasSplit = { field, value: winner };
+      c.field = `bindings.${c.module}.${c.name}`;
+    }
+  }
+  if (arrays.length) {
+    const taken = out.carried.find((c) => c.field === 'mainline');
+    const value = taken ? asField('mainline', taken.value) : DEFAULT_MAINLINE;
+    for (const c of arrays) c.aliasSplit = { field: 'mainline', value };
+  }
+
+  // unparsed: resolved by `existing` or by `accept`
+  for (const u of out.unparsed) {
+    const key = keyOf(u.module, u.name === null || u.name === undefined ? `line${u.line}` : u.name);
+    u.key = key;
+    if (u.field ? existing && getPath(existing, fieldParts(u.field)) !== undefined : u.name && existingFor(u.module, u.name) !== undefined) u.resolved = 'existing';
+    else if (accepted.has(key)) u.resolved = 'accept';
+    else {
+      u.resolved = null;
+      out.blocked.push(`unparsed ${key} at ${u.path}${u.line ? `:${u.line}` : ''}: ${u.error}`);
+    }
+  }
+
+  // harness.json: the carried fields, then `existing` wins field by field
+  const json = { schema: 1, project, home: host, runtime: 'current' };
+  for (const c of [...out.carried].sort((a, b) => byteOrder(a.field, b.field))) {
+    // a split list and its first branch (F-13) each meet the existing file at their own field
+    const ev = c.splitArray || c.fromArray ? (existing && typeof existing === 'object' ? getPath(existing, fieldParts(c.field)) : undefined) : existingFor(c.module, c.name);
+    if (ev !== undefined) {
+      if (!eq(asField(c.field, jsonOf(ev)), asField(c.field, c.value))) {
+        c.kept = true;
+        out.keptExisting.push({ module: c.module, name: c.name, field: c.field, value: c.value, existing: ev });
+      }
+      continue;
+    }
+    setPath(json, fieldParts(c.field), asField(c.field, c.value));
+  }
+  for (const m of out.models) {
+    const eh = existing && typeof existing === 'object' ? getPath(existing, ['models', m.host]) : undefined;
+    const ev = isObject(eh) ? getPath(eh, [m.key]) : eh;
+    if (ev !== undefined) {
+      if (!eq(jsonOf(ev), m.value)) {
+        m.kept = true;
+        out.keptExisting.push({ module: 'models', name: `${m.host}.${m.key}`, field: `models.${m.host}.${m.key}`, value: m.value, existing: ev });
+      }
+      continue;
+    }
+    setPath(json, ['models', m.host, m.key], m.value);
+  }
+  if (existing && typeof existing === 'object') {
+    for (const [k, v] of Object.entries(existing)) {
+      if (k === 'bindings' && v && typeof v === 'object' && !Array.isArray(v)) {
+        for (const [mod, names] of Object.entries(v)) {
+          if (!names || typeof names !== 'object' || Array.isArray(names)) { setPath(json, ['bindings', mod], names); continue; }
+          for (const [n, val] of Object.entries(names)) setPath(json, ['bindings', mod, n], val);
+        }
+      } else if (k === 'models' && isObject(v)) {
+        // per host and key, so a carried choice the existing file does not name stays
+        for (const [h, val] of Object.entries(v)) {
+          if (isObject(val) && isObject(getPath(json, ['models', h]))) for (const [kk, x] of Object.entries(val)) setPath(json, ['models', h, kk], x);
+          else setPath(json, ['models', h], val);
+        }
+      } else if (KEYED.has(k) && v && typeof v === 'object' && !Array.isArray(v)) {
+        for (const [kk, val] of Object.entries(v)) setPath(json, [k, kk], val);
+      } else {
+        json[k] = v;
+      }
+    }
+  }
+  const ordered = {};
+  for (const k of ORDER) if (has(json, k)) ordered[k] = json[k];
+  for (const k of Object.keys(json)) if (!has(ordered, k)) ordered[k] = json[k];
+  if (has(ordered, 'bindings') && ordered.bindings && typeof ordered.bindings === 'object') {
+    const b = {};
+    for (const mod of Object.keys(ordered.bindings).sort(byteOrder)) {
+      const names = ordered.bindings[mod];
+      if (!names || typeof names !== 'object' || Array.isArray(names)) { b[mod] = names; continue; }
+      b[mod] = {};
+      for (const n of Object.keys(names).sort(byteOrder)) b[mod][n] = names[n];
+    }
+    ordered.bindings = b;
+  }
+  out.harnessJson = ordered;
+
+  const total = prettyLines(ordered);
+  if (total > MAX_LINES) {
+    // never trimmed to fit: the page names what is large
+    out.blocked.push(`bindings-size ${total} lines; largest: ${largestItems(ordered).map(([n, k]) => `${n} ${k} lines`).join(', ')}`);
+  }
+  if (has(ordered, 'guard')) {
+    const g = prettyLines(ordered.guard);
+    if (g > MAX_GUARD_LINES) out.blocked.push(`harness.json guard is ${g} lines, over ${MAX_GUARD_LINES}`);
+  }
+  if (typeof validate === 'function') {
+    for (const e of validate(ordered) || []) out.blocked.push(`harness.json: ${e}`);
+  }
+  return out;
+}

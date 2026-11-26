@@ -12,15 +12,16 @@
  * into the step that writes the record, and only a by-hand reconstruction found it. A start and a
  * done line per step, written when the step begins and ends, turns that split into a join.
  */
+import { b } from './bindings.mjs';
 
 // ---- [B] project bindings
 // [B] The directory of the unit's state file (harness-bootstrap's reference/scope-guard.md › The state file). The steps file
 // `<unit>.steps.jsonl` sits beside the state file and is committed with it.
-export const STEPS_DIR = 'docs/plans';
+export const STEPS_DIR = b('unit-step-core', 'STEPS_DIR', 'docs/plans');
 // [B] The steps that may run on any branch: resume and claim run before the unit's worktree exists, teardown
 // runs in the main checkout after the merge. Every other step runs on the unit's own branch. An install whose
 // own step ids differ (one names its land step `11`) rebinds it.
-export const MAIN_CHECKOUT_STEPS = ['0a', '0', '10'];
+export const MAIN_CHECKOUT_STEPS = b('unit-step-core', 'MAIN_CHECKOUT_STEPS', ['0a', '0', '10']);
 // ---- end [B]
 
 export const EVENTS = ['start', 'done'];

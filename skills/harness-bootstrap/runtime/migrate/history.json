@@ -1,0 +1,4723 @@
+{
+ "schema": 1,
+ "builtFrom": "1a510af8918c9eadabc1a4c60f8a44d34e30456f",
+ "grants": [
+  {
+   "text": "Grant: merge clean Full . push after merge . recommendation on reversible P cards",
+   "first": 8,
+   "removed": 10
+  },
+  {
+   "text": "Grant: merge when green . push after merge . recommendation on reversible cards",
+   "first": 10,
+   "removed": null
+  }
+ ],
+ "templates": {
+  "templates/command-guard.mjs": {
+   "16841ed48dee4bd47abed1c23d7eb5a6f83868e2c1b2b818409946dbe4903089": {
+    "defaults": {
+     "MAINLINE": [
+      "main",
+      "master"
+     ],
+     "HOOKS_DIR": ".githooks",
+     "EXTRA_RULES": []
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "6e2585347ac919aa4530b023f37751c4fc5e3bcf4904ef99160b63663eac4155",
+    "unparsed": [],
+    "first": 2
+   },
+   "41cef5d5d458ae40a8e3e32c46b10814b2faccbbc9496e89409bfcea4f006dc8": {
+    "defaults": {
+     "MAINLINE": [
+      "main",
+      "master"
+     ],
+     "HOOKS_DIR": ".githooks",
+     "EXTRA_RULES": []
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "3d7d7b1840f33765e566efae08785954a8c641bf14250253cdd5a32078d1942c",
+    "unparsed": [],
+    "first": 2
+   },
+   "53fdda5e80c4df8328ffdb08614b9884683eba3980ad4e2c8cfbb6695d3e5575": {
+    "defaults": {
+     "MAINLINE": [
+      "main",
+      "master"
+     ],
+     "HOOKS_DIR": ".githooks",
+     "EXTRA_RULES": []
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "dba0fe82c481e39500f9189d7b170a495ebee258e62a1430d8ba365758069076",
+    "unparsed": [],
+    "first": 10
+   },
+   "682b8cce17a6f6bfb1b2874be52d3ce8a2f11d85894c6669dbde221434ed554d": {
+    "defaults": {
+     "MAINLINE": [
+      "main",
+      "master"
+     ],
+     "HOOKS_DIR": ".githooks",
+     "EXTRA_RULES": []
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "d556ed891c40eba3e5752110c1af1939acc1fb5a6329f0cd36a44153c82790ba",
+    "unparsed": [],
+    "first": 11
+   },
+   "85ed19883f1fbcce94b47d763bb92974a5fdb221f85674bf9872fc7442dfc23a": {
+    "defaults": {
+     "MAINLINE": [
+      "main",
+      "master"
+     ],
+     "HOOKS_DIR": ".githooks",
+     "EXTRA_RULES": []
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "c3b3da649e739245d8ddc71d9909a041878b32df13d16c0871ce7dd6d82acdf7",
+    "unparsed": [],
+    "first": 6
+   },
+   "a94c3089dc7581a2e8a99573a1da44d799f28eac714563eae5d0b6164d2457e1": {
+    "defaults": {
+     "MAINLINE": [
+      "main",
+      "master"
+     ],
+     "HOOKS_DIR": ".githooks",
+     "EXTRA_RULES": []
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "ad0792d56b90c3c9cf0f3baa4dbf5671dab9b4b213c8e0385ed0388514daaf95",
+    "unparsed": [],
+    "first": 10
+   },
+   "b5a80ff6f4dc8e1518c1f85545d2371dfde17ea4f6b20c4f88cdc362ca91b09a": {
+    "defaults": {
+     "MAINLINE": [
+      "main",
+      "master"
+     ],
+     "HOOKS_DIR": ".githooks",
+     "EXTRA_RULES": []
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "3f97dddc89d9d859fad5e40fd23e6cffdaaea1f9be043c1f4bbd47c0c14b78d2",
+    "unparsed": [],
+    "first": 13
+   }
+  },
+  "templates/context-budget.mjs": {
+   "1fa14bb22ef470e47affd4a3f7e09c3bae846f577d288cc418c26f8c270b9b5e": {
+    "defaults": {
+     "WARN": 220000,
+     "GATE_TEXT": 150000,
+     "MARGIN": 40000,
+     "DEFAULT_LIMIT": 260000,
+     "BAND": 25000
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "45ae0cdf9121b947ddb55e1b05ebae88c7ab0b1b897df567da1db2bc0a8eef46",
+    "unparsed": [],
+    "first": 8
+   },
+   "238b5ca7487e53265dd6b598045bd1fa8fe953aab029ce08e0f3c3124e42b6be": {
+    "defaults": {
+     "WARN": 250000,
+     "LIMIT": 400000,
+     "BAND": 25000
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "bf7262b7c537bbbbcbec7a2535e570dce336fbf905a821875566d86bb3318511",
+    "unparsed": [],
+    "first": 3
+   },
+   "865137fe346e2d7fa8fb75a492611e05e1cf32ee823a7e1f18e7518e5b636b55": {
+    "defaults": {
+     "WARN": 250000,
+     "LIMIT": 400000,
+     "BAND": 25000
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "3c381e025fa4ff1d46508a50bd4cdc4b463051c111e7656c763a2acff572ec54",
+    "unparsed": [],
+    "first": 2
+   },
+   "f7ab60659d9820985ecef6f30a142b729f1f7eac99b777a22fe392b124d3ec86": {
+    "defaults": {
+     "WARN": 220000,
+     "GATE_TEXT": 150000,
+     "MARGIN": 40000,
+     "DEFAULT_LIMIT": 260000,
+     "BAND": 25000
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "755b2b7b1d35b7b4483f5e863ffdee1a0979e11942cf449962da97e0d19cc4d8",
+    "unparsed": [],
+    "first": 5
+   }
+  },
+  "templates/edit-guard.mjs": {
+   "41380f468c058af89400abff1f9e1c4c11b74c4368942d430a8fd7f1ef1c3bcd": {
+    "defaults": {
+     "PROTECTED": [
+      {
+       "re": "(^|\\/)\\.env(\\.(?!example$|sample$|template$)[^/]*)?$",
+       "flags": "i"
+      },
+      {
+       "re": "(^|\\/)node_modules(\\/|$)",
+       "flags": "i"
+      }
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "90dfab0fc1068f20add760621cb22d2ed212d58551bed6fbca5346d9ed65aed9",
+    "unparsed": [],
+    "first": 5
+   },
+   "fe44aa77d7230efa337dd5f791e0e69c19ec883487a301c8be6cdbc2467f2b56": {
+    "defaults": {
+     "PROTECTED": [
+      {
+       "re": "(^|\\/)(?:\\.env(?:rc)?(?:[.~_-](?!(?:[^/]*\\.)?(?:example|sample|template)$)[^/]*)?|[^/]+\\.env)$",
+       "flags": "i"
+      },
+      {
+       "re": "(^|\\/)node_modules(\\/|$)",
+       "flags": "i"
+      }
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "2045e82498d90d66be3efa83d1218ad6ff298425c47db926a9fafb8f0f4ac075",
+    "unparsed": [],
+    "first": 6
+   }
+  },
+  "templates/harness-guard.sh": {
+   "04ac0bb9a6381b56bb1e48ba7a09dc3be5b02ed8268e359b87c8c171712fd6b8": {
+    "defaults": {
+     "REGISTRY": ".claude/registry.md",
+     "ID_PATTERN": "[A-Z][A-Z0-9]*(-[A-Z][A-Z0-9]*)*-[0-9]+[A-Za-z]?",
+     "SCOPE": "repo",
+     "MAINLINE": "main"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "6c9cba91e835efb45a4a7d677a566aa9841682836b72c3f4cc49d275b8f76543",
+    "unparsed": [],
+    "first": 10
+   },
+   "2df2a363f836e800fb648f338a57c83d60d1469d40a8e22dac7584180625d1b5": {
+    "defaults": {
+     "REGISTRY": ".claude/registry.md",
+     "ID_PATTERN": "[A-Z][A-Z0-9]*(-[A-Z][A-Z0-9]*)*-[0-9]+[A-Za-z]?",
+     "SCOPE": "checkout",
+     "MAINLINE": "main"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "6c3a08e7e8e8c44660fbd8ea851c8728775c75cd0263a31c680c10ba32919208",
+    "unparsed": [],
+    "first": 13
+   },
+   "89aafe8846d0ce512d5554bab42037034b934afa0120d731a1fa2f052e0f4435": {
+    "defaults": {
+     "REGISTRY": ".claude/registry.md",
+     "ID_PATTERN": "[A-Z][A-Z0-9]*(-[A-Z][A-Z0-9]*)*-[0-9]+[A-Za-z]?",
+     "SCOPE": "repo",
+     "MAINLINE": "main"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "d70fe8ebffafa88fc2360978c4f11c0360be1f4e78086a25635bc425e21f2c5f",
+    "unparsed": [],
+    "first": 6
+   },
+   "aaa52dc7dcecee88c26868db3f4a4b4c8dcfde742ebd955887267cf521f2ea5f": {
+    "defaults": {
+     "REGISTRY": ".claude/registry.md",
+     "ID_PATTERN": "[A-Z][A-Z0-9]*(-[A-Z][A-Z0-9]*)*-[0-9]+[a-z]?"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "2b6b73f357eb218783c7e62159960c1392d4cb3255e95d21be005c06e3092168",
+    "unparsed": [],
+    "first": 1
+   },
+   "cb6afb28521c7b064abe10940bc0c1f1da32418e318d657132302cd638d9060b": {
+    "defaults": {
+     "REGISTRY": ".claude/registry.md",
+     "ID_PATTERN": "[A-Z][A-Z0-9]*(-[A-Z][A-Z0-9]*)*-[0-9]+[A-Za-z]?",
+     "SCOPE": "repo"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "0a92c737d6b1225108d099121c10e9b85bec8ed9492ad346da71b8b1d9e64bd0",
+    "unparsed": [],
+    "first": 2
+   },
+   "d8b1bb874e92d4369100127fc6c57a3871a9000a74c1abdb956bcb51d7112a9e": {
+    "defaults": {
+     "REGISTRY": ".claude/registry.md",
+     "ID_PATTERN": "[A-Z][A-Z0-9]*(-[A-Z][A-Z0-9]*)*-[0-9]+[A-Za-z]?",
+     "SCOPE": "repo",
+     "MAINLINE": "main"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "ef6dba495b34a3437f3cd4ccc56dc5c472ee95a643eb439423e248b7b939ca9f",
+    "unparsed": [],
+    "first": 12
+   }
+  },
+  "templates/leftover-processes.mjs": {
+   "6bf4303c7c24ec40d18693d032aafe6f7a2c5a2e024c58cf9d7f96b45a989a2b": {
+    "defaults": {
+     "WORKTREES": ".worktrees",
+     "MACHINE_WIDE": {
+      "re": "^(qemu-system|emulator64-)",
+      "flags": ""
+     },
+     "NOTICE_MINUTES": 30
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "da3e54d14a92a552391755e379f704740162514b9bbf324d8eca0fd092af587c",
+    "unparsed": [],
+    "first": 6
+   },
+   "cdd52b152f163cea86172d975df6a85957e9482bda235f549e213d5f30c5cc13": {
+    "defaults": {
+     "WORKTREES": ".worktrees",
+     "MACHINE_WIDE": {
+      "re": "^(qemu-system|emulator64-)",
+      "flags": ""
+     },
+     "NOTICE_MINUTES": 30
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "c37fe3c101ca79345688f6d501a72ddef80253a1177a714e865f03a8a455ab1e",
+    "unparsed": [],
+    "first": 5
+   },
+   "fc2be55813cf6d4438e1e0448582856f998ba6f44e8c3c62e5ae92b0bfc4c7e4": {
+    "defaults": {
+     "WORKTREES": ".worktrees",
+     "MACHINE_WIDE": {
+      "re": "^(qemu-system|emulator64-)",
+      "flags": ""
+     },
+     "REAP_MINUTES": 10,
+     "LISTEN_HOURS": 6,
+     "STUCK_MINUTES": 30,
+     "DISK_NOTICE_GB": 5,
+     "KEEP": null
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "e08b0fdc2e097f01010839fef85436afee33377d5598781ec931993df0949160",
+    "unparsed": [],
+    "first": 11
+   }
+  },
+  "templates/run-gates.sh": {
+   "0a68fb271d0e073ab1b6da0c29be324ef68fed87b1429f2372cba4555e3bca46": {
+    "defaults": {
+     "SCOPED_PATHS": "^(src|apps|packages|lib|docs|tests?)/|\\.md$",
+     "DOCS_ONLY": "",
+     "KEY_EXTRA": "",
+     "SNAPSHOT_COPY": "node_modules .env*"
+    },
+    "functions": {},
+    "gates": [],
+    "maskedSha": "330146826f20d24cefb301be98c1e7b4b1b713a1e0f6151142eed51b3d130e4a",
+    "unparsed": [],
+    "first": 6
+   },
+   "25932464d7d430c3b3959166f09651ce203348a112c770639c2bd09d889c5dad": {
+    "defaults": {
+     "SCOPED_PATHS": "^(src|apps|packages|lib|docs|tests?)/|\\.md$"
+    },
+    "functions": {},
+    "gates": [],
+    "maskedSha": "7e9783b579df4c4907e76d52f43d27cdb872834989287a57a36d4db4b36c79f2",
+    "unparsed": [],
+    "first": 2
+   },
+   "4436d314a9aafa1fd293ec58c0cb1d8e71caa3faae6b4cc953577b3555fe6223": {
+    "defaults": {
+     "SCOPED_PATHS": "^(src|apps|packages|lib|docs|tests?)/|\\.md$",
+     "DOCS_ONLY": "",
+     "KEY_EXTRA": "",
+     "SNAPSHOT_COPY": "node_modules .env*",
+     "ADMIT": "node scripts/lib/admission.mjs",
+     "GATE_TIMEOUT": "3600"
+    },
+    "functions": {},
+    "gates": [],
+    "maskedSha": "1527791348e12d5659700e1215b58b5ab9cee8c31244a3196896530b79a0ba0e",
+    "unparsed": [],
+    "first": 11
+   },
+   "5601332a8ccb1cc5903807517a5c358246e637b528748a955203e34c954c9f2a": {
+    "defaults": {
+     "SCOPED_PATHS": "^(src|apps|packages|lib|docs|tests?)/|\\.md$",
+     "DOCS_ONLY": "",
+     "KEY_EXTRA": ""
+    },
+    "functions": {},
+    "gates": [],
+    "maskedSha": "f9139f428c01659da4520803f45ba10d05a2b01307c41e5d207bfde77037530b",
+    "unparsed": [],
+    "first": 4
+   },
+   "69807d67f183e2bf55b998d3ddb2d2f4e4f635c9f65a8e62a453540e1c39eb6e": {
+    "defaults": {
+     "SCOPED_PATHS": "^(src|apps|packages|lib|docs|tests?)/|\\.md$",
+     "DOCS_ONLY": "",
+     "KEY_EXTRA": "",
+     "SNAPSHOT_COPY": "node_modules .env*",
+     "ADMIT": "node scripts/lib/admission.mjs",
+     "GATE_TIMEOUT": "3600",
+     "MAINLINE": "main",
+     "PRODUCT_PATHS": "",
+     "RECORDS": "(^|/)[^/]+\\.(state\\.md|steps\\.jsonl)$",
+     "RETRY_FLAKY": "1",
+     "GATE_JOBS": "1",
+     "SERIAL": ""
+    },
+    "functions": {},
+    "gates": [],
+    "maskedSha": "ef6bcc16119ff9da90c25c92c8baac7142371fda80cd10450517626f4857448a",
+    "unparsed": [],
+    "first": 13
+   },
+   "829629ec41223661838ce201af9e3a4157051c3c783e5fcad8e64d126af2cedc": {
+    "defaults": {
+     "SCOPED_PATHS": "^(src|apps|packages|lib|docs|tests?)/|\\.md$",
+     "DOCS_ONLY": "",
+     "KEY_EXTRA": "",
+     "SNAPSHOT_COPY": "node_modules .env*"
+    },
+    "functions": {},
+    "gates": [],
+    "maskedSha": "2d28cb0a282cc90521146ebaead8f34dfc7356af9ba960c11ecc820d64c4c4c5",
+    "unparsed": [],
+    "first": 5
+   },
+   "d22b3e352158b2cafc7d076120ce1f7a3f77ffdf6edc5f1b1674900c2a16a48a": {
+    "defaults": {
+     "SCOPED_PATHS": "^(src|apps|packages|lib|docs|tests?)/|\\.md$"
+    },
+    "functions": {},
+    "gates": [],
+    "maskedSha": "7e9783b579df4c4907e76d52f43d27cdb872834989287a57a36d4db4b36c79f2",
+    "unparsed": [],
+    "first": 2
+   },
+   "e12344ca491ba0d1a7099201fd6977f8534348146a30cde1c8f618d8e7154af8": {
+    "defaults": {
+     "SCOPED_PATHS": "^(src|apps|packages|lib|docs|tests?)/|\\.md$",
+     "DOCS_ONLY": "",
+     "KEY_EXTRA": "",
+     "SNAPSHOT_COPY": "node_modules .env*",
+     "ADMIT": "node scripts/lib/admission.mjs",
+     "GATE_TIMEOUT": "3600",
+     "MAINLINE": "main"
+    },
+    "functions": {},
+    "gates": [],
+    "maskedSha": "d34f89a03051ac21c3a2f767ea5d90d68c36e6051d3cc3a99a7549151f5bac43",
+    "unparsed": [],
+    "first": 12
+   }
+  },
+  "templates/scripts/check-agent-docs.mjs": {
+   "2a1a3b5ffbed1a514f423745408a22f9cc83613f8582c74836d11671a5b64570": {
+    "defaults": {
+     "CONFIG": {
+      "budgets": {
+       "AGENTS.md": 40960,
+       "CLAUDE.md": 8192,
+       "rule": 16384,
+       "skillLines": 500,
+       "stateFile": 8192,
+       "base": 49152
+      },
+      "rulesDir": ".claude/rules",
+      "indexFile": "AGENTS.md",
+      "skillDirs": [
+       ".claude/skills",
+       ".agents/skills"
+      ],
+      "agentDirs": [
+       ".claude/agents"
+      ],
+      "statePattern": "docs/plans/**/*.state.md",
+      "pathPrefixes": [
+       "src/",
+       "apps/",
+       "packages/",
+       "lib/",
+       "docs/",
+       "scripts/",
+       ".claude/",
+       ".agents/"
+      ],
+      "intentionallyAbsent": [],
+      "requireImport": true,
+      "citeFiles": [
+       "**/*.{ts,tsx,js,jsx,mjs,cjs}"
+      ],
+      "citeExempt": [
+       "scripts/check-agent-docs.mjs",
+       "scripts/lib/check-agent-docs.test.mjs"
+      ]
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "28dcb30d4131c0f2474f4890ff0ba32fd77ea45037cc10b1e971a56f79ddc341",
+    "unparsed": [],
+    "first": 6
+   },
+   "b956099eb66520020afbe5202b8edb412f3bf99f8411b072ca1644c3a39da2c8": {
+    "defaults": {
+     "CONFIG": {
+      "budgets": {
+       "AGENTS.md": 40960,
+       "CLAUDE.md": 8192,
+       "rule": 16384,
+       "skillLines": 500,
+       "stateFile": 8192,
+       "base": 49152,
+       "process.md": 24576
+      },
+      "rulesDir": ".claude/rules",
+      "indexFile": "AGENTS.md",
+      "skillDirs": [
+       ".claude/skills",
+       ".agents/skills"
+      ],
+      "agentDirs": [
+       ".claude/agents"
+      ],
+      "statePattern": "docs/plans/**/*.state.md",
+      "pathPrefixes": [
+       "src/",
+       "apps/",
+       "packages/",
+       "lib/",
+       "docs/",
+       "scripts/",
+       ".claude/",
+       ".agents/"
+      ],
+      "intentionallyAbsent": [],
+      "requireImport": true,
+      "citeFiles": [
+       "**/*.{ts,tsx,js,jsx,mjs,cjs}"
+      ],
+      "citeExempt": [
+       "scripts/check-agent-docs.mjs",
+       "scripts/lib/check-agent-docs.test.mjs"
+      ],
+      "processFile": ".agents/skills/task-runner/process.md",
+      "hardLimits": {
+       "AGENTS.md": 32768
+      }
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "8ae555806a19da8d05f89546c91ec45bb9a7d478927ec8bcf340f2e466bad123",
+    "unparsed": [],
+    "first": 10
+   },
+   "d701c609db32958b8c5fc6287de2f9a78e2e075126ba4c3fdff94e163135b6c3": {
+    "defaults": {
+     "CONFIG": {
+      "budgets": {
+       "AGENTS.md": 40960,
+       "CLAUDE.md": 8192,
+       "rule": 16384,
+       "skillLines": 500,
+       "stateFile": 8192,
+       "base": 49152
+      },
+      "rulesDir": ".claude/rules",
+      "indexFile": "AGENTS.md",
+      "skillDirs": [
+       ".claude/skills",
+       ".agents/skills"
+      ],
+      "agentDirs": [
+       ".claude/agents"
+      ],
+      "statePattern": "docs/plans/**/*.state.md",
+      "pathPrefixes": [
+       "src/",
+       "apps/",
+       "packages/",
+       "lib/",
+       "docs/",
+       "scripts/",
+       ".claude/",
+       ".agents/"
+      ],
+      "intentionallyAbsent": [],
+      "requireImport": true,
+      "citeFiles": [
+       "**/*.{ts,tsx,js,jsx,mjs,cjs}"
+      ],
+      "citeExempt": [
+       "scripts/check-agent-docs.mjs",
+       "scripts/lib/check-agent-docs.test.mjs"
+      ]
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "c6ad9cf1042aec06bda0799233e350ba0286a75b01df44a83059591731dcaa43",
+    "unparsed": [],
+    "first": 5
+   },
+   "d931c7592566aefd76addeb1b098051e9bae677d1f4ef59d25d14e56bd5e97ed": {
+    "defaults": {
+     "CONFIG": {
+      "budgets": {
+       "AGENTS.md": 40960,
+       "CLAUDE.md": 8192,
+       "rule": 16384,
+       "skillLines": 500,
+       "stateFile": 8192,
+       "base": 49152,
+       "process.md": 24576
+      },
+      "rulesDir": ".claude/rules",
+      "indexFile": "AGENTS.md",
+      "skillDirs": [
+       ".claude/skills",
+       ".agents/skills"
+      ],
+      "agentDirs": [
+       ".claude/agents"
+      ],
+      "statePattern": "docs/plans/**/*.state.md",
+      "pathPrefixes": [
+       "src/",
+       "apps/",
+       "packages/",
+       "lib/",
+       "docs/",
+       "scripts/",
+       ".claude/",
+       ".agents/"
+      ],
+      "intentionallyAbsent": [],
+      "requireImport": true,
+      "citeFiles": [
+       "**/*.{ts,tsx,js,jsx,mjs,cjs}"
+      ],
+      "citeExempt": [
+       "scripts/check-agent-docs.mjs",
+       "scripts/lib/check-agent-docs.test.mjs"
+      ],
+      "processFile": ".agents/skills/task-runner/process.md"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "28bb4089119e206668790c52bd41c727a97492e568bfcb7158d6e90e083b5341",
+    "unparsed": [],
+    "first": 9
+   },
+   "ed018eda255d789f69031f7697c952da320b5e6cad5a3a9d178f4df6cb32847f": {
+    "defaults": {
+     "CONFIG": {
+      "budgets": {
+       "AGENTS.md": 40960,
+       "CLAUDE.md": 8192,
+       "rule": 16384,
+       "skillLines": 500,
+       "stateFile": 8192
+      },
+      "rulesDir": ".claude/rules",
+      "indexFile": "AGENTS.md",
+      "skillDirs": [
+       ".claude/skills",
+       ".agents/skills"
+      ],
+      "agentDirs": [
+       ".claude/agents"
+      ],
+      "statePattern": "docs/plans/**/*.state.md",
+      "pathPrefixes": [
+       "src/",
+       "apps/",
+       "packages/",
+       "lib/",
+       "docs/",
+       "scripts/",
+       ".claude/",
+       ".agents/"
+      ],
+      "intentionallyAbsent": [],
+      "requireImport": true
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "1f06161013530655162db36cffc4859d5a87e2a31176722a4bd81af574a8ef57",
+    "unparsed": [],
+    "first": 2
+   }
+  },
+  "templates/scripts/claude-run.mjs": {
+   "2f73ca00c1cb7ba8ce72abf8715b2fa25a4aa518bcf37a61eec27fcd5dfcc118": {
+    "defaults": {
+     "LEDGER_DIR": ".claude-runs"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "75e2246b3d83327ca5b4805bcc08b307f1df6fa9c23560705d50b3ee6f4b2bef",
+    "unparsed": [],
+    "first": 13
+   },
+   "65331aa9486092de0ab492cd57f3e666a77029453f27ff041b3aead64967bb1f": {
+    "defaults": {
+     "LEDGER_DIR": ".claude-runs"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "55d179545005a773d4d3059828194ec19450400b93b17e93fdb4f35f41b2f18b",
+    "unparsed": [],
+    "first": 7
+   },
+   "82bb32d5e942d66e02ca1789eb02fbb47a6897f4a0c73e425b74bf81aea38345": {
+    "defaults": {
+     "LEDGER_DIR": ".claude-runs"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "16adae90a75f4115ca37fbd100954dc732120692a654a47f0868de3ee1c767c4",
+    "unparsed": [],
+    "first": 5
+   },
+   "d607c6919740fb67fcc517b214976678935cda29cf11c9c5dc97c78533e08c75": {
+    "defaults": {
+     "LEDGER_DIR": ".claude-runs"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "f7b71ecd1ce6d247a0eb444023d9b8573a122faadc839e850a02383c3d754062",
+    "unparsed": [],
+    "first": 10
+   },
+   "e702a66adb9479ede53437c4260769690e369dc34d73bc7356bb24e56a35d0a2": {
+    "defaults": {
+     "LEDGER_DIR": ".claude-runs"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "a9bf016f93499f6d5a010fb08a7b1dab76718053909411953c92a46c1a0fe534",
+    "unparsed": [],
+    "first": 6
+   },
+   "f359242a1f5e2d37120824a4e5ccb2d7e3a8d03e8dd2f37eaf4e641e5d269f3f": {
+    "defaults": {
+     "LEDGER_DIR": ".claude-runs"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "107c635bfa59e1e6f1bc9af25767bf0c0d6e78a6cfbd7fdd01c5f91d9c842074",
+    "unparsed": [],
+    "first": 12
+   },
+   "f5f8744385a27cafc276fb65f0167f5a2161842b52778d2dc6dd63d2beb4a546": {
+    "defaults": {
+     "LEDGER_DIR": ".claude-runs"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "caeac7c282be7026396720740eee0266b345ce353ae495b622892e36d660b27e",
+    "unparsed": [],
+    "first": 11
+   }
+  },
+  "templates/scripts/codex-run.mjs": {
+   "17c57c81e9866034cb2d84fb2e634737a068033e126f1107028e4562947faa9c": {
+    "defaults": {
+     "LEDGER_DIR": ".codex-runs",
+     "RULES_FOR": [
+      "scripts/check-agent-docs.mjs",
+      "--rules-for"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "140f4c5ce15f6cc85839c32fb982f38b2b479ad81eddfe0de570688b8cae26dc",
+    "unparsed": [],
+    "first": 10
+   },
+   "32a661a0447e0f3f4e28cc5e36e84dd13007598b14bfecd6336f43536f8f10aa": {
+    "defaults": {
+     "LEDGER_DIR": ".codex-runs",
+     "RULES_FOR": [
+      "scripts/check-agent-docs.mjs",
+      "--rules-for"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "02a8ff9ee079e56f35e6fcd32d7a0303a1d653368d9594737fcb55377f5d2d10",
+    "unparsed": [],
+    "first": 2
+   },
+   "99327f1fb88ae4f25c32e49cff6d830659adc9a26a7dded93f0ea773f801c729": {
+    "defaults": {
+     "LEDGER_DIR": ".codex-runs",
+     "RULES_FOR": [
+      "scripts/check-agent-docs.mjs",
+      "--rules-for"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "36470ff793f85aab3e39ec07ed9e71aa9c4f9133a16319b444f3567f5b5cd8b1",
+    "unparsed": [],
+    "first": 13
+   },
+   "c41a8f04d9df91e4a2f4551314f5e8dbd0b8a4618187be1815b917e4d1e65d6b": {
+    "defaults": {
+     "LEDGER_DIR": ".codex-runs",
+     "RULES_FOR": [
+      "scripts/check-agent-docs.mjs",
+      "--rules-for"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "b0f638b71ef1a507eaedcdb9280f0b0bf24213deadf8b8675b4bfd596d53e1a8",
+    "unparsed": [],
+    "first": 11
+   },
+   "d1a49e78ab1c148ea55df26b90eaf9645967241ff286756c037854aa3305dafb": {
+    "defaults": {
+     "LEDGER_DIR": ".codex-runs",
+     "RULES_FOR": [
+      "scripts/check-agent-docs.mjs",
+      "--rules-for"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "96c7d274a6c029773f781bc8dabe01cc8ee579d2790e5091e4c59233caf87f1c",
+    "unparsed": [],
+    "first": 7
+   },
+   "ec4144b2e0a229ad35139cea53b403d3b1670e1dc04e6ff0557554a10c145599": {
+    "defaults": {
+     "LEDGER_DIR": ".codex-runs",
+     "RULES_FOR": [
+      "scripts/check-agent-docs.mjs",
+      "--rules-for"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "5d3dd406549b4e158b6449fa7d899e87a7303db0f7d86bb01d8131842280ea5c",
+    "unparsed": [],
+    "first": 6
+   },
+   "ec60d41bd4c14fa14d2ee19840b044b9f80dbd7c20f98f720e33f473cd51ab20": {
+    "defaults": {
+     "LEDGER_DIR": ".codex-runs",
+     "RULES_FOR": [
+      "scripts/check-agent-docs.mjs",
+      "--rules-for"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "d18b788f3449193af92e1a545e813e168784e740766e23b740af5d3cce1c5b49",
+    "unparsed": [],
+    "first": 12
+   }
+  },
+  "templates/scripts/deploy-list.mjs": {
+   "2e34ef452fafda21aceffaa95b8ca1a79a7245bb0cac0e260cb3f78b3ff54dec": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "2e34ef452fafda21aceffaa95b8ca1a79a7245bb0cac0e260cb3f78b3ff54dec",
+    "unparsed": [],
+    "first": 13
+   }
+  },
+  "templates/scripts/docs-drift.mjs": {
+   "7f34e25e9bdfe218aa5916c280bf8f3eaaff37214bf3de992d015fa9ed17e478": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "7f34e25e9bdfe218aa5916c280bf8f3eaaff37214bf3de992d015fa9ed17e478",
+    "unparsed": [],
+    "first": 3
+   },
+   "8e7b08dba882a19d227d1be1b627c7eb803a3c4e6a29d5928976c8d176f8a40f": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "8e7b08dba882a19d227d1be1b627c7eb803a3c4e6a29d5928976c8d176f8a40f",
+    "unparsed": [],
+    "first": 6
+   }
+  },
+  "templates/scripts/estimate.mjs": {
+   "1136f4a33a963e530df9b4f8e20483ca8beedb9639a7f192dc90fe03c0b1bdbc": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "1136f4a33a963e530df9b4f8e20483ca8beedb9639a7f192dc90fe03c0b1bdbc",
+    "unparsed": [],
+    "first": 4
+   },
+   "1db18918695207a55e6778920aa3677ae8ac8cdb3cba0e3d34587de9e9a0e212": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "1db18918695207a55e6778920aa3677ae8ac8cdb3cba0e3d34587de9e9a0e212",
+    "unparsed": [],
+    "first": 5
+   },
+   "a539f0e77f84e871ac116c964568b78a3ee785389809e8568090a7e15ded4c67": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "a539f0e77f84e871ac116c964568b78a3ee785389809e8568090a7e15ded4c67",
+    "unparsed": [],
+    "first": 6
+   },
+   "c7db025d96362c54b621ed1adcb413172629f93178bb2ae4ec6f8529279c3ccd": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "c7db025d96362c54b621ed1adcb413172629f93178bb2ae4ec6f8529279c3ccd",
+    "unparsed": [],
+    "first": 9
+   }
+  },
+  "templates/scripts/harness-due.mjs": {
+   "275916c72520d4cbb543a473091a7a4d7503c4d6947fff965c87bce7a9cb1159": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "275916c72520d4cbb543a473091a7a4d7503c4d6947fff965c87bce7a9cb1159",
+    "unparsed": [],
+    "first": 6
+   },
+   "32e43517514a908ae0e7ba480aada0ce2a60f8a4606fdeb7a29a3be8b5d0cb12": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "32e43517514a908ae0e7ba480aada0ce2a60f8a4606fdeb7a29a3be8b5d0cb12",
+    "unparsed": [],
+    "first": 5
+   },
+   "4b9f176cbc07a590bab19ad9ee0be925825d02d287b90fb313b8b56175d32613": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "4b9f176cbc07a590bab19ad9ee0be925825d02d287b90fb313b8b56175d32613",
+    "unparsed": [],
+    "first": 8
+   },
+   "6cc7dc3ef5e075a28e25429ad6185c1f4c34e3fc2096dd7413d6478acd84381e": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "6cc7dc3ef5e075a28e25429ad6185c1f4c34e3fc2096dd7413d6478acd84381e",
+    "unparsed": [],
+    "first": 11
+   },
+   "7c559674bfd78be0b18fc42374d2c119282103939cfe62960463e76c5f84f046": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "7c559674bfd78be0b18fc42374d2c119282103939cfe62960463e76c5f84f046",
+    "unparsed": [],
+    "first": 13
+   },
+   "869554d820c92bd0f3362fca46d744005abda4286ee0d8884c514c597912b97c": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "869554d820c92bd0f3362fca46d744005abda4286ee0d8884c514c597912b97c",
+    "unparsed": [],
+    "first": 10
+   },
+   "e520523aa9e9d7118affea122f6eb60caf5c2bf3f14246a3ce496121a4c45638": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "e520523aa9e9d7118affea122f6eb60caf5c2bf3f14246a3ce496121a4c45638",
+    "unparsed": [],
+    "first": 9
+   }
+  },
+  "templates/scripts/harness-host.mjs": {
+   "29493fa4617098f08d723c9fb94b03da42e23dec5fa80a17aa4ef4e1811025ed": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "29493fa4617098f08d723c9fb94b03da42e23dec5fa80a17aa4ef4e1811025ed",
+    "unparsed": [],
+    "first": 6
+   },
+   "4f8a2bbec96908f698d46e2ebd82d1fae56927755b18b231b7c1b57689c047f0": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "4f8a2bbec96908f698d46e2ebd82d1fae56927755b18b231b7c1b57689c047f0",
+    "unparsed": [],
+    "first": 5
+   }
+  },
+  "templates/scripts/intake.mjs": {
+   "1e609bbe7c83f1c24b20d40bce144f209c74235f79a9e0893639f1a4669af207": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "1e609bbe7c83f1c24b20d40bce144f209c74235f79a9e0893639f1a4669af207",
+    "unparsed": [],
+    "first": 6
+   },
+   "f7d326389c5ff585c34944bba9fa13b6af1a3bea9a34156cb7c9687d8a08b3fb": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "f7d326389c5ff585c34944bba9fa13b6af1a3bea9a34156cb7c9687d8a08b3fb",
+    "unparsed": [],
+    "first": 5
+   }
+  },
+  "templates/scripts/lib/admission-core.mjs": {
+   "67310f9290ee0961190f67061bd51c5c15c4d5267e8359df2c8240ce05ac6cb4": {
+    "defaults": {
+     "MEM_RESERVE_GB": 4,
+     "DISK_FLOOR_GB": 5,
+     "LOAD_PER_CPU": 3,
+     "WAIT_S": 3600,
+     "POLL_S": 30,
+     "FREE_COMMAND": "node ~/.agents/harness/machine-sweep/machine-sweep.mjs --report",
+     "LEASE_SLOTS": null
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "c9084a172bb674ac43992ef939befebd4e3d335c7a1b5a8b1d57368811adca35",
+    "unparsed": [],
+    "first": 13
+   },
+   "76e680a0641afd4a1edf74af6cc10cff96e7a22626797ce9e4b0ec33f62ca78c": {
+    "defaults": {
+     "MEM_RESERVE_GB": 4,
+     "DISK_FLOOR_GB": 5,
+     "LOAD_PER_CPU": 3,
+     "WAIT_S": 3600,
+     "POLL_S": 30,
+     "FREE_COMMAND": "node ~/.agents/harness/machine-sweep/machine-sweep.mjs --report"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "44f251e2ec43d49f5a5cc5994e9835aa8a6f0b2f7e5addf07ef201385917e11c",
+    "unparsed": [],
+    "first": 11
+   }
+  },
+  "templates/scripts/lib/admission.mjs": {
+   "a3a993a1e7d7a4246781bdf674727e378bb0419a5c149c5a197efa2f5e263d0a": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "a3a993a1e7d7a4246781bdf674727e378bb0419a5c149c5a197efa2f5e263d0a",
+    "unparsed": [],
+    "first": 13
+   },
+   "c2c9ee6f4eb4b8e109a787aef2e9f5b5759dac470d2550475e45b576d7d333ec": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "c2c9ee6f4eb4b8e109a787aef2e9f5b5759dac470d2550475e45b576d7d333ec",
+    "unparsed": [],
+    "first": 11
+   }
+  },
+  "templates/scripts/lib/claude-run-core.mjs": {
+   "06714af88e52a9399f071f2e734e911b6aaa5823ad16e269851e6e64c54bcfa2": {
+    "defaults": {
+     "CATALOG": {
+      "judgment": "opus",
+      "bounded": "sonnet"
+     },
+     "BUDGET_USD": 5
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "47b2ee5344eac793517efdce96939abfd749153b420f26cc8198a29dc393f1bb",
+    "unparsed": [],
+    "first": 11
+   },
+   "7967deb2cb6828d202f09d18598cd146174841dcf46dcd36ff01da789099ffa2": {
+    "defaults": {
+     "CATALOG": {
+      "judgment": "opus",
+      "bounded": "sonnet"
+     },
+     "BUDGET_USD": 5
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "04416815ec1b7ebbe5fd3e5a9a53cf61058e2afa58ac9e0933ec23aae7f7d0f2",
+    "unparsed": [],
+    "first": 6
+   },
+   "7e465382ec2eee0a02d6c7da0ac72f94765a9a62af09eb31517957ded4cf441a": {
+    "defaults": {
+     "CATALOG": {
+      "judgment": "opus",
+      "bounded": "sonnet"
+     },
+     "BUDGET_USD": 5
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "98e32818d3e15667ac42de79b46452a3281eb7c6cf3d14a8410a0b3188c119d1",
+    "unparsed": [],
+    "first": 5
+   },
+   "92077c5fc15ef0856b5e3bffc0dda723da4ce6804adf84abefd09db96da42428": {
+    "defaults": {
+     "CATALOG": {
+      "judgment": "opus",
+      "bounded": "sonnet"
+     },
+     "BUDGET_USD": 5,
+     "RECORDS": {
+      "re": "(^|\\/)[^/]+\\.(state\\.md|steps\\.jsonl)$",
+      "flags": ""
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "483ec00d1e9af0b74b5a21c4c4fe176a9c68036275752e4d6f9153fca33f8b6c",
+    "unparsed": [],
+    "first": 13
+   },
+   "9f39a24f7497a6b3ef11680e749344f35ab0d0a2733017eff6ed1e7ff5b67e5d": {
+    "defaults": {
+     "CATALOG": {
+      "judgment": "opus",
+      "bounded": "sonnet"
+     },
+     "BUDGET_USD": 5
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "2ec1f70fad6f43a9e54ffc94427d5b7893a130c6a50a5419c2aa5313fb645b91",
+    "unparsed": [],
+    "first": 7
+   }
+  },
+  "templates/scripts/lib/codex-run-core.mjs": {
+   "06a318336fb0a6129531df70e2e5b7f94473d1803ae7d55e729a3007f699c4b0": {
+    "defaults": {
+     "CATALOG": {
+      "default": "gpt-6.1-sol",
+      "frontier": "gpt-6-astra",
+      "router": "gpt-6-luna",
+      "previous": "gpt-6-sol"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "400f20f52dd141b88c6e4517b810093c61283bcd87585f4eec20137cd107f219",
+    "unparsed": [],
+    "first": 2
+   },
+   "09b40e4533bfd37ac45c4625068e94686f04d8b360725d87fed547846db1b518": {
+    "defaults": {
+     "CATALOG": {
+      "default": "gpt-6.1-sol",
+      "frontier": "gpt-6-astra",
+      "router": "gpt-6-luna",
+      "previous": "gpt-6-sol"
+     },
+     "CODEX_CANDIDATES": [
+      ".local/bin/codex"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "878e5931aabfe9e751512b873e867d8cb406de22a5e027035bd87193701abcd9",
+    "unparsed": [],
+    "first": 11
+   },
+   "5658208a7506730ab70dcba44086af0f3fec0804bd3ebf004ed7258efabcdb2b": {
+    "defaults": {
+     "CATALOG": {
+      "default": "gpt-6.1-sol",
+      "frontier": "gpt-6-astra",
+      "router": "gpt-6-luna",
+      "previous": "gpt-6-sol"
+     },
+     "CODEX_CANDIDATES": [
+      ".local/bin/codex"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "aeabc40a1763c1d454fdc8b5dbf3e4d1992e6a17d558f2b68b93a1d84a77abc5",
+    "unparsed": [],
+    "first": 12
+   },
+   "70afb7c153411d5106001497a97f2c64610714c699b595fc8cb41492f211b5a8": {
+    "defaults": {
+     "CATALOG": {
+      "default": "gpt-6.1-sol",
+      "frontier": "gpt-6-astra",
+      "router": "gpt-6-luna",
+      "previous": "gpt-6-sol"
+     },
+     "CODEX_CANDIDATES": [
+      ".local/bin/codex"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "924decfdf2856ca3b78cac3f02046056ae1ec8b5d05b2adf250910ae86b0d831",
+    "unparsed": [],
+    "first": 7
+   },
+   "b3d6cb8fe036f88d82b9c92f6dd7cfa94414be6d17df194a375169b1bc969553": {
+    "defaults": {
+     "CATALOG": {
+      "default": "gpt-6.1-sol",
+      "frontier": "gpt-6-astra",
+      "router": "gpt-6-luna",
+      "previous": "gpt-6-sol"
+     },
+     "CODEX_CANDIDATES": [
+      ".local/bin/codex"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "579e9cf9df8feec10915be9ba628121193d3f5bf25e0f8c643845e27b6baf8e2",
+    "unparsed": [],
+    "first": 6
+   },
+   "be2914a3b5de23cf9f508c99a67866193ca5f29228b152c21adfde520a8cfe27": {
+    "defaults": {
+     "CATALOG": {
+      "default": "gpt-6.1-sol",
+      "frontier": "gpt-6-astra",
+      "router": "gpt-6-luna",
+      "previous": "gpt-6-sol"
+     },
+     "RECORDS": {
+      "re": "(^|\\/)[^/]+\\.(state\\.md|steps\\.jsonl)$",
+      "flags": ""
+     },
+     "CODEX_CANDIDATES": [
+      ".local/bin/codex"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "fd7c1c7c8d6f70a9801132a9eab0f39fb32a2638cf55976daa685217e136248c",
+    "unparsed": [],
+    "first": 13
+   }
+  },
+  "templates/scripts/lib/deploy-list-core.mjs": {
+   "4bec0a90481d9c28bc7981468af5ec747a7b616010e27673b2a3f8f1c4f7ce6b": {
+    "defaults": {
+     "NEVER_AUTO_KEY": "never-auto",
+     "UNIT_KEY": "unit",
+     "AUDIT_KIND": {
+      "re": "audit|post-merge",
+      "flags": "i"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "811af427089dd5d636a78ec02a24aed23be17237da277d38e7163e9f48974349",
+    "unparsed": [],
+    "first": 13
+   }
+  },
+  "templates/scripts/lib/docs-drift-core.mjs": {
+   "4faac72b38d05a7ecb6c0f67a41f259a5cfa041eefb2387b8d0aed09403e9370": {
+    "defaults": {
+     "DOC_GLOBS": [
+      "*.md",
+      "docs/**/*.md",
+      "harness/**/*.md",
+      ".claude/rules/**/*.md",
+      ".claude/skills/**/*.md",
+      ".agents/skills/**/*.md",
+      ".claude/agents/**/*.md"
+     ],
+     "HISTORICAL_GLOBS": [
+      "docs/plans/**",
+      "docs/archive/**",
+      "docs/**/archive/**",
+      "docs/change-requests/**",
+      "docs/changes/**",
+      "**/follow-ups*.md",
+      "**/followups*.md",
+      "**/decision-log.md",
+      "**/log.md",
+      "**/*-log.md",
+      "CHANGELOG.md",
+      "harness/units/**"
+     ],
+     "EXCLUDE_DIRS": [
+      "node_modules",
+      ".git",
+      "dist",
+      "build",
+      "coverage",
+      ".worktrees",
+      ".claude/worktrees",
+      ".review-work",
+      ".codex-runs"
+     ],
+     "MIN_IDENT": 4,
+     "IGNORE_TOKENS": [
+      "package.json",
+      "package-lock.json",
+      "pnpm-lock.yaml",
+      "yarn.lock",
+      "bun.lockb",
+      "bun.lock",
+      "tsconfig.json"
+     ],
+     "GENERIC": [
+      "index",
+      "main",
+      "utils",
+      "types",
+      "config",
+      "default",
+      "test",
+      "README",
+      "decide"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "7639278a33064943a3ac892a59e52b30584f2eda4847fc29fa4268fbae8e90a5",
+    "unparsed": [],
+    "first": 6
+   },
+   "d2d1b634c9c396a5110f2eac270ea8f75a370405e0c1dc0db48dfa049ba4ae1a": {
+    "defaults": {
+     "DOC_GLOBS": [
+      "*.md",
+      "docs/**/*.md",
+      "harness/**/*.md",
+      ".claude/rules/**/*.md",
+      ".claude/skills/**/*.md",
+      ".agents/skills/**/*.md",
+      ".claude/agents/**/*.md"
+     ],
+     "HISTORICAL_GLOBS": [
+      "docs/plans/**",
+      "docs/archive/**",
+      "docs/**/archive/**",
+      "docs/change-requests/**",
+      "docs/changes/**",
+      "**/follow-ups*.md",
+      "**/followups*.md",
+      "**/decision-log.md",
+      "**/log.md",
+      "**/*-log.md",
+      "CHANGELOG.md",
+      "harness/units/**"
+     ],
+     "EXCLUDE_DIRS": [
+      "node_modules",
+      ".git",
+      "dist",
+      "build",
+      "coverage",
+      ".worktrees",
+      ".claude/worktrees",
+      ".review-work",
+      ".codex-runs"
+     ],
+     "MIN_IDENT": 4,
+     "IGNORE_TOKENS": [
+      "package.json",
+      "package-lock.json",
+      "pnpm-lock.yaml",
+      "yarn.lock",
+      "bun.lockb",
+      "tsconfig.json"
+     ],
+     "GENERIC": [
+      "index",
+      "main",
+      "utils",
+      "types",
+      "config",
+      "default",
+      "test",
+      "README"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "7639278a33064943a3ac892a59e52b30584f2eda4847fc29fa4268fbae8e90a5",
+    "unparsed": [],
+    "first": 3
+   }
+  },
+  "templates/scripts/lib/estimate-core.mjs": {
+   "170d6e4a33f265cc73a6af6f99abd506bee137c68dc15f6cd173b7cecc322913": {
+    "defaults": {
+     "MIN_ROWS": 3,
+     "TIERS": [
+      "small",
+      "full"
+     ],
+     "COLUMNS": {
+      "unit": "unit",
+      "type": "type",
+      "tier": "tier",
+      "elapsed": "elapsed",
+      "ownerWait": "owner wait",
+      "cost": "cost"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "e4c3c92dbfc0565051cec7bc0d758644f07250b47c77afa4c517f602d369189d",
+    "unparsed": [],
+    "first": 5
+   },
+   "572079f9df921fa2b568a17b67ff7af1696b4b3c2252d87099c5c6788883594c": {
+    "defaults": {
+     "MIN_ROWS": 3,
+     "TIERS": [
+      "small",
+      "full"
+     ],
+     "COLUMNS": {
+      "unit": "unit",
+      "type": "type",
+      "tier": "tier",
+      "elapsed": "elapsed",
+      "ownerWait": "owner wait",
+      "cost": "cost"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "3446e8e01ccb8f0a4b386d1607dd4587d603c788be57936737aa28f1d02ca726",
+    "unparsed": [],
+    "first": 4
+   },
+   "821582f96b8a1fc7275a0e0428257f7d4974ccf913616576413ecaaa87da24f6": {
+    "defaults": {
+     "MIN_ROWS": 3,
+     "TIERS": [
+      "small",
+      "full"
+     ],
+     "TIER_WORDS": [
+      "trivial",
+      "hot-small",
+      "small",
+      "full",
+      "docs"
+     ],
+     "COLUMNS": {
+      "unit": "unit",
+      "type": "type",
+      "tier": "tier",
+      "elapsed": "elapsed",
+      "ownerWait": "owner wait",
+      "cost": "cost"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "30976dbd6efedf2bbc6f6c3d413ea79f973713cdbf25b2126d15c0947d0fe228",
+    "unparsed": [],
+    "first": 6
+   },
+   "97a0ad5fa1924ff95d605a572c3555f26f8644edf8b313c28da71b7f9e1211b8": {
+    "defaults": {
+     "MIN_ROWS": 3,
+     "TIERS": [
+      "small",
+      "full"
+     ],
+     "TIER_WORDS": [
+      "trivial",
+      "hot-small",
+      "small",
+      "full",
+      "docs"
+     ],
+     "COLUMNS": {
+      "unit": "unit",
+      "type": "type",
+      "tier": "tier",
+      "elapsed": "elapsed",
+      "ownerWait": "owner wait",
+      "cost": "cost"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "c31831edc89a7b09755c1fec9e63672c7c675e1189ce1ef6f8efe92afc3b91d8",
+    "unparsed": [],
+    "first": 9
+   }
+  },
+  "templates/scripts/lib/harness-due-core.mjs": {
+   "1473530953e77d921e406c4186b7e40532c0e630ed38dc5c5e9e688dee6da54a": {
+    "defaults": {
+     "MAIN": "main",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "REPORTS": {
+      "preflight": "docs/harness/reports/preflight-<phase>.md",
+      "sweep": "docs/harness/reports/sweep-<date>.md",
+      "retro": "docs/harness/reports/retro-<week>.md",
+      "hygiene": "docs/harness/reports/hygiene-<date>.md"
+     },
+     "PHASE_OF": {
+      "re": "^([A-Za-z]+-?\\d+)[-.]\\w",
+      "flags": ""
+     },
+     "CADENCE": {
+      "sweep": {
+       "days": 7,
+       "landings": 5
+      },
+      "retro": {
+       "days": 7,
+       "landings": null
+      },
+      "hygiene": {
+       "days": 14,
+       "landings": 5
+      }
+     },
+     "P3_AGE_DAYS": 14,
+     "DISK_MIN_GB": 25,
+     "WORKTREE_IDLE_HOURS": 6,
+     "REBUILDABLE": {
+      "re": "(^|\\/)(node_modules|dist|build|out|coverage|test-results|playwright-report|\\.next|\\.turbo|\\.expo|\\.vite|\\.cache|\\.husky\\/_)\\/?$|\\.DS_Store$|\\.tsbuildinfo$",
+      "flags": ""
+     },
+     "COMMANDS": {
+      "preflight": "run the phase preflight for <phase> (harness-bootstrap's reference/preflight.md); its escalations are Gate 1 cards",
+      "sweep": "the next unit: harness/sweep-<date> (harness-bootstrap's reference/sweep.md)",
+      "retro": "the next unit: harness/retro-<date> (node scripts/retro.mjs, then commit the digest)",
+      "hygiene": "the next unit: harness/hygiene-<date> (harness-bootstrap's reference/hygiene.md)",
+      "p3": "the next unit: harness/p3-batch-<date>, the hygiene unit's P3 batch alone (harness-bootstrap's reference/hygiene.md)",
+      "disk": "node ~/.agents/harness/machine-sweep/machine-sweep.mjs --apply-approved, in the background",
+      "worktrees": "git worktree remove <paths>, each once no registry row names it",
+      "proposals": "read <file>; route each proposal (T: a harness/<slug> unit, C: the next Gate 2 brief), then node scripts/harness-due.mjs --seen <week>"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "235a39c81f5bbb77f15215d5c7a0188280014818f847a7f66b21c137eef180b2",
+    "unparsed": [],
+    "first": 6
+   },
+   "19dcf665e253089fd5fe80cbfd0cd53f34e09a09f10b371273485c9864ce6564": {
+    "defaults": {
+     "MAIN": "main",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "REPORTS": {
+      "preflight": "docs/harness/reports/preflight-<phase>.md",
+      "sweep": "docs/harness/reports/sweep-<date>.md",
+      "retro": "docs/harness/reports/retro-<week>.md",
+      "hygiene": "docs/harness/reports/hygiene-<date>.md"
+     },
+     "PHASE_OF": {
+      "re": "^([A-Za-z]+-?\\d+)[-.]\\w",
+      "flags": ""
+     },
+     "CADENCE": {
+      "sweep": {
+       "days": 7,
+       "landings": 5
+      },
+      "retro": {
+       "days": 7,
+       "landings": null
+      },
+      "hygiene": {
+       "days": 14,
+       "landings": 5
+      }
+     },
+     "P3_AGE_DAYS": 14,
+     "DISK_MIN_GB": 25,
+     "WORKTREE_IDLE_HOURS": 6,
+     "REBUILDABLE": {
+      "re": "(^|\\/)(node_modules|dist|build|out|coverage|test-results|playwright-report|\\.next|\\.turbo|\\.expo|\\.vite|\\.cache|\\.husky\\/_)\\/?$|\\.DS_Store$|\\.tsbuildinfo$",
+      "flags": ""
+     },
+     "COMMANDS": {
+      "preflight": "run the phase preflight for <phase> (the phase-preflight skill); its escalations are Gate 1 cards",
+      "sweep": "the next unit: harness/sweep-<date> (the workstream-sweep skill)",
+      "retro": "the next unit: harness/retro-<date> (node scripts/retro.mjs, then commit the digest)",
+      "hygiene": "the next unit: harness/hygiene-<date> (the task-runner \u203a The hygiene unit)",
+      "p3": "the next unit: harness/p3-batch-<date>, the hygiene unit's P3 batch alone (the task-runner \u203a The hygiene unit)",
+      "disk": "node ~/.agents/harness/machine-sweep/machine-sweep.mjs --apply-approved, in the background",
+      "worktrees": "git worktree remove <paths>, each once no registry row names it",
+      "proposals": "read <file>; route each proposal (T: a harness/<slug> unit, C: the next Gate 2 brief), then node scripts/harness-due.mjs --seen <week>"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "d18bd1f7e95ac89d582ceb1a9434c768ada7350b985a1ed0c7da20114a81f455",
+    "unparsed": [],
+    "first": 5
+   },
+   "46ca3b56bafba765281270c7517cca580ff3a06a04a5ed39126cd7df89a218d6": {
+    "defaults": {
+     "MAIN": "main",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "REGISTRY": ".claude/registry.md",
+     "REPORTS": {
+      "preflight": "docs/harness/reports/preflight-<phase>.md",
+      "sweep": "docs/harness/reports/sweep-<date>.md",
+      "retro": "docs/harness/reports/retro-<week>.md",
+      "hygiene": "docs/harness/reports/hygiene-<date>.md"
+     },
+     "PHASE_OF": {
+      "re": "^([A-Za-z]+-?\\d+)[-.]\\w",
+      "flags": ""
+     },
+     "CADENCE": {
+      "sweep": {
+       "days": 7,
+       "landings": 5
+      },
+      "retro": {
+       "days": 7,
+       "landings": null
+      },
+      "hygiene": {
+       "days": 14,
+       "landings": 5
+      }
+     },
+     "STATE_DIR": "docs/plans",
+     "OWED_DAYS": 3,
+     "DIGEST_LINES": 5,
+     "LIVE_REF": null,
+     "SPLIT_LINES": 10000,
+     "DISK_MIN_GB": 10,
+     "WORKTREE_IDLE_HOURS": 6,
+     "REBUILDABLE": {
+      "re": "(^|\\/)(node_modules|dist|build|out|coverage|test-results|playwright-report|\\.next|\\.turbo|\\.expo|\\.vite|\\.cache|\\.husky\\/_)\\/?$|\\.DS_Store$|\\.tsbuildinfo$",
+      "flags": ""
+     },
+     "COMMANDS": {
+      "preflight": "run the phase preflight for <phase> (harness-bootstrap's reference/preflight.md); its escalations are Gate 1 cards",
+      "sweep": "once the product queue is empty: write the sweep report in the background (a Sonnet runner, harness-bootstrap's reference/sweep.md); it rides in the next unit's land commit",
+      "retro": "once the product queue is empty: node scripts/retro.mjs in the background; the report rides in the next unit's land commit",
+      "hygiene": "once the product queue is empty: write the hygiene report in the background (harness-bootstrap's reference/hygiene.md); it rides in the next unit's land commit",
+      "disk": "node ~/.agents/harness/machine-sweep/machine-sweep.mjs --apply-approved, in the background",
+      "worktrees": "git worktree remove <paths>, each once no registry row names it",
+      "inbox": "nothing to run, the run moves on to the next ready unit; the owner's answers resume <unit> through the runner (harness-bootstrap's reference/runner.md)",
+      "wait": "product units come first; a harness unit starts when none is, or on the owner's word (--owner)"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "c2451cbd28bc4a081267dd5faa698dc5bf8ce66c3e105a688ff6fa24f3cdefa0",
+    "unparsed": [],
+    "first": 13
+   },
+   "6f6cad8a13e0834c7cc6c314fd1e727649cb0ebf711051a7a9c2b705157fa4c5": {
+    "defaults": {
+     "MAIN": "main",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "REGISTRY": ".claude/registry.md",
+     "REPORTS": {
+      "preflight": "docs/harness/reports/preflight-<phase>.md",
+      "sweep": "docs/harness/reports/sweep-<date>.md",
+      "retro": "docs/harness/reports/retro-<week>.md",
+      "hygiene": "docs/harness/reports/hygiene-<date>.md"
+     },
+     "PHASE_OF": {
+      "re": "^([A-Za-z]+-?\\d+)[-.]\\w",
+      "flags": ""
+     },
+     "CADENCE": {
+      "sweep": {
+       "days": 7,
+       "landings": 5
+      },
+      "retro": {
+       "days": 7,
+       "landings": null
+      },
+      "hygiene": {
+       "days": 14,
+       "landings": 5
+      }
+     },
+     "STATE_DIR": "docs/plans",
+     "OWED_DAYS": 3,
+     "DIGEST_LINES": 20,
+     "VALVE_ITEMS": 10,
+     "VALVE_DAYS": 3,
+     "SPLIT_LINES": 10000,
+     "DISK_MIN_GB": 25,
+     "WORKTREE_IDLE_HOURS": 6,
+     "REBUILDABLE": {
+      "re": "(^|\\/)(node_modules|dist|build|out|coverage|test-results|playwright-report|\\.next|\\.turbo|\\.expo|\\.vite|\\.cache|\\.husky\\/_)\\/?$|\\.DS_Store$|\\.tsbuildinfo$",
+      "flags": ""
+     },
+     "COMMANDS": {
+      "preflight": "run the phase preflight for <phase> (harness-bootstrap's reference/preflight.md); its escalations are Gate 1 cards",
+      "sweep": "write the sweep report in the background (a Sonnet runner, harness-bootstrap's reference/sweep.md); it rides in the next unit's land commit",
+      "retro": "node scripts/retro.mjs in the background; the report rides in the next unit's land commit",
+      "hygiene": "write the hygiene report in the background (harness-bootstrap's reference/hygiene.md); it rides in the next unit's land commit",
+      "disk": "node ~/.agents/harness/machine-sweep/machine-sweep.mjs --apply-approved, in the background",
+      "worktrees": "git worktree remove <paths>, each once no registry row names it",
+      "inbox": "nothing to run, the run moves on to the next ready unit; the owner's answers resume <unit> through the runner (harness-bootstrap's reference/runner.md)"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "47a8ba85a5f5e52ce198fcda2755e6fd849342559216e811220400dc2b0f06ba",
+    "unparsed": [],
+    "first": 10
+   },
+   "a5cd0e2b87c614a6a6b687a3bc6c870e12957c684eedb63d9135da7be6ebad7b": {
+    "defaults": {
+     "MAIN": "main",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "REGISTRY": ".claude/registry.md",
+     "REPORTS": {
+      "preflight": "docs/harness/reports/preflight-<phase>.md",
+      "sweep": "docs/harness/reports/sweep-<date>.md",
+      "retro": "docs/harness/reports/retro-<week>.md",
+      "hygiene": "docs/harness/reports/hygiene-<date>.md"
+     },
+     "PHASE_OF": {
+      "re": "^([A-Za-z]+-?\\d+)[-.]\\w",
+      "flags": ""
+     },
+     "CADENCE": {
+      "sweep": {
+       "days": 7,
+       "landings": 5
+      },
+      "retro": {
+       "days": 7,
+       "landings": null
+      },
+      "hygiene": {
+       "days": 14,
+       "landings": 5
+      }
+     },
+     "P3_AGE_DAYS": 14,
+     "DISK_MIN_GB": 25,
+     "WORKTREE_IDLE_HOURS": 6,
+     "REBUILDABLE": {
+      "re": "(^|\\/)(node_modules|dist|build|out|coverage|test-results|playwright-report|\\.next|\\.turbo|\\.expo|\\.vite|\\.cache|\\.husky\\/_)\\/?$|\\.DS_Store$|\\.tsbuildinfo$",
+      "flags": ""
+     },
+     "COMMANDS": {
+      "preflight": "run the phase preflight for <phase> (harness-bootstrap's reference/preflight.md); its escalations are Gate 1 cards",
+      "sweep": "the next unit: harness/sweep-<date> (harness-bootstrap's reference/sweep.md)",
+      "retro": "the next unit: harness/retro-<date> (node scripts/retro.mjs, then commit the digest)",
+      "hygiene": "the next unit: harness/hygiene-<date> (harness-bootstrap's reference/hygiene.md)",
+      "p3": "the next unit: harness/p3-batch-<date>, the hygiene unit's P3 batch alone (harness-bootstrap's reference/hygiene.md)",
+      "disk": "node ~/.agents/harness/machine-sweep/machine-sweep.mjs --apply-approved, in the background",
+      "worktrees": "git worktree remove <paths>, each once no registry row names it",
+      "proposals": "read <file>; route each proposal (T: a harness/<slug> unit, C: the next Gate 2 brief), then node scripts/harness-due.mjs --seen <week>",
+      "inbox": "nothing to run, the run moves on to the next ready unit; the owner's answers resume <unit> through the runner (harness-bootstrap's reference/runner.md)"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "dad5a9d7eb087bd960db1b6a34e246e454ac893118dcd76340367e1b2f287e6e",
+    "unparsed": [],
+    "first": 9
+   },
+   "e5196544cec3fbebe9d6b31a009b0888dcaabc68985a99c7be9e4b460cbb497a": {
+    "defaults": {
+     "MAIN": "main",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "REGISTRY": ".claude/registry.md",
+     "REPORTS": {
+      "preflight": "docs/harness/reports/preflight-<phase>.md",
+      "sweep": "docs/harness/reports/sweep-<date>.md",
+      "retro": "docs/harness/reports/retro-<week>.md",
+      "hygiene": "docs/harness/reports/hygiene-<date>.md"
+     },
+     "PHASE_OF": {
+      "re": "^([A-Za-z]+-?\\d+)[-.]\\w",
+      "flags": ""
+     },
+     "CADENCE": {
+      "sweep": {
+       "days": 7,
+       "landings": 5
+      },
+      "retro": {
+       "days": 7,
+       "landings": null
+      },
+      "hygiene": {
+       "days": 14,
+       "landings": 5
+      }
+     },
+     "P3_AGE_DAYS": 14,
+     "DISK_MIN_GB": 25,
+     "WORKTREE_IDLE_HOURS": 6,
+     "REBUILDABLE": {
+      "re": "(^|\\/)(node_modules|dist|build|out|coverage|test-results|playwright-report|\\.next|\\.turbo|\\.expo|\\.vite|\\.cache|\\.husky\\/_)\\/?$|\\.DS_Store$|\\.tsbuildinfo$",
+      "flags": ""
+     },
+     "COMMANDS": {
+      "preflight": "run the phase preflight for <phase> (harness-bootstrap's reference/preflight.md); its escalations are Gate 1 cards",
+      "sweep": "the next unit: harness/sweep-<date> (harness-bootstrap's reference/sweep.md)",
+      "retro": "the next unit: harness/retro-<date> (node scripts/retro.mjs, then commit the digest)",
+      "hygiene": "the next unit: harness/hygiene-<date> (harness-bootstrap's reference/hygiene.md)",
+      "p3": "the next unit: harness/p3-batch-<date>, the hygiene unit's P3 batch alone (harness-bootstrap's reference/hygiene.md)",
+      "disk": "node ~/.agents/harness/machine-sweep/machine-sweep.mjs --apply-approved, in the background",
+      "worktrees": "git worktree remove <paths>, each once no registry row names it",
+      "proposals": "read <file>; route each proposal (T: a harness/<slug> unit, C: the next Gate 2 brief), then node scripts/harness-due.mjs --seen <week>",
+      "inbox": "nothing to run, the run moves on to the next ready unit; the owner's answers resume <unit> through the runner (harness-bootstrap's reference/runner.md)"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "074437518d9ba860d6aaa42474ca4346c7e4673720a53e5fd925d31c4cfbff5d",
+    "unparsed": [],
+    "first": 8
+   },
+   "e833c21848102a504a9191c297d37a09884ec9bb828af49c1b4da7242401d941": {
+    "defaults": {
+     "MAIN": "main",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "REGISTRY": ".claude/registry.md",
+     "REPORTS": {
+      "preflight": "docs/harness/reports/preflight-<phase>.md",
+      "sweep": "docs/harness/reports/sweep-<date>.md",
+      "retro": "docs/harness/reports/retro-<week>.md",
+      "hygiene": "docs/harness/reports/hygiene-<date>.md"
+     },
+     "PHASE_OF": {
+      "re": "^([A-Za-z]+-?\\d+)[-.]\\w",
+      "flags": ""
+     },
+     "CADENCE": {
+      "sweep": {
+       "days": 7,
+       "landings": 5
+      },
+      "retro": {
+       "days": 7,
+       "landings": null
+      },
+      "hygiene": {
+       "days": 14,
+       "landings": 5
+      }
+     },
+     "STATE_DIR": "docs/plans",
+     "OWED_DAYS": 3,
+     "DIGEST_LINES": 5,
+     "SPLIT_LINES": 10000,
+     "DISK_MIN_GB": 10,
+     "WORKTREE_IDLE_HOURS": 6,
+     "REBUILDABLE": {
+      "re": "(^|\\/)(node_modules|dist|build|out|coverage|test-results|playwright-report|\\.next|\\.turbo|\\.expo|\\.vite|\\.cache|\\.husky\\/_)\\/?$|\\.DS_Store$|\\.tsbuildinfo$",
+      "flags": ""
+     },
+     "COMMANDS": {
+      "preflight": "run the phase preflight for <phase> (harness-bootstrap's reference/preflight.md); its escalations are Gate 1 cards",
+      "sweep": "once the product queue is empty: write the sweep report in the background (a Sonnet runner, harness-bootstrap's reference/sweep.md); it rides in the next unit's land commit",
+      "retro": "once the product queue is empty: node scripts/retro.mjs in the background; the report rides in the next unit's land commit",
+      "hygiene": "once the product queue is empty: write the hygiene report in the background (harness-bootstrap's reference/hygiene.md); it rides in the next unit's land commit",
+      "disk": "node ~/.agents/harness/machine-sweep/machine-sweep.mjs --apply-approved, in the background",
+      "worktrees": "git worktree remove <paths>, each once no registry row names it",
+      "inbox": "nothing to run, the run moves on to the next ready unit; the owner's answers resume <unit> through the runner (harness-bootstrap's reference/runner.md)",
+      "wait": "product units come first; a harness unit starts when none is, or on the owner's word (--owner)"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "5d237236f7e7ffddef304447ed87b1051cf46b66d75e1363bb51aaf5304abdc6",
+    "unparsed": [],
+    "first": 11
+   }
+  },
+  "templates/scripts/lib/harness-host-core.mjs": {
+   "6bde98820f651b9b54a6006b7e01cb9ea9a81f2c01c3c7c6e7c09eed2832e264": {
+    "defaults": {
+     "MODELS_FILE": ".agents/harness-models.json",
+     "LOGIN": {
+      "codex": {
+       "command": "codex",
+       "args": [
+        "login",
+        "status"
+       ]
+      },
+      "claude": {
+       "command": "claude",
+       "args": [
+        "auth",
+        "status"
+       ]
+      }
+     },
+     "WRAPPERS": {
+      "codex": "scripts/codex-run.mjs",
+      "claude": "scripts/claude-run.mjs"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "e67f8f49b21b48b5e54030216ae2b768c17f5ec677437d60ac1f9d8435c43090",
+    "unparsed": [],
+    "first": 5
+   },
+   "aade71ad9216eb8b6b5500148cbda4844920127f1d7dfc4f4adedc39d3b7f03b": {
+    "defaults": {
+     "MODELS_FILE": ".agents/harness-models.json",
+     "LOGIN": {
+      "codex": {
+       "command": "codex",
+       "args": [
+        "login",
+        "status"
+       ]
+      },
+      "claude": {
+       "command": "claude",
+       "args": [
+        "auth",
+        "status"
+       ]
+      }
+     },
+     "WRAPPERS": {
+      "codex": "scripts/codex-run.mjs",
+      "claude": "scripts/claude-run.mjs"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "d98acfd6294e9c3059cf76021c361e2bc6c84320adaf79f834eefa992cc0f299",
+    "unparsed": [],
+    "first": 6
+   }
+  },
+  "templates/scripts/lib/intake-core.mjs": {
+   "10e4b4f9621bb123e16a111a057aff9e370dd1b030fdda52e28d55032ab4af93": {
+    "defaults": {
+     "STRAY": {
+      "re": "\\bTBD\\b|\\?\\?|\\bto be decided\\b",
+      "flags": "i"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "a3df3ddf70d224f55d398e5473e5338891eccdd418eda63c16b43b5efeb8cb1b",
+    "unparsed": [],
+    "first": 5
+   },
+   "efa802620f45b7bbfcf0e3ef755098b9140ad4d7165f90097ca313ac189fdf87": {
+    "defaults": {
+     "STRAY": {
+      "re": "\\bTBD\\b|\\?\\?|\\bto be decided\\b",
+      "flags": "i"
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "2d48c3a59a71d0aca6385893052283c4dc9fdc72d1a67dba70ed645d54fe5d71",
+    "unparsed": [],
+    "first": 6
+   }
+  },
+  "templates/scripts/lib/retro-core.mjs": {
+   "114b99614d43d02b127907c897d78897684519cfc8411bce96fe016bb0130d17": {
+    "defaults": {
+     "REPORTS_DIR": "docs/harness/reports",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "PLANS_DIR": "docs/plans",
+     "EXTRA_COLUMNS": {
+      "defects": "defects",
+      "missed": "missed by harness",
+      "friction": "friction"
+     },
+     "OUTLIER_X": 2,
+     "MIN_COHORT": 3,
+     "MIN_SHARE": 5,
+     "REWRITE_ALERT_PERCENT": 5,
+     "QUEUE_ALERT_DAYS": 14,
+     "STEP_WORDS": [
+      [
+       {
+        "re": "\\b8c\\b|claim",
+        "flags": "i"
+       },
+       "8c"
+      ],
+      [
+       {
+        "re": "\\b8b\\b|\\brecord\\b",
+        "flags": "i"
+       },
+       "8b"
+      ],
+      [
+       {
+        "re": "\\b8a\\b|docs? (?:sweep|update)",
+        "flags": "i"
+       },
+       "8a"
+      ],
+      [
+       {
+        "re": "\\blane a\\b|conformance",
+        "flags": "i"
+       },
+       "4"
+      ],
+      [
+       {
+        "re": "\\blive\\b|\\bwalk\\b",
+        "flags": "i"
+       },
+       "5"
+      ],
+      [
+       {
+        "re": "integrat",
+        "flags": "i"
+       },
+       "6"
+      ],
+      [
+       {
+        "re": "visual|screenshot",
+        "flags": "i"
+       },
+       "7"
+      ],
+      [
+       {
+        "re": "review|\\blane b\\b|blast|adversar|silent|security|test.analy|verify|\\bfix",
+        "flags": "i"
+       },
+       "8"
+      ],
+      [
+       {
+        "re": "\\bslice\\b|implement",
+        "flags": "i"
+       },
+       "2"
+      ],
+      [
+       {
+        "re": "\\bplan\\b|ground|investigat|research|explor",
+        "flags": "i"
+       },
+       "1"
+      ]
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "25a06fba9f16ea9558792bd6db05b23bd6fdd095b7eb8f2072ec4954b88cc2ac",
+    "unparsed": [],
+    "first": 5
+   },
+   "1da5eab5c8a68571bf68bad066117add09634a1dc771ab7cf409d97f2895fdc3": {
+    "defaults": {
+     "REPORTS_DIR": "docs/harness/reports",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "PLANS_DIR": "docs/plans",
+     "STATUS_COLUMNS": [
+      "status"
+     ],
+     "STATUS_WORDS": {
+      "open": [
+       "open"
+      ],
+      "scheduled": [
+       "scheduled"
+      ],
+      "fixed": [
+       "fixed"
+      ],
+      "dropped": [
+       "dropped"
+      ]
+     },
+     "SEVERITY_COLUMNS": [
+      "sev",
+      "priority"
+     ],
+     "FILED_AT": null,
+     "EXTRA_COLUMNS": {
+      "defects": "defects",
+      "missed": "missed by harness",
+      "friction": "friction",
+      "deliverable": "deliverable"
+     },
+     "OUTLIER_X": 2,
+     "MIN_COHORT": 3,
+     "MIN_SHARE": 5,
+     "REWRITE_ALERT_PERCENT": 5,
+     "QUEUE_ALERT_DAYS": 14,
+     "STEP_WORDS": [
+      [
+       {
+        "re": "\\b8c\\b|claim",
+        "flags": "i"
+       },
+       "8c"
+      ],
+      [
+       {
+        "re": "\\b8b\\b|\\brecord\\b",
+        "flags": "i"
+       },
+       "8b"
+      ],
+      [
+       {
+        "re": "\\b8a\\b|docs? (?:sweep|update)",
+        "flags": "i"
+       },
+       "8a"
+      ],
+      [
+       {
+        "re": "\\blane a\\b|conformance",
+        "flags": "i"
+       },
+       "4"
+      ],
+      [
+       {
+        "re": "\\blive\\b|\\bwalk\\b",
+        "flags": "i"
+       },
+       "5"
+      ],
+      [
+       {
+        "re": "integrat",
+        "flags": "i"
+       },
+       "6"
+      ],
+      [
+       {
+        "re": "visual|screenshot",
+        "flags": "i"
+       },
+       "7"
+      ],
+      [
+       {
+        "re": "review|\\blane b\\b|blast|adversar|silent|security|test.analy|verify|\\bfix",
+        "flags": "i"
+       },
+       "8"
+      ],
+      [
+       {
+        "re": "\\bslice\\b|implement",
+        "flags": "i"
+       },
+       "2"
+      ],
+      [
+       {
+        "re": "\\bplan\\b|ground|investigat|research|explor",
+        "flags": "i"
+       },
+       "1"
+      ]
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "28befd8e996006cfe308ee2eb71f8a7ed7482fdd120209341bf85ee799ae6a3a",
+    "unparsed": [],
+    "first": 10
+   },
+   "20fb5deaf05050a25fe3a21de011d962e11b2e10bc7fb50d3a8b9980228921ac": {
+    "defaults": {
+     "REPORTS_DIR": "docs/harness/reports",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "PLANS_DIR": "docs/plans",
+     "STATUS_COLUMNS": [
+      "status"
+     ],
+     "STATUS_WORDS": {
+      "open": [
+       "open"
+      ],
+      "scheduled": [
+       "scheduled"
+      ],
+      "fixed": [
+       "fixed"
+      ],
+      "dropped": [
+       "dropped"
+      ]
+     },
+     "SEVERITY_COLUMNS": [
+      "sev",
+      "priority"
+     ],
+     "FILED_AT": null,
+     "EXTRA_COLUMNS": {
+      "defects": "defects",
+      "missed": "missed by harness",
+      "friction": "friction",
+      "deliverable": "deliverable"
+     },
+     "OUTLIER_X": 2,
+     "MIN_COHORT": 3,
+     "MIN_SHARE": 5,
+     "REWRITE_ALERT_PERCENT": 5,
+     "QUEUE_ALERT_DAYS": 14,
+     "STEP_WORDS": [
+      [
+       {
+        "re": "\\b8c\\b|claim",
+        "flags": "i"
+       },
+       "8c"
+      ],
+      [
+       {
+        "re": "\\b8b\\b|\\brecord\\b",
+        "flags": "i"
+       },
+       "8b"
+      ],
+      [
+       {
+        "re": "\\b8a\\b|docs? (?:sweep|update)",
+        "flags": "i"
+       },
+       "8a"
+      ],
+      [
+       {
+        "re": "\\blane a\\b|conformance",
+        "flags": "i"
+       },
+       "4"
+      ],
+      [
+       {
+        "re": "\\blive\\b|\\bwalk\\b",
+        "flags": "i"
+       },
+       "5"
+      ],
+      [
+       {
+        "re": "integrat",
+        "flags": "i"
+       },
+       "6"
+      ],
+      [
+       {
+        "re": "visual|screenshot",
+        "flags": "i"
+       },
+       "7"
+      ],
+      [
+       {
+        "re": "review|\\blane b\\b|blast|adversar|silent|security|test.analy|verify|\\bfix",
+        "flags": "i"
+       },
+       "8"
+      ],
+      [
+       {
+        "re": "\\bslice\\b|implement",
+        "flags": "i"
+       },
+       "2"
+      ],
+      [
+       {
+        "re": "\\bplan\\b|ground|investigat|research|explor",
+        "flags": "i"
+       },
+       "1"
+      ]
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "c9e87f69d697d30c1250b353e40b1527fdf78b06e2c48de952cd96161c47f544",
+    "unparsed": [],
+    "first": 12
+   },
+   "35586ad8b6fe2d952f30fad05967ece2d600b820254681d310378430edfa91b2": {
+    "defaults": {
+     "REPORTS_DIR": "docs/harness/reports",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "PLANS_DIR": "docs/plans",
+     "STATUS_COLUMNS": [
+      "status"
+     ],
+     "STATUS_WORDS": {
+      "open": [
+       "open"
+      ],
+      "scheduled": [
+       "scheduled"
+      ],
+      "fixed": [
+       "fixed"
+      ],
+      "dropped": [
+       "dropped"
+      ]
+     },
+     "SEVERITY_COLUMNS": [
+      "sev",
+      "priority"
+     ],
+     "FILED_AT": null,
+     "EXTRA_COLUMNS": {
+      "defects": "defects",
+      "missed": "missed by harness",
+      "friction": "friction",
+      "deliverable": "deliverable"
+     },
+     "OUTLIER_X": 2,
+     "MIN_COHORT": 3,
+     "MIN_SHARE": 5,
+     "REWRITE_ALERT_PERCENT": 5,
+     "QUEUE_ALERT_DAYS": 14,
+     "FLAKE_DAYS": 7,
+     "FLAKE_MIN": 3,
+     "STEP_WORDS": [
+      [
+       {
+        "re": "\\b8d\\b|full verify",
+        "flags": "i"
+       },
+       "8d"
+      ],
+      [
+       {
+        "re": "\\b8c\\b|claim",
+        "flags": "i"
+       },
+       "8c"
+      ],
+      [
+       {
+        "re": "\\b8b\\b|\\brecord\\b",
+        "flags": "i"
+       },
+       "8b"
+      ],
+      [
+       {
+        "re": "\\b8a\\b|docs? (?:sweep|update)",
+        "flags": "i"
+       },
+       "8a"
+      ],
+      [
+       {
+        "re": "\\blane a\\b|conformance",
+        "flags": "i"
+       },
+       "4"
+      ],
+      [
+       {
+        "re": "\\blive\\b|\\bwalk\\b",
+        "flags": "i"
+       },
+       "5"
+      ],
+      [
+       {
+        "re": "integrat",
+        "flags": "i"
+       },
+       "6"
+      ],
+      [
+       {
+        "re": "visual|screenshot",
+        "flags": "i"
+       },
+       "7"
+      ],
+      [
+       {
+        "re": "review|\\blane b\\b|blast|adversar|silent|security|test.analy|verify|\\bfix",
+        "flags": "i"
+       },
+       "8"
+      ],
+      [
+       {
+        "re": "\\bslice\\b|implement",
+        "flags": "i"
+       },
+       "2"
+      ],
+      [
+       {
+        "re": "\\bplan\\b|ground|investigat|research|explor",
+        "flags": "i"
+       },
+       "1"
+      ]
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "e2c3bcb8dca9be929913ef13334aad85e8f58dc32667bdf36d796a33309bb46c",
+    "unparsed": [],
+    "first": 13
+   },
+   "467d6b1219cfba7f386d792c300a66e23d48a5454691c16dee3076467595a946": {
+    "defaults": {
+     "REPORTS_DIR": "docs/harness/reports",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "PLANS_DIR": "docs/plans",
+     "EXTRA_COLUMNS": {
+      "defects": "defects",
+      "missed": "missed by harness",
+      "friction": "friction"
+     },
+     "OUTLIER_X": 2,
+     "MIN_COHORT": 3,
+     "MIN_SHARE": 5,
+     "REWRITE_ALERT_PERCENT": 5,
+     "QUEUE_ALERT_DAYS": 14,
+     "STEP_WORDS": [
+      [
+       {
+        "re": "\\b8c\\b|claim",
+        "flags": "i"
+       },
+       "8c"
+      ],
+      [
+       {
+        "re": "\\b8b\\b|\\brecord\\b",
+        "flags": "i"
+       },
+       "8b"
+      ],
+      [
+       {
+        "re": "\\b8a\\b|docs? (?:sweep|update)",
+        "flags": "i"
+       },
+       "8a"
+      ],
+      [
+       {
+        "re": "\\blane a\\b|conformance",
+        "flags": "i"
+       },
+       "4"
+      ],
+      [
+       {
+        "re": "\\blive\\b|\\bwalk\\b",
+        "flags": "i"
+       },
+       "5"
+      ],
+      [
+       {
+        "re": "integrat",
+        "flags": "i"
+       },
+       "6"
+      ],
+      [
+       {
+        "re": "visual|screenshot",
+        "flags": "i"
+       },
+       "7"
+      ],
+      [
+       {
+        "re": "review|\\blane b\\b|blast|adversar|silent|security|test.analy|verify|\\bfix",
+        "flags": "i"
+       },
+       "8"
+      ],
+      [
+       {
+        "re": "\\bslice\\b|implement",
+        "flags": "i"
+       },
+       "2"
+      ],
+      [
+       {
+        "re": "\\bplan\\b|ground|investigat|research|explor",
+        "flags": "i"
+       },
+       "1"
+      ]
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "48d2ffb34966f1cfb005bbce8599e01b59dee7a29a69833abceca6a3980742b4",
+    "unparsed": [],
+    "first": 5
+   },
+   "847bad7e85d5b23f08e7104b5798ebfc5f07e3ff0a5a1467489507668fefaef2": {
+    "defaults": {
+     "REPORTS_DIR": "docs/harness/reports",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "PLANS_DIR": "docs/plans",
+     "STATUS_COLUMNS": [
+      "status"
+     ],
+     "STATUS_WORDS": {
+      "open": [
+       "open"
+      ],
+      "scheduled": [
+       "scheduled"
+      ],
+      "fixed": [
+       "fixed"
+      ],
+      "dropped": [
+       "dropped"
+      ]
+     },
+     "SEVERITY_COLUMNS": [
+      "sev",
+      "priority"
+     ],
+     "FILED_AT": null,
+     "EXTRA_COLUMNS": {
+      "defects": "defects",
+      "missed": "missed by harness",
+      "friction": "friction"
+     },
+     "OUTLIER_X": 2,
+     "MIN_COHORT": 3,
+     "MIN_SHARE": 5,
+     "REWRITE_ALERT_PERCENT": 5,
+     "QUEUE_ALERT_DAYS": 14,
+     "STEP_WORDS": [
+      [
+       {
+        "re": "\\b8c\\b|claim",
+        "flags": "i"
+       },
+       "8c"
+      ],
+      [
+       {
+        "re": "\\b8b\\b|\\brecord\\b",
+        "flags": "i"
+       },
+       "8b"
+      ],
+      [
+       {
+        "re": "\\b8a\\b|docs? (?:sweep|update)",
+        "flags": "i"
+       },
+       "8a"
+      ],
+      [
+       {
+        "re": "\\blane a\\b|conformance",
+        "flags": "i"
+       },
+       "4"
+      ],
+      [
+       {
+        "re": "\\blive\\b|\\bwalk\\b",
+        "flags": "i"
+       },
+       "5"
+      ],
+      [
+       {
+        "re": "integrat",
+        "flags": "i"
+       },
+       "6"
+      ],
+      [
+       {
+        "re": "visual|screenshot",
+        "flags": "i"
+       },
+       "7"
+      ],
+      [
+       {
+        "re": "review|\\blane b\\b|blast|adversar|silent|security|test.analy|verify|\\bfix",
+        "flags": "i"
+       },
+       "8"
+      ],
+      [
+       {
+        "re": "\\bslice\\b|implement",
+        "flags": "i"
+       },
+       "2"
+      ],
+      [
+       {
+        "re": "\\bplan\\b|ground|investigat|research|explor",
+        "flags": "i"
+       },
+       "1"
+      ]
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "413222b345e7b59013eb90a2af4e422ddff071d06bd979947d4e7e17a0106de9",
+    "unparsed": [],
+    "first": 6
+   },
+   "879588588c81a8a4429cfbc021fe5bcd9814551cb38ddc522a395b2363cadf94": {
+    "defaults": {
+     "REPORTS_DIR": "docs/harness/reports",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "PLANS_DIR": "docs/plans",
+     "EXTRA_COLUMNS": {
+      "defects": "defects",
+      "missed": "missed by harness",
+      "friction": "friction"
+     },
+     "OUTLIER_X": 2,
+     "MIN_COHORT": 3,
+     "MIN_SHARE": 5,
+     "REWRITE_ALERT_PERCENT": 5,
+     "QUEUE_ALERT_DAYS": 14,
+     "STEP_WORDS": [
+      [
+       {
+        "re": "\\b8c\\b|claim",
+        "flags": "i"
+       },
+       "8c"
+      ],
+      [
+       {
+        "re": "\\b8b\\b|\\brecord\\b",
+        "flags": "i"
+       },
+       "8b"
+      ],
+      [
+       {
+        "re": "\\b8a\\b|docs? (?:sweep|update)",
+        "flags": "i"
+       },
+       "8a"
+      ],
+      [
+       {
+        "re": "\\blane a\\b|conformance",
+        "flags": "i"
+       },
+       "4"
+      ],
+      [
+       {
+        "re": "\\blive\\b|\\bwalk\\b",
+        "flags": "i"
+       },
+       "5"
+      ],
+      [
+       {
+        "re": "integrat",
+        "flags": "i"
+       },
+       "6"
+      ],
+      [
+       {
+        "re": "visual|screenshot",
+        "flags": "i"
+       },
+       "7"
+      ],
+      [
+       {
+        "re": "review|\\blane b\\b|blast|adversar|silent|security|test.analy|verify|\\bfix",
+        "flags": "i"
+       },
+       "8"
+      ],
+      [
+       {
+        "re": "\\bslice\\b|implement",
+        "flags": "i"
+       },
+       "2"
+      ],
+      [
+       {
+        "re": "\\bplan\\b|ground|investigat|research|explor",
+        "flags": "i"
+       },
+       "1"
+      ]
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "0ebf03fdeab5a26b3cc797f23ca4824604c221bd1d538b95ed3c3aa618857a4a",
+    "unparsed": [],
+    "first": 5
+   },
+   "95151ee138913cfffeceb564a61238d13436c385b400702db5aa627fe69150a8": {
+    "defaults": {
+     "REPORTS_DIR": "docs/harness/reports",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "PLANS_DIR": "docs/plans",
+     "STATUS_COLUMNS": [
+      "status"
+     ],
+     "STATUS_WORDS": {
+      "open": [
+       "open"
+      ],
+      "scheduled": [
+       "scheduled"
+      ],
+      "fixed": [
+       "fixed"
+      ],
+      "dropped": [
+       "dropped"
+      ]
+     },
+     "SEVERITY_COLUMNS": [
+      "sev",
+      "priority"
+     ],
+     "FILED_AT": null,
+     "EXTRA_COLUMNS": {
+      "defects": "defects",
+      "missed": "missed by harness",
+      "friction": "friction",
+      "deliverable": "deliverable"
+     },
+     "OUTLIER_X": 2,
+     "MIN_COHORT": 3,
+     "MIN_SHARE": 5,
+     "REWRITE_ALERT_PERCENT": 5,
+     "QUEUE_ALERT_DAYS": 14,
+     "STEP_WORDS": [
+      [
+       {
+        "re": "\\b8c\\b|claim",
+        "flags": "i"
+       },
+       "8c"
+      ],
+      [
+       {
+        "re": "\\b8b\\b|\\brecord\\b",
+        "flags": "i"
+       },
+       "8b"
+      ],
+      [
+       {
+        "re": "\\b8a\\b|docs? (?:sweep|update)",
+        "flags": "i"
+       },
+       "8a"
+      ],
+      [
+       {
+        "re": "\\blane a\\b|conformance",
+        "flags": "i"
+       },
+       "4"
+      ],
+      [
+       {
+        "re": "\\blive\\b|\\bwalk\\b",
+        "flags": "i"
+       },
+       "5"
+      ],
+      [
+       {
+        "re": "integrat",
+        "flags": "i"
+       },
+       "6"
+      ],
+      [
+       {
+        "re": "visual|screenshot",
+        "flags": "i"
+       },
+       "7"
+      ],
+      [
+       {
+        "re": "review|\\blane b\\b|blast|adversar|silent|security|test.analy|verify|\\bfix",
+        "flags": "i"
+       },
+       "8"
+      ],
+      [
+       {
+        "re": "\\bslice\\b|implement",
+        "flags": "i"
+       },
+       "2"
+      ],
+      [
+       {
+        "re": "\\bplan\\b|ground|investigat|research|explor",
+        "flags": "i"
+       },
+       "1"
+      ]
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "eaa3b2181e803432044b554a05442670a97242fc305c98a1038ddb3715908e4e",
+    "unparsed": [],
+    "first": 9
+   },
+   "fc2752e4dba62802c3e2dc43adeba171b59fcf428f0606e604c6ed84ff61b513": {
+    "defaults": {
+     "REPORTS_DIR": "docs/harness/reports",
+     "LOG": "docs/harness/log.md",
+     "FOLLOW_UPS": "docs/harness/follow-ups.md",
+     "PLANS_DIR": "docs/plans",
+     "STATUS_COLUMNS": [
+      "status"
+     ],
+     "STATUS_WORDS": {
+      "open": [
+       "open"
+      ],
+      "scheduled": [
+       "scheduled"
+      ],
+      "fixed": [
+       "fixed"
+      ],
+      "dropped": [
+       "dropped"
+      ]
+     },
+     "SEVERITY_COLUMNS": [
+      "sev",
+      "priority"
+     ],
+     "FILED_AT": null,
+     "EXTRA_COLUMNS": {
+      "defects": "defects",
+      "missed": "missed by harness",
+      "friction": "friction"
+     },
+     "OUTLIER_X": 2,
+     "MIN_COHORT": 3,
+     "MIN_SHARE": 5,
+     "REWRITE_ALERT_PERCENT": 5,
+     "QUEUE_ALERT_DAYS": 14,
+     "STEP_WORDS": [
+      [
+       {
+        "re": "\\b8c\\b|claim",
+        "flags": "i"
+       },
+       "8c"
+      ],
+      [
+       {
+        "re": "\\b8b\\b|\\brecord\\b",
+        "flags": "i"
+       },
+       "8b"
+      ],
+      [
+       {
+        "re": "\\b8a\\b|docs? (?:sweep|update)",
+        "flags": "i"
+       },
+       "8a"
+      ],
+      [
+       {
+        "re": "\\blane a\\b|conformance",
+        "flags": "i"
+       },
+       "4"
+      ],
+      [
+       {
+        "re": "\\blive\\b|\\bwalk\\b",
+        "flags": "i"
+       },
+       "5"
+      ],
+      [
+       {
+        "re": "integrat",
+        "flags": "i"
+       },
+       "6"
+      ],
+      [
+       {
+        "re": "visual|screenshot",
+        "flags": "i"
+       },
+       "7"
+      ],
+      [
+       {
+        "re": "review|\\blane b\\b|blast|adversar|silent|security|test.analy|verify|\\bfix",
+        "flags": "i"
+       },
+       "8"
+      ],
+      [
+       {
+        "re": "\\bslice\\b|implement",
+        "flags": "i"
+       },
+       "2"
+      ],
+      [
+       {
+        "re": "\\bplan\\b|ground|investigat|research|explor",
+        "flags": "i"
+       },
+       "1"
+      ]
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "7d5be0d07f85b3ec873348c8837c66589a379cbe085c0358307cb29335c1667b",
+    "unparsed": [],
+    "first": 8
+   }
+  },
+  "templates/scripts/lib/retro-gather.mjs": {
+   "36964515f3f2674cc93da8a72fceca166c01f4713cf7d87bb16c4e1d35e95a75": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "36964515f3f2674cc93da8a72fceca166c01f4713cf7d87bb16c4e1d35e95a75",
+    "unparsed": [],
+    "first": 13
+   },
+   "4102bf368554391ba9b3c4fd69fbfed212346ae1b94b525457383587eef8794e": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "4102bf368554391ba9b3c4fd69fbfed212346ae1b94b525457383587eef8794e",
+    "unparsed": [],
+    "first": 5
+   },
+   "5cec5719bb93c17a89c2d563748c591bbab6660613508a4604049a55d80d5ac1": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "5cec5719bb93c17a89c2d563748c591bbab6660613508a4604049a55d80d5ac1",
+    "unparsed": [],
+    "first": 6
+   },
+   "6395023ed8a282f7dc3fbeaa816ffe240ce51467cb446fa63566e8ab037fbcd3": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "6395023ed8a282f7dc3fbeaa816ffe240ce51467cb446fa63566e8ab037fbcd3",
+    "unparsed": [],
+    "first": 10
+   },
+   "827b5337c50b10e986f90f7c7feb9e78526f162d7d3a6ab4197669514ba873fd": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "827b5337c50b10e986f90f7c7feb9e78526f162d7d3a6ab4197669514ba873fd",
+    "unparsed": [],
+    "first": 5
+   },
+   "b6ae63970e26df07589a330fd890daa174b34dd9f38ac8bf5f5033dca8796797": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "b6ae63970e26df07589a330fd890daa174b34dd9f38ac8bf5f5033dca8796797",
+    "unparsed": [],
+    "first": 12
+   },
+   "f3b4c84261999e998e02bcdfcf1d0a77b4cf145254ae244bed77cdeedb8fd40a": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "f3b4c84261999e998e02bcdfcf1d0a77b4cf145254ae244bed77cdeedb8fd40a",
+    "unparsed": [],
+    "first": 8
+   }
+  },
+  "templates/scripts/lib/review-gate-core.mjs": {
+   "51d340b44bff3d62f75369147a5b220a8c5c08e4117d5622ff67944459bac98a": {
+    "defaults": {
+     "CRITICAL": [],
+     "NON_PRODUCTION": [
+      {
+       "re": "\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^docs\\/",
+       "flags": ""
+      },
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e|fixtures)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "TESTS": [
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "INSTRUCTIONS": [
+      {
+       "re": "(^|\\/)(AGENTS|CLAUDE)\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^\\.(claude|agents|codex|zcode)\\/",
+       "flags": ""
+      }
+     ],
+     "HARNESS": [
+      {
+       "re": "(^|\\/)(AGENTS|CLAUDE)\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^\\.(claude|agents|codex|zcode)\\/",
+       "flags": ""
+      },
+      {
+       "re": "^\\.githooks\\/",
+       "flags": ""
+      }
+     ],
+     "TRIGGERS": {
+      "security-reviewer": [
+       {
+        "re": "auth|session|token|crypto|permission|rbac|tenant|webhook|public",
+        "flags": "i"
+       }
+      ],
+      "silent-failure-hunter": [
+       {
+        "re": "payment|billing|money|settle|ledger|invoice|refund|webhook|queue|job|notif",
+        "flags": "i"
+       }
+      ],
+      "database-reviewer": [
+       {
+        "re": "(^|\\/)migrations?\\/",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)drizzle\\/",
+        "flags": "i"
+       },
+       {
+        "re": "\\.sql$",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)schema\\.(ts|js|prisma|sql)$",
+        "flags": "i"
+       }
+      ]
+     },
+     "FIX_LINES": 40,
+     "GUARDS": [
+      {
+       "re": "^(AGENTS|CLAUDE)\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^\\.githooks\\/",
+       "flags": ""
+      },
+      {
+       "re": "^\\.claude\\/(settings(\\.local)?\\.json|hooks\\/|agents\\/)",
+       "flags": ""
+      },
+      {
+       "re": "^\\.codex\\/(hooks\\.json|config\\.toml|agents\\/)",
+       "flags": ""
+      },
+      {
+       "re": "^\\.agents\\/(harness-manifest\\.json|harness-models\\.json|skills\\/task-runner\\/)",
+       "flags": ""
+      },
+      {
+       "re": "^\\.claude\\/skills\\/task-runner(\\/|$)",
+       "flags": ""
+      },
+      {
+       "re": "^scripts\\/(run-gates\\.sh|run-counted\\.mjs|review-gate\\.mjs|check-agent-docs\\.mjs|codex-run\\.mjs|claude-run\\.mjs)$",
+       "flags": ""
+      },
+      {
+       "re": "^scripts\\/lib\\/(run-counted-core|review-gate-core|snapshot-tree|run-sources|unit-cost-core|unit-step-core|harness-host-core|codex-run-core|claude-run-core)\\.mjs$",
+       "flags": ""
+      }
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "184edbcdab70be8fd58629968fa91b7e967e8e006b2febebc8d39154e29d9670",
+    "unparsed": [],
+    "first": 10
+   },
+   "864a547b5727b0dc366220ac2b325cc24f02c011ae0e94d4d514830423d6153d": {
+    "defaults": {
+     "CRITICAL": [],
+     "NON_PRODUCTION": [
+      {
+       "re": "\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^docs\\/",
+       "flags": ""
+      },
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e|fixtures)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "TESTS": [
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "TRIGGERS": {
+      "security-reviewer": [
+       {
+        "re": "auth|session|token|crypto|permission|rbac|tenant|webhook|public",
+        "flags": "i"
+       }
+      ],
+      "silent-failure-hunter": [
+       {
+        "re": "payment|billing|money|settle|ledger|invoice|refund|webhook|queue|job|notif",
+        "flags": "i"
+       }
+      ],
+      "database-reviewer": [
+       {
+        "re": "(^|\\/)migrations?\\/",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)drizzle\\/",
+        "flags": "i"
+       },
+       {
+        "re": "\\.sql$",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)schema\\.(ts|js|prisma|sql)$",
+        "flags": "i"
+       }
+      ]
+     },
+     "FIX_LINES": 40
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "5a9aa24a777dd50def2f220f85ef4399dfa203d6757f1cb0f6b08a3728f1978b",
+    "unparsed": [],
+    "first": 4
+   },
+   "97f7a57654dfd41333334183bebbdb4894e3d02831dd0261ed5bd7abcd0ae3d6": {
+    "defaults": {
+     "CRITICAL": [],
+     "NON_PRODUCTION": [
+      {
+       "re": "\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^docs\\/",
+       "flags": ""
+      },
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e|fixtures)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "TESTS": [
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "INSTRUCTIONS": [
+      {
+       "re": "(^|\\/)(AGENTS|CLAUDE)\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^\\.(claude|agents|codex|zcode)\\/",
+       "flags": ""
+      }
+     ],
+     "HARNESS": [
+      {
+       "re": "(^|\\/)(AGENTS|CLAUDE)\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^\\.(claude|agents|codex|zcode)\\/",
+       "flags": ""
+      },
+      {
+       "re": "^\\.githooks\\/",
+       "flags": ""
+      }
+     ],
+     "TRIGGERS": {
+      "security-reviewer": [
+       {
+        "re": "auth|session|token|crypto|permission|rbac|tenant|webhook|public",
+        "flags": "i"
+       }
+      ],
+      "silent-failure-hunter": [
+       {
+        "re": "payment|billing|money|settle|ledger|invoice|refund|webhook|queue|job|notif",
+        "flags": "i"
+       }
+      ],
+      "database-reviewer": [
+       {
+        "re": "(^|\\/)migrations?\\/",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)drizzle\\/",
+        "flags": "i"
+       },
+       {
+        "re": "\\.sql$",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)schema\\.(ts|js|prisma|sql)$",
+        "flags": "i"
+       }
+      ]
+     },
+     "FIX_LINES": 40,
+     "NOTES": "docs/harness/upstream-notes.md",
+     "GUARDS": [
+      {
+       "re": "^(AGENTS|CLAUDE)\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^\\.githooks\\/",
+       "flags": ""
+      },
+      {
+       "re": "^\\.claude\\/(settings(\\.local)?\\.json|hooks\\/|agents\\/)",
+       "flags": ""
+      },
+      {
+       "re": "^\\.codex\\/(hooks\\.json|config\\.toml|agents\\/)",
+       "flags": ""
+      },
+      {
+       "re": "^\\.agents\\/(harness-manifest\\.json|harness-models\\.json|skills\\/task-runner\\/)",
+       "flags": ""
+      },
+      {
+       "re": "^\\.claude\\/skills\\/task-runner(\\/|$)",
+       "flags": ""
+      },
+      {
+       "re": "^scripts\\/(run-gates\\.sh|run-counted\\.mjs|review-gate\\.mjs|check-agent-docs\\.mjs|codex-run\\.mjs|claude-run\\.mjs)$",
+       "flags": ""
+      },
+      {
+       "re": "^scripts\\/lib\\/(run-counted-core|review-gate-core|snapshot-tree|run-sources|unit-cost-core|unit-step-core|harness-host-core|codex-run-core|claude-run-core)\\.mjs$",
+       "flags": ""
+      }
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "559ada2933bc8ed1ee12c96a44595027bfd306efd1ae644a78ccc56e97365d0c",
+    "unparsed": [],
+    "first": 13
+   },
+   "a063479626e807661998323bf3d2481e2a6b27dd158ddd1c430b47a1f87490e4": {
+    "defaults": {
+     "CRITICAL": [],
+     "NON_PRODUCTION": [
+      {
+       "re": "\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^docs\\/",
+       "flags": ""
+      },
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e|fixtures)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "TESTS": [
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "INSTRUCTIONS": [
+      {
+       "re": "(^|\\/)(AGENTS|CLAUDE)\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^\\.(claude|agents|codex|zcode)\\/",
+       "flags": ""
+      }
+     ],
+     "HARNESS": [
+      {
+       "re": "(^|\\/)(AGENTS|CLAUDE)\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^\\.(claude|agents|codex|zcode)\\/",
+       "flags": ""
+      },
+      {
+       "re": "^\\.githooks\\/",
+       "flags": ""
+      }
+     ],
+     "TRIGGERS": {
+      "security-reviewer": [
+       {
+        "re": "auth|session|token|crypto|permission|rbac|tenant|webhook|public",
+        "flags": "i"
+       }
+      ],
+      "silent-failure-hunter": [
+       {
+        "re": "payment|billing|money|settle|ledger|invoice|refund|webhook|queue|job|notif",
+        "flags": "i"
+       }
+      ],
+      "database-reviewer": [
+       {
+        "re": "(^|\\/)migrations?\\/",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)drizzle\\/",
+        "flags": "i"
+       },
+       {
+        "re": "\\.sql$",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)schema\\.(ts|js|prisma|sql)$",
+        "flags": "i"
+       }
+      ]
+     },
+     "FIX_LINES": 40,
+     "GUARDS": [
+      {
+       "re": "^(AGENTS|CLAUDE)\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^\\.githooks\\/",
+       "flags": ""
+      },
+      {
+       "re": "^\\.claude\\/(settings(\\.local)?\\.json|hooks\\/|agents\\/)",
+       "flags": ""
+      },
+      {
+       "re": "^\\.codex\\/(hooks\\.json|config\\.toml|agents\\/)",
+       "flags": ""
+      },
+      {
+       "re": "^\\.agents\\/(harness-manifest\\.json|harness-models\\.json|skills\\/task-runner\\/)",
+       "flags": ""
+      },
+      {
+       "re": "^\\.claude\\/skills\\/task-runner(\\/|$)",
+       "flags": ""
+      },
+      {
+       "re": "^scripts\\/(run-gates\\.sh|run-counted\\.mjs|review-gate\\.mjs|check-agent-docs\\.mjs|codex-run\\.mjs|claude-run\\.mjs)$",
+       "flags": ""
+      },
+      {
+       "re": "^scripts\\/lib\\/(run-counted-core|review-gate-core|snapshot-tree|run-sources|unit-cost-core|unit-step-core|harness-host-core|codex-run-core|claude-run-core)\\.mjs$",
+       "flags": ""
+      }
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "b4167e7aad2ecd701c9f0593ad0b0cbc4740773747f078b268dd27e72994320d",
+    "unparsed": [],
+    "first": 12
+   },
+   "c848bde745f5bfe4853e82744296fc81108765d931704eba3805b44ae3669da4": {
+    "defaults": {
+     "CRITICAL": [],
+     "NON_PRODUCTION": [
+      {
+       "re": "\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^docs\\/",
+       "flags": ""
+      },
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e|fixtures)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "TESTS": [
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "INSTRUCTIONS": [
+      {
+       "re": "(^|\\/)(AGENTS|CLAUDE)\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^\\.(claude|agents|codex|zcode)\\/",
+       "flags": ""
+      }
+     ],
+     "HARNESS": [
+      {
+       "re": "(^|\\/)(AGENTS|CLAUDE)\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^\\.(claude|agents|codex|zcode)\\/",
+       "flags": ""
+      },
+      {
+       "re": "^\\.githooks\\/",
+       "flags": ""
+      }
+     ],
+     "TRIGGERS": {
+      "security-reviewer": [
+       {
+        "re": "auth|session|token|crypto|permission|rbac|tenant|webhook|public",
+        "flags": "i"
+       }
+      ],
+      "silent-failure-hunter": [
+       {
+        "re": "payment|billing|money|settle|ledger|invoice|refund|webhook|queue|job|notif",
+        "flags": "i"
+       }
+      ],
+      "database-reviewer": [
+       {
+        "re": "(^|\\/)migrations?\\/",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)drizzle\\/",
+        "flags": "i"
+       },
+       {
+        "re": "\\.sql$",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)schema\\.(ts|js|prisma|sql)$",
+        "flags": "i"
+       }
+      ]
+     },
+     "FIX_LINES": 40
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "a822e655f698beb6720720f567e112744127df343298719d0a434cb79e86f426",
+    "unparsed": [],
+    "first": 9
+   },
+   "cd1e32bec577d7de923f02a11ba8ac086ff72c61a3916b2b059e9b9c04d9e5c2": {
+    "defaults": {
+     "CRITICAL": [],
+     "NON_PRODUCTION": [
+      {
+       "re": "\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^docs\\/",
+       "flags": ""
+      },
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e|fixtures)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "TESTS": [
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "TRIGGERS": {
+      "security-reviewer": [
+       {
+        "re": "auth|session|token|crypto|permission|rbac|tenant|webhook|public",
+        "flags": "i"
+       }
+      ],
+      "silent-failure-hunter": [
+       {
+        "re": "payment|billing|money|settle|ledger|invoice|refund|webhook|queue|job|notif",
+        "flags": "i"
+       }
+      ],
+      "database-reviewer": [
+       {
+        "re": "(^|\\/)migrations?\\/",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)drizzle\\/",
+        "flags": "i"
+       },
+       {
+        "re": "\\.sql$",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)schema\\.(ts|js|prisma|sql)$",
+        "flags": "i"
+       }
+      ]
+     },
+     "FIX_LINES": 40
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "46e6f970b48635da4673691655be7fc885534bdc8da1d403505402e50f5ad635",
+    "unparsed": [],
+    "first": 5
+   },
+   "ea08563de620a73061e6c17b141efca29dad88394871cdaaac292c60875bb78a": {
+    "defaults": {
+     "CRITICAL": [],
+     "NON_PRODUCTION": [
+      {
+       "re": "\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^docs\\/",
+       "flags": ""
+      },
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e|fixtures)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "TESTS": [
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "TRIGGERS": {
+      "security-reviewer": [
+       {
+        "re": "auth|session|token|crypto|permission|rbac|tenant|webhook|public",
+        "flags": "i"
+       }
+      ],
+      "silent-failure-hunter": [
+       {
+        "re": "payment|billing|money|settle|ledger|invoice|refund|webhook|queue|job|notif",
+        "flags": "i"
+       }
+      ],
+      "database-reviewer": [
+       {
+        "re": "(^|\\/)migrations?\\/",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)drizzle\\/",
+        "flags": "i"
+       },
+       {
+        "re": "\\.sql$",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)schema\\.(ts|js|prisma|sql)$",
+        "flags": "i"
+       }
+      ]
+     },
+     "FIX_LINES": 40
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "a5073cad7ad60a95512efa347ee4fd00c923e10ee73c366395ec8ffc8e8d659b",
+    "unparsed": [],
+    "first": 3
+   },
+   "f41c9e2bd3ffab6acb52b5860b4b525a2f276255b9e79ff5ed9b3eb07b6d15c0": {
+    "defaults": {
+     "CRITICAL": [],
+     "NON_PRODUCTION": [
+      {
+       "re": "\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^docs\\/",
+       "flags": ""
+      },
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e|fixtures)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "TESTS": [
+      {
+       "re": "(^|\\/)(__tests__|tests?|e2e)\\/",
+       "flags": ""
+      },
+      {
+       "re": "\\.(test|spec)\\.[cm]?[jt]sx?$",
+       "flags": ""
+      }
+     ],
+     "INSTRUCTIONS": [
+      {
+       "re": "(^|\\/)(AGENTS|CLAUDE)\\.md$",
+       "flags": ""
+      },
+      {
+       "re": "^\\.(claude|agents|codex|zcode)\\/",
+       "flags": ""
+      }
+     ],
+     "TRIGGERS": {
+      "security-reviewer": [
+       {
+        "re": "auth|session|token|crypto|permission|rbac|tenant|webhook|public",
+        "flags": "i"
+       }
+      ],
+      "silent-failure-hunter": [
+       {
+        "re": "payment|billing|money|settle|ledger|invoice|refund|webhook|queue|job|notif",
+        "flags": "i"
+       }
+      ],
+      "database-reviewer": [
+       {
+        "re": "(^|\\/)migrations?\\/",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)drizzle\\/",
+        "flags": "i"
+       },
+       {
+        "re": "\\.sql$",
+        "flags": "i"
+       },
+       {
+        "re": "(^|\\/)schema\\.(ts|js|prisma|sql)$",
+        "flags": "i"
+       }
+      ]
+     },
+     "FIX_LINES": 40
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "37f16170fdcb4dc59cd4621e88153e74e7aa0442e3732bf87e7b53c8d781e7a5",
+    "unparsed": [],
+    "first": 6
+   }
+  },
+  "templates/scripts/lib/run-sources.mjs": {
+   "2f3b4b143b89b8dd6404dca054ec6bac967c46578a45d79e5aa99f46512f91cb": {
+    "defaults": {
+     "LEDGER_DIR": ".codex-runs"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "d362a752dbf0c89d91a257c88319c66b93098cf393af766a917b66df7a378672",
+    "unparsed": [],
+    "first": 5
+   },
+   "eeebdd444e7a662792a5bddd1fb9027fc77babe53057058a0eddd980eb6ffc1b": {
+    "defaults": {
+     "LEDGER_DIR": ".codex-runs",
+     "CLAUDE_LEDGER_DIR": ".claude-runs"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "2f6bd953b31a9a5641e04e60da9d731c24bdc66e24652128212a5c5868374def",
+    "unparsed": [],
+    "first": 5
+   }
+  },
+  "templates/scripts/lib/unit-cost-core.mjs": {
+   "3c51920840b4754bef4fe2f0b60d7e92915133b93b76d3b3c36461a884cfe5ea": {
+    "defaults": {
+     "PRICE": {
+      "opus": [
+       4,
+       20,
+       0.2
+      ],
+      "sonnet": [
+       2,
+       10,
+       0.2
+      ],
+      "haiku": [
+       0.1,
+       0.5,
+       0.01
+      ],
+      "fable": [
+       10,
+       50,
+       0.25
+      ]
+     },
+     "PRICED_IDS": [
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+      "claude-fable-5-1"
+     ],
+     "CACHE_WRITE_5M": 1.25,
+     "CACHE_WRITE_1H": 2,
+     "DOLLARS_PER_PERCENT": 20,
+     "CACHE_TTL_MIN": 60,
+     "REWRITE_SHARE": 0.5
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "ffe05ca434cee08e947256966bb6e9a4395b38736fbfbcac3cd93d5ffa92c0c6",
+    "unparsed": [],
+    "first": 5
+   },
+   "c51563a19506d0037ca2f627048c4bbf3d3fea6aa988f1c411a7c9ac41010a33": {
+    "defaults": {
+     "PRICE": {
+      "opus": [
+       4,
+       20,
+       0.2
+      ],
+      "sonnet": [
+       2,
+       10,
+       0.2
+      ],
+      "haiku": [
+       0.1,
+       0.5,
+       0.01
+      ],
+      "fable": [
+       10,
+       50,
+       0.25
+      ]
+     },
+     "PRICED_IDS": [
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+      "claude-fable-5-1"
+     ],
+     "CACHE_WRITE_5M": 1.25,
+     "CACHE_WRITE_1H": 2,
+     "DOLLARS_PER_PERCENT": 20
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "f986a8642d5c492932af20a8edbb31ad0809bd6e2798c957d325536461be8f85",
+    "unparsed": [],
+    "first": 4
+   },
+   "d112eb135cfb0c4ebd29995ae6438d0a28e6496c724b915057aca365bb1b3e58": {
+    "defaults": {
+     "PRICE": {
+      "opus": [
+       4,
+       20,
+       0.2
+      ],
+      "sonnet": [
+       2,
+       10,
+       0.2
+      ],
+      "haiku": [
+       0.1,
+       0.5,
+       0.01
+      ],
+      "fable": [
+       10,
+       50,
+       0.25
+      ]
+     },
+     "PRICED_IDS": [
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+      "claude-fable-5-1"
+     ],
+     "CACHE_WRITE_5M": 1.25,
+     "CACHE_WRITE_1H": 2,
+     "DOLLARS_PER_PERCENT": 20,
+     "CACHE_TTL_MIN": 60,
+     "REWRITE_SHARE": 0.5
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "cffd0e2519e7a524e4dc2ace4e657df51f937889bcf33890bc8cdabbca03000a",
+    "unparsed": [],
+    "first": 6
+   },
+   "ffc0524507e22689954981f839f5c1d6095bfa21922e99a650b1bd1f0b5ff1c9": {
+    "defaults": {
+     "PRICE": {
+      "opus": [
+       4,
+       20,
+       0.2
+      ],
+      "sonnet": [
+       2,
+       10,
+       0.2
+      ],
+      "haiku": [
+       0.1,
+       0.5,
+       0.01
+      ],
+      "fable": [
+       10,
+       50,
+       0.25
+      ]
+     },
+     "PRICED_IDS": [
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+      "claude-fable-5-1"
+     ],
+     "CACHE_WRITE_5M": 1.25,
+     "CACHE_WRITE_1H": 2,
+     "DOLLARS_PER_PERCENT": 20,
+     "CACHE_TTL_MIN": 60,
+     "REWRITE_SHARE": 0.5
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "756d1de60d9b84725d9eb7528cd51a9e88222d5fdee66065f57d74d5a49a211a",
+    "unparsed": [],
+    "first": 5
+   }
+  },
+  "templates/scripts/lib/unit-record-core.mjs": {
+   "03cb3517b22fec91f7a567ada4d727b0a1c805b09982caf160c806467cf3d378": {
+    "defaults": {
+     "AUDITOR_SOURCE": {
+      "re": "conform|claim|lane-a|lane-c",
+      "flags": "i"
+     },
+     "SUMMARY_LINE": {
+      "re": "^SUMMARY \\d+ passed, \\d+ failed, \\d+ skipped.*$",
+      "flags": "gm"
+     },
+     "LEDGER_HEADING": "ledger",
+     "FINDINGS_HEADING": "findings",
+     "MAX_COMMITS": 40,
+     "LOG_COLUMNS": [
+      "Unit \u00b7 Mode \u00b7 Type \u00b7 Tier",
+      "Deliverable",
+      "Elapsed (work)",
+      "Owner wait",
+      "Defects",
+      "Scope",
+      "Gate 1 \u00b7 Gate 2",
+      "Verdicts",
+      "Retries",
+      "Model",
+      "Cost",
+      "\u2605 Missed by harness",
+      "Yield by source",
+      "Friction"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "bf7da7e2176e1459847bac8eb514b4e20cd5aec5bb8ee4e302813bb95dff15c2",
+    "unparsed": [],
+    "first": 9
+   },
+   "15d8bf0e7ca4ceea2a267983f408a5d81b7a7f1b935d2a07af437d9fb633190d": {
+    "defaults": {
+     "AUDITOR_SOURCE": {
+      "re": "conform|claim|lane-a|lane-c",
+      "flags": "i"
+     },
+     "SUMMARY_LINE": {
+      "re": "^SUMMARY \\d+ passed, \\d+ failed, \\d+ skipped.*$",
+      "flags": "gm"
+     },
+     "LEDGER_HEADING": "ledger",
+     "FINDINGS_HEADING": "findings",
+     "MAX_COMMITS": 40,
+     "LOG_COLUMNS": [
+      "Unit \u00b7 Mode \u00b7 Type \u00b7 Tier",
+      "Deliverable",
+      "Elapsed (work)",
+      "Owner wait",
+      "Defects",
+      "Scope",
+      "Gate 1 \u00b7 Gate 2",
+      "Verdicts",
+      "Retries",
+      "Model",
+      "Cost",
+      "\u2605 Missed by harness",
+      "Yield by source",
+      "Friction"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "ba1595e8cfaab17a99d60670b252b3f6d9180e86a373bc44486b48ac9dd93a31",
+    "unparsed": [],
+    "first": 6
+   },
+   "5b8752b4d2f49fe888fc8a68ad32c6465186582ea2c8d61721a1da42989b9762": {
+    "defaults": {
+     "AUDITOR_SOURCE": {
+      "re": "conform|claim|lane-a|lane-c",
+      "flags": "i"
+     },
+     "SUMMARY_LINE": {
+      "re": "^SUMMARY \\d+ passed, \\d+ failed, \\d+ skipped.*$",
+      "flags": "gm"
+     },
+     "LEDGER_HEADING": "ledger",
+     "FINDINGS_HEADING": "findings",
+     "MAX_COMMITS": 40
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "e1454b92e18ace36151f86c8ac2ffdb316350222966c9fc3aa63c689a90c62b8",
+    "unparsed": [],
+    "first": 4
+   },
+   "6f86036154dd85735c329d94e447eefcd83be91c0c170afcaba2f4fb5e668786": {
+    "defaults": {
+     "AUDITOR_SOURCE": {
+      "re": "conform|claim|lane-a|lane-c",
+      "flags": "i"
+     },
+     "SUMMARY_LINE": {
+      "re": "^SUMMARY \\d+ passed, \\d+ failed, \\d+ skipped.*$",
+      "flags": "gm"
+     },
+     "LEDGER_HEADING": "ledger",
+     "FINDINGS_HEADING": "findings",
+     "MAX_COMMITS": 40
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "2a87760a7c1134208bcb78135db551acc1c7bb428abc16c618d7b8afff95826d",
+    "unparsed": [],
+    "first": 5
+   },
+   "84048ea7b7ae9aa93dcf56f5f8c844932221138f69e0c2f3bca667310a015ecc": {
+    "defaults": {
+     "AUDITOR_SOURCE": {
+      "re": "conform|claim|lane-a|lane-c",
+      "flags": "i"
+     },
+     "SUMMARY_LINE": {
+      "re": "^SUMMARY \\d+ passed, \\d+ failed, \\d+ skipped.*$",
+      "flags": "gm"
+     },
+     "LEDGER_HEADING": "ledger",
+     "FINDINGS_HEADING": "findings",
+     "MAX_COMMITS": 40
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "29bf00dca857cb6ebed2ba6f5f5b3d09fdf9489931efb1c58a7e43f8e7d8aa12",
+    "unparsed": [],
+    "first": 3
+   },
+   "dcf47ab83e5e3f84e937e14764068cc19a058c257b5f775b27506f09d5f553fa": {
+    "defaults": {
+     "AUDITOR_SOURCE": {
+      "re": "conform|claim|lane-a|lane-c",
+      "flags": "i"
+     },
+     "SUMMARY_LINE": {
+      "re": "^SUMMARY \\d+ passed, \\d+ failed, \\d+ skipped.*$",
+      "flags": "gm"
+     },
+     "LEDGER_HEADING": "ledger",
+     "FINDINGS_HEADING": "findings",
+     "MAX_COMMITS": 40,
+     "LOG_COLUMNS": [
+      "Unit \u00b7 Mode \u00b7 Type \u00b7 Tier",
+      "Deliverable",
+      "Elapsed (work)",
+      "Owner wait",
+      "Defects",
+      "Scope",
+      "Gate 1 \u00b7 Gate 2",
+      "Verdicts",
+      "Retries",
+      "Model",
+      "Cost",
+      "\u2605 Missed by harness",
+      "Yield by source",
+      "Friction"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "ed79c67fa3d72814d5c0feed35c8c09a5011da8fb1ed2f1b7de5dd507090284f",
+    "unparsed": [],
+    "first": 13
+   }
+  },
+  "templates/scripts/lib/unit-step-core.mjs": {
+   "4be223337269c9ecaaa1d7a83f989a952a73673c84175d96491f66bb3eef2f5c": {
+    "defaults": {
+     "STEPS_DIR": "docs/plans"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "bdd2debeff5113b2f062b1bb550466128fbfc83628ad759c7f992eaeb4f7eae0",
+    "unparsed": [],
+    "first": 5
+   },
+   "4e33dfdcd89df731da3928146e23a2d796ceaf1e21d5510a698e0eea83877b88": {
+    "defaults": {
+     "STEPS_DIR": "docs/plans",
+     "MAIN_CHECKOUT_STEPS": [
+      "0a",
+      "0",
+      "10"
+     ]
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "2ba25bf8589a532a358d78d5cd4a4c7425f9c83b5a5d342a090082fcec21fd0d",
+    "unparsed": [],
+    "first": 7
+   },
+   "e84f5fbd762c521cc5fa153336c99f634994dfc3578b342a23752422bd0db545": {
+    "defaults": {
+     "STEPS_DIR": "docs/plans"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "21d0678f224d3629818547d1ea01d9d17cfd6ad189dfd449fe32e96e3d5a3edb",
+    "unparsed": [],
+    "first": 6
+   }
+  },
+  "templates/scripts/retro.mjs": {
+   "1cbd8efff2ef5c7962af311a6ce3d97b49c6d5b5584abc1c8d33aa31d18a04bb": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "1cbd8efff2ef5c7962af311a6ce3d97b49c6d5b5584abc1c8d33aa31d18a04bb",
+    "unparsed": [],
+    "first": 8
+   },
+   "3694bf01c06731a4f275777991adad9814fec9e411e8ff869cd5f8f954e9c776": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "3694bf01c06731a4f275777991adad9814fec9e411e8ff869cd5f8f954e9c776",
+    "unparsed": [],
+    "first": 6
+   },
+   "4cbace1ba7e2f4018e745255662a196968f46c4b2bc6ae8d807040e50349a8a7": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "4cbace1ba7e2f4018e745255662a196968f46c4b2bc6ae8d807040e50349a8a7",
+    "unparsed": [],
+    "first": 5
+   },
+   "4e827c6d88b0aa96af9534f1e9ba6e09d14e10bda9149b95d6c3031d58708c09": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "4e827c6d88b0aa96af9534f1e9ba6e09d14e10bda9149b95d6c3031d58708c09",
+    "unparsed": [],
+    "first": 10
+   },
+   "520d40012cb34722c546dad5c0e4b881415499c26cb04d5c8527d7fbfc72b1fb": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "520d40012cb34722c546dad5c0e4b881415499c26cb04d5c8527d7fbfc72b1fb",
+    "unparsed": [],
+    "first": 13
+   },
+   "fa1502b886c55d35642f51a607999da09e2a8d9c20c43e9864d931badcb70f3d": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "fa1502b886c55d35642f51a607999da09e2a8d9c20c43e9864d931badcb70f3d",
+    "unparsed": [],
+    "first": 5
+   }
+  },
+  "templates/scripts/review-gate.mjs": {
+   "1e253d9bcef1df102c8c3ded28bbefc892ba8aa44b608e434055f794e3723f2f": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "1e253d9bcef1df102c8c3ded28bbefc892ba8aa44b608e434055f794e3723f2f",
+    "unparsed": [],
+    "first": 9
+   },
+   "48b4a8e4aa4a0f3c09f9416967cfdc4f54106d737f45b2b6ea0c5fa819ad67de": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "48b4a8e4aa4a0f3c09f9416967cfdc4f54106d737f45b2b6ea0c5fa819ad67de",
+    "unparsed": [],
+    "first": 3
+   },
+   "4d92ce5de18233f94821f5e0097e142d525b5b8b8c93d5addd30876fff7c4caa": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "4d92ce5de18233f94821f5e0097e142d525b5b8b8c93d5addd30876fff7c4caa",
+    "unparsed": [],
+    "first": 5
+   },
+   "86f82b71cbdc6acaa7f0239fb184d5c81fb7039c92da820994e17aabecab5b1c": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "86f82b71cbdc6acaa7f0239fb184d5c81fb7039c92da820994e17aabecab5b1c",
+    "unparsed": [],
+    "first": 4
+   },
+   "cb80293df677ea0e3d2c1624bcd124e443d25794bb68238ad34e37bbe5cec521": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "cb80293df677ea0e3d2c1624bcd124e443d25794bb68238ad34e37bbe5cec521",
+    "unparsed": [],
+    "first": 6
+   },
+   "dfcf1af784c72c6e6be3df3d3e51343a5aff35784c9e679cdaf5e4b05f554e01": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "dfcf1af784c72c6e6be3df3d3e51343a5aff35784c9e679cdaf5e4b05f554e01",
+    "unparsed": [],
+    "first": 13
+   },
+   "f08cce0b4fbf70141959d784258498da4b40baedb4dee9a8a00ec704e7868a53": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "f08cce0b4fbf70141959d784258498da4b40baedb4dee9a8a00ec704e7868a53",
+    "unparsed": [],
+    "first": 10
+   }
+  },
+  "templates/scripts/unit-cost.mjs": {
+   "09f0b46005a2079425fd68fa6cc0f3f725c02752d8fda415e7adb499795f951e": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "09f0b46005a2079425fd68fa6cc0f3f725c02752d8fda415e7adb499795f951e",
+    "unparsed": [],
+    "first": 5
+   },
+   "4b5a693efc60180219e856e555c10c018b82629ba435d490228a4a1fa5e7e908": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "4b5a693efc60180219e856e555c10c018b82629ba435d490228a4a1fa5e7e908",
+    "unparsed": [],
+    "first": 6
+   },
+   "b0b27d6f9a3c36746a7c5aedf236c7e7174bea06568212c4356d1573a91fad92": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "b0b27d6f9a3c36746a7c5aedf236c7e7174bea06568212c4356d1573a91fad92",
+    "unparsed": [],
+    "first": 5
+   },
+   "d633f887004e6aa218946c5978795895d30ea06858281ec686b5849c96906f7e": {
+    "defaults": {
+     "LEDGER_DIR": ".codex-runs"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "55784537296362328b5b623e0bce8e3b8cb50fa86ca57346b697d5629573ec5d",
+    "unparsed": [],
+    "first": 4
+   }
+  },
+  "templates/scripts/unit-record.mjs": {
+   "238b1ba28d6927e25aba1573ef84be78cd6f5f51b3ce9c95e0ea3da82309a238": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "238b1ba28d6927e25aba1573ef84be78cd6f5f51b3ce9c95e0ea3da82309a238",
+    "unparsed": [],
+    "first": 3
+   },
+   "4c9bf8acf4368895e049e65b8b34e1bc5cabcdd4da53ae383dbe43500de65931": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "4c9bf8acf4368895e049e65b8b34e1bc5cabcdd4da53ae383dbe43500de65931",
+    "unparsed": [],
+    "first": 6
+   },
+   "6b5a0bdf7bbf7cd453b96db0b2a6114f6da15cf705bfc956294a5ac14c0fe426": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "6b5a0bdf7bbf7cd453b96db0b2a6114f6da15cf705bfc956294a5ac14c0fe426",
+    "unparsed": [],
+    "first": 9
+   },
+   "793fc4effc77fe8962b27de522add7b0a336978068e8398141881b6d598ebb20": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "793fc4effc77fe8962b27de522add7b0a336978068e8398141881b6d598ebb20",
+    "unparsed": [],
+    "first": 4
+   },
+   "91135b1a31207a6fc3ff7308bbb42c3186c11dfaa38e5dff6a5a87d576f2722c": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "91135b1a31207a6fc3ff7308bbb42c3186c11dfaa38e5dff6a5a87d576f2722c",
+    "unparsed": [],
+    "first": 13
+   },
+   "c1c4fdf9b63d1a2f362e44e451ab1af760180d42125f41d6b7356fc9a8675d4f": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "c1c4fdf9b63d1a2f362e44e451ab1af760180d42125f41d6b7356fc9a8675d4f",
+    "unparsed": [],
+    "first": 5
+   }
+  },
+  "templates/scripts/unit-step.mjs": {
+   "2512065eefbbc0e0fbe32d644ec26c7318a07af84a904a095352315c6f668bcf": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "2512065eefbbc0e0fbe32d644ec26c7318a07af84a904a095352315c6f668bcf",
+    "unparsed": [],
+    "first": 7
+   },
+   "272c68ffb55acf89eff1d6ad894e1a403ffbfc1564335168af89af70ad586643": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "272c68ffb55acf89eff1d6ad894e1a403ffbfc1564335168af89af70ad586643",
+    "unparsed": [],
+    "first": 6
+   },
+   "724f45617c8529ca2eb938976c0aad7ba92bb7de91f1fd29488c4a0481715629": {
+    "defaults": {},
+    "functions": {},
+    "gates": null,
+    "maskedSha": "724f45617c8529ca2eb938976c0aad7ba92bb7de91f1fd29488c4a0481715629",
+    "unparsed": [],
+    "first": 5
+   }
+  },
+  "templates/session-resume.mjs": {
+   "2bd4741f6b4726676413749b47947ee3f93ad0525a2bc4c6d0add19c4f7ff39d": {
+    "defaults": {
+     "REGISTRY": ".claude/registry.md",
+     "STATE_DIR": "docs/plans",
+     "MAX_BYTES": 4000,
+     "MAIN": "main"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "cffbfbff8c18776f3a51b037a202528cc32ef883541bd24e06d922960460d515",
+    "unparsed": [],
+    "first": 11
+   },
+   "4c7620f4c979c8af2ee9555b1ab30cb15a447581d03a194080f354ec37f0b844": {
+    "defaults": {
+     "REGISTRY": ".claude/registry.md",
+     "STATE_DIR": "docs/plans",
+     "MAX_BYTES": 4000
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "432e2eda55ea626da0d0e53aaa4ef64d5fcdd2e976359ed99ce3f84c8d2675ea",
+    "unparsed": [],
+    "first": 8
+   },
+   "9bcad2556cdae5cb2d20a0503894abf01762c0cf6cc2ec42c10b0f2eb7342b8d": {
+    "defaults": {
+     "REGISTRY": ".claude/registry.md",
+     "STATE_DIR": "docs/plans",
+     "MAX_BYTES": 4000
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "cfe004a6dbb1f064e4bcb235df0a29aea3c5baf489ffa40c6b36f74d6d598210",
+    "unparsed": [],
+    "first": 10
+   },
+   "a8411130ea8366f58757b79ab1fbe6ecead56d005104d776447cfe4675d7fa4c": {
+    "defaults": {
+     "REGISTRY": ".claude/registry.md",
+     "STATE_DIR": "docs/plans",
+     "MAX_BYTES": 4000
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "c7673316f650ce61a405ab7c24cc0a200181c7b915b476d435b35d6b7eb0d2ec",
+    "unparsed": [],
+    "first": 9
+   },
+   "b5e12d9d9c67de2664c56b8e6bca9de57cfc14a206924c39b3461e35c888edc7": {
+    "defaults": {
+     "REGISTRY": ".claude/registry.md",
+     "STATE_DIR": "docs/plans",
+     "MAX_BYTES": 4000,
+     "MAIN": "main"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "21735bc4f6ea957f85480a5b476e1eec8ee044dcafadcf07a7f1533c8d901de9",
+    "unparsed": [],
+    "first": 12
+   },
+   "cb5aca0e598213d4ed52712c4eac32992c2f4e88ed3188ec87f048477ead97a4": {
+    "defaults": {
+     "REGISTRY": ".claude/registry.md",
+     "STATE_DIR": "docs/plans",
+     "MAX_BYTES": 4000,
+     "MAIN": "main"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "5eaea37a5b32a36690157cb097134c72525beafa6b29ca71ce99cd6f6b22689c",
+    "unparsed": [],
+    "first": 13
+   }
+  },
+  "templates/unit-stack.sh": {
+   "8c84c42d012b497c319e95a86cac591cde53c8aa6c2627d9d4cf338b37caaa2c": {
+    "defaults": {
+     "REGISTRY": ".claude/registry.md",
+     "SLOTS": "1 2 3 4 5 6",
+     "MIN_FREE_GB": "5",
+     "HEALTH_WAIT": "300",
+     "slot_vars": "  UNIT_SLOT=$1\n  UNIT_PROJECT=\"app-u$1\" # a Compose project name: lowercase only\n  UNIT_APP_PORT=$((4800 + 20 * $1))\n  UNIT_DB_PORT=$((UNIT_APP_PORT + 1))\n  UNIT_PORTS=\"$UNIT_APP_PORT $UNIT_DB_PORT\"",
+     "stack_up": "  echo \"unit-stack: stack_up is not bound - edit the [B] block of scripts/unit-stack.sh\" >&2\n  return 1",
+     "stack_down": "  echo \"unit-stack: stack_down is not bound - edit the [B] block of scripts/unit-stack.sh\" >&2\n  return 1",
+     "stack_healthy": "  return 1",
+     "slot_env": "  echo \"BASE_URL=http://localhost:$UNIT_APP_PORT\"",
+     "stack_serves": "  :"
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "52b72eb771a7205ead8bfc9c206ccb5080e1af0790d90ee92099e0f7d3a3c388",
+    "unparsed": [],
+    "first": 5
+   }
+  },
+  "templates/workflows/review.workflow.js": {
+   "4e37e98db1a76fc4b53e892c386db04c8aaf2cae75b18e6311b34870dae4bbd2": {
+    "defaults": {
+     "MODELS": {
+      "full": "opus",
+      "small": "sonnet",
+      "conformance": "sonnet",
+      "tests": "sonnet",
+      "blastRadius": "opus",
+      "verifier": "opus"
+     },
+     "EFFORT": "high",
+     "AGENTS": {
+      "quality": "code-reviewer",
+      "conformance": "plan-conformance-auditor",
+      "blastRadius": "blast-radius-auditor",
+      "typescript": "ecc:typescript-reviewer",
+      "react": "ecc:react-reviewer",
+      "security": "ecc:security-reviewer",
+      "database": "ecc:database-reviewer",
+      "silentFailure": "ecc:silent-failure-hunter",
+      "tests": "ecc:pr-test-analyzer"
+     },
+     "TRIGGERS": {
+      "security": {
+       "re": "auth|session|token|crypto|permission|rbac|tenant|webhook|public",
+       "flags": "i"
+      },
+      "database": {
+       "re": "(^|\\/)migrations?\\/|(^|\\/)drizzle\\/|\\.sql$|(^|\\/)schema\\.(ts|js|prisma|sql)$",
+       "flags": "i"
+      },
+      "silentFailure": {
+       "re": "catch|retry|webhook|queue|job|notif",
+       "flags": "i"
+      }
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "02336c08dd710e2adf79aa480f93a178b7f1128732715064905da7144ca692ab",
+    "unparsed": [],
+    "first": 7
+   },
+   "61eaa96a0bcef6e4ab9ce815fb4f4ce741f30375593d23cd8fd4c23943ead6bd": {
+    "defaults": {
+     "MODELS": {
+      "full": "opus",
+      "small": "sonnet",
+      "conformance": "sonnet",
+      "blastRadius": "opus",
+      "verifier": "opus"
+     },
+     "EFFORT": "high",
+     "AGENTS": {
+      "quality": "code-reviewer",
+      "conformance": "plan-conformance-auditor",
+      "blastRadius": "blast-radius-auditor",
+      "typescript": "ecc:typescript-reviewer",
+      "react": "ecc:react-reviewer",
+      "security": "ecc:security-reviewer",
+      "database": "ecc:database-reviewer",
+      "silentFailure": "ecc:silent-failure-hunter",
+      "tests": "ecc:pr-test-analyzer"
+     },
+     "TRIGGERS": {
+      "security": {
+       "re": "auth|session|token|crypto|permission|rbac|tenant|webhook|public",
+       "flags": "i"
+      },
+      "database": {
+       "re": "schema|migration|drizzle|prisma|\\.sql$|query",
+       "flags": "i"
+      },
+      "silentFailure": {
+       "re": "catch|retry|webhook|queue|job|notif",
+       "flags": "i"
+      }
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "12647a88bd8ab20ce55a3d9a4e17a9880a2f1fda378cdf8adc437639f612be45",
+    "unparsed": [],
+    "first": 2
+   },
+   "d2b51d5b765cac42e7aff5ccf0a5f5c75e2073126a3bbd3fabda124f2f8307f0": {
+    "defaults": {
+     "MODELS": {
+      "full": "opus",
+      "small": "sonnet",
+      "conformance": "sonnet",
+      "tests": "sonnet",
+      "blastRadius": "opus",
+      "verifier": "opus"
+     },
+     "EFFORT": "high",
+     "AGENTS": {
+      "quality": "code-reviewer",
+      "conformance": "plan-conformance-auditor",
+      "blastRadius": "blast-radius-auditor",
+      "typescript": "ecc:typescript-reviewer",
+      "react": "ecc:react-reviewer",
+      "security": "ecc:security-reviewer",
+      "database": "ecc:database-reviewer",
+      "silentFailure": "ecc:silent-failure-hunter",
+      "tests": "ecc:pr-test-analyzer"
+     },
+     "TRIGGERS": {
+      "security": {
+       "re": "auth|session|token|crypto|permission|rbac|tenant|webhook|public",
+       "flags": "i"
+      },
+      "database": {
+       "re": "(^|\\/)migrations?\\/|(^|\\/)drizzle\\/|\\.sql$|(^|\\/)schema\\.(ts|js|prisma|sql)$",
+       "flags": "i"
+      },
+      "silentFailure": {
+       "re": "catch|retry|webhook|queue|job|notif",
+       "flags": "i"
+      }
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "910b50b0072e36a5bb77e4f3d92e9f58c8da3c3a3379feb545c39d15961dca07",
+    "unparsed": [],
+    "first": 3
+   },
+   "fa3dada551205842cf49ee1bf8e6aa2eed281db2e14be3626eeadc7145d9cb3d": {
+    "defaults": {
+     "MODELS": {
+      "full": "opus",
+      "small": "sonnet",
+      "conformance": "sonnet",
+      "blastRadius": "opus",
+      "verifier": "opus"
+     },
+     "EFFORT": "high",
+     "AGENTS": {
+      "quality": "code-reviewer",
+      "conformance": "plan-conformance-auditor",
+      "blastRadius": "blast-radius-auditor",
+      "typescript": "ecc:typescript-reviewer",
+      "react": "ecc:react-reviewer",
+      "security": "ecc:security-reviewer",
+      "database": "ecc:database-reviewer",
+      "silentFailure": "ecc:silent-failure-hunter",
+      "tests": "ecc:pr-test-analyzer"
+     },
+     "TRIGGERS": {
+      "security": {
+       "re": "auth|session|token|crypto|permission|rbac|tenant|webhook|public",
+       "flags": "i"
+      },
+      "database": {
+       "re": "schema|migration|drizzle|prisma|\\.sql$|query",
+       "flags": "i"
+      },
+      "silentFailure": {
+       "re": "catch|retry|webhook|queue|job|notif",
+       "flags": "i"
+      }
+     }
+    },
+    "functions": {},
+    "gates": null,
+    "maskedSha": "12647a88bd8ab20ce55a3d9a4e17a9880a2f1fda378cdf8adc437639f612be45",
+    "unparsed": [],
+    "first": 2
+   }
+  }
+ }
+}

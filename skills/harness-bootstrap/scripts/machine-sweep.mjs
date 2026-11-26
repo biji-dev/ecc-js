@@ -64,6 +64,7 @@ import {
   parseWorktrees,
   readApprovals,
   recordedToStop,
+  registeredRepos,
   settled,
   staleStores,
   statusRow,
@@ -158,14 +159,20 @@ const ago = (t, now) => (Number.isFinite(t) ? `${Math.max(0, Math.round((now - t
 // A ps, lsof or launchctl that failed -- missing, denied, timed out -- reads as null, never as an
 // empty inventory: an empty one would show every worktree, clone and release unused.
 
+// The harness home (repos.json, host.json, pids.jsonl, the approvals): $HARNESS_HOME on this machine
+// (v14), else <home>/.agents/harness. Another --home is never redirected.
+const harnessHome = (home, foreign) => (!foreign && process.env.HARNESS_HOME ? path.resolve(process.env.HARNESS_HOME) : path.join(home, '.agents', 'harness'));
+
 function machine(home, now) {
   const cache = {};
   const once = (key, fn) => (key in cache ? cache[key] : (cache[key] = fn()));
+  // tools keep their caches in the real home: with another --home, those categories are left out
+  const foreign = path.resolve(home) !== path.resolve(os.homedir());
   return {
     home,
     now,
-    // tools keep their caches in the real home: with another --home, those categories are left out
-    foreign: path.resolve(home) !== path.resolve(os.homedir()),
+    foreign,
+    harness: harnessHome(home, foreign),
     get rows() {
       return once('rows', () => {
         const r = run('ps', ['-ww', '-axo', 'pid=,ppid=,etime=,rss=,command=']);
@@ -430,11 +437,17 @@ const MEASURE = {
     return { bytes: 0, unknown: true, plan, detail: `${clones.remove.length} of ${entries.length} clones (${clones.busy} in use); copy-on-write: what they free shows in the sweep log` };
   },
   worktrees(m) {
-    const repos = readJson(path.join(m.home, '.agents', 'harness', 'repos.json'))?.repos ?? [];
-    if (!repos.length) return absent('no registered repository (~/.agents/harness/repos.json)');
-    const trees = repos.filter((r) => r?.path && exists(r.path)).flatMap((r) => worktreesOf(r.path, m));
+    const file = path.join(m.harness, 'repos.json');
+    const shown = file.startsWith(`${m.home}${path.sep}`) ? `~${file.slice(m.home.length)}` : file;
+    // schema 2 lists every host's repositories: this host's are the ones host.json's `host` names
+    const host = readJson(path.join(m.harness, 'host.json'))?.host;
+    const reg = registeredRepos(readJson(file), typeof host === 'string' ? host : null);
+    if (reg.unknown !== null) return absent(`repos.json has unknown schema ${reg.unknown} (${shown}): no worktree planned`);
+    const others = !reg.skipped ? '' : reg.hostUnknown ? `; ${reg.skipped} skipped: no host.json names this host` : `; ${reg.skipped} on another host`;
+    if (!reg.repos.length) return absent(`no registered repository (${shown})${others}`);
+    const trees = reg.repos.filter((r) => typeof r.path === 'string' && r.path && exists(r.path)).flatMap((r) => worktreesOf(r.path, m));
     const wt = worktreePlan(trees);
-    return { bytes: sum(wt.plan), plan: wt.plan, detail: wt.detail };
+    return { bytes: sum(wt.plan), plan: wt.plan, detail: `${wt.detail}${others}` };
   },
   'orphan-mcp'(m) {
     if (m.foreign) return absent("another --home: the processes are this machine's");
@@ -443,7 +456,7 @@ const MEASURE = {
     return { count: procs.length, plan: procs.map((p) => ({ kill: p.pid, command: p.command })), detail: procs.length ? `${procs.length}: ${procs.map((p) => p.pid).join(', ')}` : 'none' };
   },
   'recorded-pids'(m) {
-    const records = parseRecords(read(path.join(m.home, '.agents', 'harness', 'pids.jsonl')));
+    const records = parseRecords(read(path.join(m.harness, 'pids.jsonl')));
     if (!records.length) return { count: 0, plan: [], detail: 'none recorded' };
     const ps = run('ps', ['-ww', '-o', 'pid=,lstart=,command=', '-p', records.map((r) => r.pid).join(',')]);
     if (!ps.ok) return { count: 0, plan: [], detail: `${records.length} recorded; could not tell which still run (ps failed): none stopped` };
@@ -683,8 +696,9 @@ function main() {
   }
   const home = path.resolve(args.home ?? os.homedir());
   if (!exists(home)) usage(`no home directory ${home}`);
-  const state = path.join(home, '.agents', 'harness');
   const m = machine(home, Date.now());
+  // --record writes where recorded-pids reads: the one harness home
+  const state = m.harness;
   if (args.mode === 'apply') return apply(args, m, state);
   if (args.mode === 'approve' || args.mode === 'unapprove') return approve(args, state);
   if (args.mode === 'record') return record(args, state);

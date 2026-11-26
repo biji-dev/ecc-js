@@ -1,0 +1,461 @@
+/**
+ * Tests for harness migrate --check (skills/harness-bootstrap/runtime/migrate/check.mjs) and the AGENTS.md
+ * items of the judgment-half checklist (checklist.mjs). A passing v14 repository is built in a temp dir
+ * under os.tmpdir(); each case breaks exactly one thing and reads the FAIL line and `MIGRATE BLOCKED`.
+ */
+
+const { test } = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { pathToFileURL } = require('url');
+
+const ROOT = path.join(__dirname, '..', '..');
+const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
+const RUNTIME = path.join(SKILL, 'runtime');
+const load = rel => import(pathToFileURL(path.join(RUNTIME, rel)).href);
+
+// git reads no user or system config, and finds no repository above a temp dir.
+const TMP = fs.realpathSync(os.tmpdir());
+process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+process.env.GIT_CEILING_DIRECTORIES = TMP;
+for (const k of Object.keys(process.env)) {
+  if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|PREFIX|OBJECT_DIRECTORY)$/.test(k)) delete process.env[k];
+}
+// HOME and HARNESS_HOME are temp: a hook a fixture runs never reaches the real shim, and `~` reads this HOME
+process.env.HOME = fs.realpathSync(fs.mkdtempSync(path.join(TMP, 'harness-migrate-check-guard-')));
+delete process.env.HARNESS_HOME;
+
+const made = [process.env.HOME];
+process.on('exit', () => {
+  for (const d of made) fs.rmSync(d, { recursive: true, force: true });
+});
+
+function tmpDir(tag) {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(TMP, `harness-migrate-check-${tag}-`)));
+  made.push(d);
+  return d;
+}
+
+function put(top, rel, text, mode) {
+  const file = path.join(top, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, typeof text === 'string' ? text : `${JSON.stringify(text, null, 2)}\n`);
+  if (mode) fs.chmodSync(file, mode);
+}
+
+const lines = (...ls) => `${ls.join('\n')}\n`;
+const read = (top, rel) => fs.readFileSync(path.join(top, rel), 'utf8');
+
+function git(cwd, args) {
+  const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 30000 });
+  assert.strictEqual(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout;
+}
+
+const PAGE = '.agents/skills/task-runner/SKILL.md';
+const RUNNER = '$HARNESS_HOME/runtime/current/reference/runner.md';
+const POINTER_ITEM = `MIGRATE checklist AGENTS.md: add the pointer block <!-- harness:begin pointer --> naming ${PAGE} and ${RUNNER}`;
+const OURS = 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/command-guard.mjs"';
+const OWNER = 'npx prettier --write .';
+const HJ = { schema: 1, project: 'shop', home: 'mac', mainline: 'main', idPattern: 'SHOP-[0-9]+' };
+
+const pageText = (...extra) => lines(
+  '---',
+  'name: task-runner',
+  'description: the shop task runner page',
+  '---',
+  '',
+  '# Task runner: shop',
+  '',
+  '## Plan',
+  'The plan file is docs/plans/shop-plan.md.',
+  '',
+  '## Ids',
+  'Units are SHOP-<n>; the registry is .claude/registry.md.',
+  '',
+  '## Product rules',
+  '- Prices are integers in cents.',
+  '',
+  `The runner: ${RUNNER}`,
+  ...extra,
+);
+
+const AGENTS_BLOCKS = {
+  rules: ['<!-- harness:begin rules -->', 'Read the rules before a change.', '<!-- harness:end rules -->'],
+  pointer: ['<!-- harness:begin pointer -->', `The project page: ${PAGE}. The runner: ${RUNNER}.`, '<!-- harness:end pointer -->'],
+};
+const agentsText = (...blocks) => lines('# Agents', '', ...blocks.flatMap(b => [...b, '']));
+
+/** A passing v14 repository, committed, then core.hooksPath set. -> top */
+async function v14Repo(tag) {
+  const { writeStubs } = await load('stubs/index.mjs');
+  const top = tmpDir(tag);
+  git(top, ['init', '-q', '-b', 'main']);
+  put(top, '.agents/harness.json', HJ);
+  await writeStubs({ top });
+  put(top, PAGE, pageText());
+  put(top, 'AGENTS.md', agentsText(AGENTS_BLOCKS.rules, AGENTS_BLOCKS.pointer));
+  put(top, '.gitignore', lines('node_modules/', '.agents/harness/daily/'));
+  put(top, 'docs/harness/upstream-notes.md', lines('# Upstream notes'));
+  put(top, '.claude/settings.json', {
+    hooks: { PostToolUse: [{ matcher: 'Edit|Write', hooks: [{ type: 'command', command: OWNER, timeout: 30 }] }] },
+  });
+  put(top, 'package.json', { name: 'shop', private: true });
+  git(top, ['add', '-A']);
+  git(top, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'v14']);
+  // set after the commit: no stub ever runs here
+  git(top, ['config', 'core.hooksPath', '.githooks']);
+  return top;
+}
+
+async function check(top) {
+  const { checkMigration } = await load('migrate/check.mjs');
+  return checkMigration({ top, harnessHome: tmpDir('home'), runtimeDir: SKILL });
+}
+
+/** The result blocks on `what`, its first FAIL. */
+function blockedOn(r, what) {
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.ok(r.lines.includes(`MIGRATE check FAIL ${what}`), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${what}`, r.lines.join('\n'));
+}
+
+function ready(r) {
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+  assert.ok(!r.lines.some(l => l.startsWith('MIGRATE check FAIL')), r.lines.join('\n'));
+}
+
+test('check: a passing v14 repository is READY, every line in the check form', async () => {
+  const r = await check(await v14Repo('pass'));
+  ready(r);
+  for (const l of r.lines.slice(0, -1)) assert.match(l, /^MIGRATE check (OK|DIFF|FAIL) \S/);
+  assert.deepStrictEqual(r.lines, [
+    'MIGRATE check OK bindings .agents/harness.json',
+    'MIGRATE check OK manifest .agents/harness-manifest.json gone',
+    'MIGRATE check OK stubs 4 current',
+    'MIGRATE check OK core.hooksPath .githooks',
+    'MIGRATE check OK no harness copy left',
+    'MIGRATE check OK no harness hook entry left',
+    'MIGRATE check OK no own hook runs a harness file that is gone',
+    'MIGRATE check OK no gate runs a harness file that is gone',
+    `MIGRATE check OK page ${PAGE} 17 lines`,
+    'MIGRATE check OK AGENTS.md pointer block, blocks kept: rules, pointer',
+    'MIGRATE check OK gitignore .agents/harness/daily/',
+    'MIGRATE check OK upstream notes docs/harness/upstream-notes.md',
+    'MIGRATE READY',
+  ]);
+});
+
+test('check: harness.json invalid or not parsing blocks on bindings', async () => {
+  const top = await v14Repo('bindings');
+  put(top, '.agents/harness.json', { ...HJ, color: 'blue' });
+  blockedOn(await check(top), 'bindings unknown key color');
+  put(top, '.agents/harness.json', '{ "schema": 1,\n');
+  const r = await check(top);
+  assert.strictEqual(r.code, 1);
+  assert.match(r.lines[r.lines.length - 1], /^MIGRATE BLOCKED bindings \.agents\/harness\.json does not parse: /);
+  fs.rmSync(path.join(top, '.agents/harness.json'));
+  blockedOn(await check(top), 'bindings .agents/harness.json missing');
+});
+
+test('check: the manifest still present blocks', async () => {
+  const top = await v14Repo('manifest');
+  put(top, '.agents/harness-manifest.json', { schema: 1, entries: [] });
+  const r = await check(top);
+  blockedOn(r, 'manifest still present: run harness migrate --apply');
+  assert.ok(r.lines.includes('MIGRATE check FAIL copy left .agents/harness-manifest.json'));
+});
+
+test('check: a stale stub (the mainline changed in harness.json) blocks', async () => {
+  const top = await v14Repo('stale');
+  put(top, '.agents/harness.json', { ...HJ, mainline: 'trunk' });
+  const r = await check(top);
+  blockedOn(r, 'stub .githooks/pre-commit stale; harness migrate --apply rewrites it');
+  for (const n of ['pre-merge-commit', 'reference-transaction', 'pre-push']) {
+    assert.ok(r.lines.includes(`MIGRATE check FAIL stub .githooks/${n} stale; harness migrate --apply rewrites it`), n);
+  }
+  fs.rmSync(path.join(top, '.githooks/pre-push'));
+  put(top, '.agents/harness.json', HJ);
+  blockedOn(await check(top), 'stub .githooks/pre-push missing');
+});
+
+test('check: core.hooksPath unset or elsewhere blocks; a trailing slash passes', async () => {
+  const top = await v14Repo('hookspath');
+  git(top, ['config', '--unset', 'core.hooksPath']);
+  blockedOn(await check(top), 'core.hooksPath is unset, not .githooks');
+  git(top, ['config', 'core.hooksPath', '.husky']);
+  blockedOn(await check(top), "core.hooksPath is .husky, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to .githooks, then run harness migrate again");
+  git(top, ['config', 'core.hooksPath', '.githooks/']);
+  ready(await check(top));
+  // DEC-39: the own .githooks written absolute passes; a hooks dir outside the repository blocks
+  git(top, ['config', 'core.hooksPath', path.join(top, '.githooks')]);
+  const r = await check(top);
+  ready(r);
+  assert.ok(r.lines.includes('MIGRATE check OK core.hooksPath .githooks'), r.lines.join('\n'));
+  const out = tmpDir('hooks-outside');
+  git(top, ['config', 'core.hooksPath', out]);
+  blockedOn(await check(top), `core.hooksPath is outside the repository: ${out}: copy the hooks this repository needs into .githooks and set core.hooksPath to .githooks, then run harness migrate again`);
+});
+
+test('check (DEC-39, DEC-41): under husky each hook husky wraps runs its stub first; a stub hook husky does not wrap is a DIFF', async () => {
+  const top = await v14Repo('husky');
+  put(top, '.husky/_/h', lines('#!/usr/bin/env sh', 'sh -e "$s" "$@"'), 0o755);
+  put(top, '.husky/_/.gitignore', lines('*'));
+  for (const n of ['pre-commit', 'pre-push', 'post-merge']) put(top, `.husky/_/${n}`, lines('#!/usr/bin/env sh', '. "$(dirname "$0")/h"'), 0o755);
+  put(top, '.husky/pre-commit', lines('.githooks/pre-commit "$@" || exit 1', 'npx lint-staged'));
+  put(top, '.husky/pre-push', lines('# harness migrate 2026-11-26: husky runs the harness stub', '.githooks/pre-push "$@" || exit 1'));
+  git(top, ['config', 'core.hooksPath', path.join(top, '.husky/_')]);
+  const r = await check(top);
+  ready(r);
+  for (const l of [
+    'MIGRATE check OK core.hooksPath husky .husky/_',
+    'MIGRATE check DIFF husky pre-merge-commit not run by husky (pre-existing)',
+    'MIGRATE check DIFF husky reference-transaction not run by husky (pre-existing)',
+  ]) assert.ok(r.lines.includes(l), `${l}\n${r.lines.join('\n')}`);
+  // a wrapped stub hook that does not call its stub, or is missing, blocks
+  put(top, '.husky/pre-push', lines('npm run lint'));
+  blockedOn(await check(top), 'husky .husky/pre-push does not run .githooks/pre-push');
+  fs.rmSync(path.join(top, '.husky/pre-push'));
+  blockedOn(await check(top), 'husky .husky/pre-push does not run .githooks/pre-push');
+  // DEC-41: the stub call is the first command, and it stops the hook when the stub fails
+  for (const bad of [lines('./.githooks/pre-push "$@"'), lines('npm run lint', '.githooks/pre-push "$@" || exit 1'), lines('.githooks/pre-push || exit 1')]) {
+    put(top, '.husky/pre-push', bad);
+    blockedOn(await check(top), 'husky .husky/pre-push does not run .githooks/pre-push');
+  }
+  for (const good of [lines('exec ./.githooks/pre-push "$@"'), lines('# first', 'sh .githooks/pre-push "$@" || exit 1', 'npm run lint')]) {
+    put(top, '.husky/pre-push', good);
+    ready(await check(top));
+  }
+  // a husky hook that still runs a harness file that is gone blocks, as in .githooks
+  put(top, '.husky/post-merge', lines('sh .githooks/harness-guard.sh || true'));
+  blockedOn(await check(top), 'hook .husky/post-merge:1 runs sh .githooks/harness-guard.sh, a harness file that is gone');
+});
+
+test('check: a script with the harness-bootstrap header is a copy left, tracked or untracked', async () => {
+  const top = await v14Repo('copy');
+  put(top, 'scripts/unit-step.mjs', lines('#!/usr/bin/env node', '// harness-bootstrap unit-step (generated 2026-11-08).', 'process.exit(0);'));
+  put(top, 'scripts/lib/run-gates.sh', lines('#!/bin/sh', '# harness-bootstrap run-gates', 'exit 0'));
+  git(top, ['add', 'scripts/lib/run-gates.sh']);
+  const r = await check(top);
+  blockedOn(r, 'copy left scripts/lib/run-gates.sh');
+  assert.ok(r.lines.includes('MIGRATE check FAIL copy left scripts/unit-step.mjs'));
+  // the header past line 3 is not a copy
+  put(top, 'scripts/unit-step.mjs', lines('#!/usr/bin/env node', '// the shop step', '// more', '// harness-bootstrap was here'));
+  fs.rmSync(path.join(top, 'scripts/lib/run-gates.sh'));
+  ready(await check(top));
+});
+
+test('check: a header-less named copy (.agents/harness-models.json) is a copy left', async () => {
+  const top = await v14Repo('models');
+  put(top, '.agents/harness-models.json', { hosts: {} });
+  blockedOn(await check(top), 'copy left .agents/harness-models.json');
+});
+
+test('check: a .md file, a docs/ file, a .local hook and an ignored file with the header are not copies', async () => {
+  const top = await v14Repo('exempt');
+  const header = lines('#!/bin/sh', '# harness-bootstrap own words', 'exit 0');
+  put(top, 'scripts/notes.md', header);
+  put(top, 'docs/old/run-gates.sh', header);
+  put(top, '.githooks/pre-commit.local', header, 0o755);
+  put(top, '.husky/pre-push.local', header, 0o755);
+  put(top, 'build/out.mjs', header);
+  put(top, '.gitignore', lines('node_modules/', '.agents/harness/daily/', 'build/'));
+  ready(await check(top));
+  // the same text in a hook dir without .local is a copy
+  put(top, '.husky/pre-push', header, 0o755);
+  blockedOn(await check(top), 'copy left .husky/pre-push');
+});
+
+test('check: a settings entry running the project command-guard blocks; invalid JSON blocks', async () => {
+  const top = await v14Repo('settings');
+  put(top, '.claude/settings.json', {
+    hooks: {
+      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: OURS, timeout: 10 }] }],
+      PostToolUse: [{ matcher: 'Edit|Write', hooks: [{ type: 'command', command: OWNER, timeout: 30 }] }],
+    },
+  });
+  const r = await check(top);
+  blockedOn(r, `hook entry left .claude/settings.json: ${OURS}`);
+  assert.ok(!r.lines.some(l => l.includes(OWNER)), 'the owner entry is not named');
+  put(top, '.claude/settings.json', '{ "hooks": ');
+  blockedOn(await check(top), 'invalid JSON .claude/settings.json');
+});
+
+test('check: an own hook that runs a harness file that is gone blocks; an own script or a kept file does not', async () => {
+  const top = await v14Repo('dead-call');
+  put(top, '.githooks/commit-msg', lines('#!/bin/sh', 'sh .githooks/harness-guard.sh "$1" || exit 1', 'exit 0'), 0o755);
+  blockedOn(await check(top), 'hook .githooks/commit-msg:2 runs sh .githooks/harness-guard.sh "$1", a harness file that is gone');
+  // a .local hook (T2 left a line) and a call through the repository root, a template only this runtime has
+  put(top, '.githooks/commit-msg', lines('#!/bin/sh', 'exit 0'), 0o755);
+  put(top, '.githooks/pre-commit.local', lines('#!/bin/sh', 'ROOT=$(git rev-parse --show-toplevel)', 'bash "$ROOT/scripts/run-gates.sh" --since main || exit 1', 'node scripts/lib/estimate-core.mjs'), 0o755);
+  const r = await check(top);
+  blockedOn(r, 'hook .githooks/pre-commit.local:3 runs bash "$ROOT/scripts/run-gates.sh" --since main, a harness file that is gone');
+  assert.ok(r.lines.includes('MIGRATE check FAIL hook .githooks/pre-commit.local:4 runs node scripts/lib/estimate-core.mjs, a harness file that is gone'), r.lines.join('\n'));
+  // the owner's own script, a comment, and a harness name whose file the owner kept are not calls of a gone file
+  put(top, 'scripts/lint.sh', lines('#!/bin/sh', 'exit 0'), 0o755);
+  put(top, 'scripts/run-gates.sh', lines('#!/bin/sh', '# the owner\'s own gates', 'exit 0'), 0o755);
+  put(top, '.githooks/pre-commit.local', lines('#!/bin/sh', '# was: bash scripts/unit-step.mjs', 'sh scripts/lint.sh || exit 1', 'bash scripts/run-gates.sh'), 0o755);
+  ready(await check(top));
+});
+
+test('check: an own hook that runs a gone harness file through the repository absolute path blocks (F-14)', async () => {
+  const top = await v14Repo('abs-call');
+  const cmd = `node "${top}/scripts/unit-step.mjs"`;
+  put(top, '.githooks/pre-commit.local', lines('#!/bin/sh', cmd), 0o755);
+  blockedOn(await check(top), `hook .githooks/pre-commit.local:2 runs ${cmd}, a harness file that is gone`);
+});
+
+test('check: a harness.json gate that runs a harness file that is gone blocks; the harness run form passes (F-2)', async () => {
+  const top = await v14Repo('gate');
+  const gate = { name: 'test', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind bun -- bun test', counted: '^COUNTED bun [1-9][0-9]* passed' };
+  put(top, '.agents/harness.json', { ...HJ, gates: [gate] });
+  blockedOn(await check(top), 'gate test runs scripts/run-counted.mjs, a harness file that is gone');
+  put(top, '.agents/harness.json', { ...HJ, gates: [{ ...gate, cmd: 'harness run run-counted --kind bun -- bun test' }] });
+  const r = await check(top);
+  ready(r);
+  assert.ok(r.lines.includes('MIGRATE check OK no gate runs a harness file that is gone'), r.lines.join('\n'));
+});
+
+test('check: a harness.json gate that runs a gone harness file through the repository absolute path blocks (F-2)', async () => {
+  const top = await v14Repo('gate-abs');
+  const gate = { name: 'test', mode: 'full', cmd: `node "${top}/scripts/run-counted.mjs" --kind bun -- bun test`, counted: '^COUNTED bun [1-9][0-9]* passed' };
+  put(top, '.agents/harness.json', { ...HJ, gates: [gate] });
+  blockedOn(await check(top), 'gate test runs scripts/run-counted.mjs, a harness file that is gone');
+  // a redirection attached to the path (F-2 round 3)
+  put(top, '.agents/harness.json', { ...HJ, gates: [{ ...gate, cmd: 'node scripts/run-counted.mjs>gate.log' }] });
+  blockedOn(await check(top), 'gate test runs scripts/run-counted.mjs, a harness file that is gone');
+});
+
+test('check: the page over 80 lines blocks', async () => {
+  const top = await v14Repo('page81');
+  const fill = Array.from({ length: 64 }, (_, i) => `- rule ${i + 1}`);
+  put(top, PAGE, pageText(...fill));
+  assert.strictEqual(read(top, PAGE).split('\n').length - 1, 81);
+  blockedOn(await check(top), 'page 81 lines, at most 80');
+  put(top, PAGE, pageText(...fill.slice(1)));
+  ready(await check(top));
+});
+
+test('check: the page missing, or without the runner pointer, or without the ids heading blocks', async () => {
+  const top = await v14Repo('page');
+  put(top, PAGE, pageText().replace(`The runner: ${RUNNER}\n`, ''));
+  blockedOn(await check(top), 'page names no runner pointer');
+  put(top, PAGE, pageText().replace('## Ids\n', '## Identifiers\n'));
+  blockedOn(await check(top), 'page has no ids heading');
+  put(top, PAGE, pageText().replace('## Plan\n', 'Plan\n').replace('## Product rules\n', '#### product rules here\n'));
+  blockedOn(await check(top), 'page has no plan heading');
+  fs.rmSync(path.join(top, PAGE));
+  blockedOn(await check(top), `page ${PAGE} missing`);
+});
+
+test('check: process.md left blocks', async () => {
+  const top = await v14Repo('process');
+  put(top, '.agents/skills/task-runner/process.md', lines('# Process'));
+  blockedOn(await check(top), 'process.md left: fold it into the page');
+});
+
+test('check: AGENTS.md with a harness:begin run block blocks; an earned block passes', async () => {
+  const top = await v14Repo('run');
+  const run = ['<!-- harness:begin run -->', 'Run the units one by one.', '<!-- harness:end run -->'];
+  const earned = ['<!-- harness:begin earned -->', 'Median unit: 1.4 h.', '<!-- harness:end earned -->'];
+  put(top, 'AGENTS.md', agentsText(AGENTS_BLOCKS.rules, AGENTS_BLOCKS.pointer, earned));
+  const ok = await check(top);
+  ready(ok);
+  assert.ok(ok.lines.includes('MIGRATE check OK AGENTS.md pointer block, blocks kept: rules, pointer, earned'), ok.lines.join('\n'));
+  put(top, 'AGENTS.md', agentsText(AGENTS_BLOCKS.rules, AGENTS_BLOCKS.pointer, earned, run));
+  // lines: 1 title, 2 blank, 3-5 rules, 6, 7-9 pointer, 10, 11-13 earned, 14, 15 run
+  blockedOn(await check(top), 'AGENTS.md:15 harness:begin run left');
+  fs.rmSync(path.join(top, 'AGENTS.md'));
+  blockedOn(await check(top), 'AGENTS.md missing');
+});
+
+test('check: AGENTS.md without the pointer block, or a pointer block missing a path, blocks', async () => {
+  const top = await v14Repo('pointer');
+  put(top, 'AGENTS.md', agentsText(AGENTS_BLOCKS.rules));
+  blockedOn(await check(top), 'AGENTS.md has no pointer block');
+  put(top, 'AGENTS.md', agentsText(AGENTS_BLOCKS.rules, ['<!-- harness:begin pointer -->', `The page: ${PAGE}.`, '<!-- harness:end pointer -->']));
+  blockedOn(await check(top), 'pointer block names no reference/runner.md');
+  // the paths outside the block do not count
+  put(top, 'AGENTS.md', agentsText([`See ${PAGE}`], ['<!-- harness:begin pointer -->', `The runner: ${RUNNER}.`, '<!-- harness:end pointer -->']));
+  blockedOn(await check(top), `pointer block names no ${PAGE}`);
+});
+
+test('check: unbalanced harness markers block', async () => {
+  const top = await v14Repo('unbalanced');
+  put(top, 'AGENTS.md', agentsText(['<!-- harness:begin rules -->', 'no end'], AGENTS_BLOCKS.pointer));
+  blockedOn(await check(top), 'AGENTS.md:3 unbalanced harness:begin rules');
+  put(top, 'AGENTS.md', agentsText(AGENTS_BLOCKS.rules, ['<!-- harness:end policy -->'], AGENTS_BLOCKS.pointer));
+  blockedOn(await check(top), 'AGENTS.md:7 unbalanced harness:end policy');
+});
+
+test('check: no .gitignore daily line blocks; the leading-slash form passes', async () => {
+  const top = await v14Repo('gitignore');
+  put(top, '.gitignore', lines('node_modules/'));
+  blockedOn(await check(top), 'gitignore has no .agents/harness/daily/ line');
+  put(top, '.gitignore', lines('node_modules/', '/.agents/harness/daily'));
+  ready(await check(top));
+});
+
+test('check: no upstream notes blocks', async () => {
+  const top = await v14Repo('notes');
+  fs.rmSync(path.join(top, 'docs/harness/upstream-notes.md'));
+  blockedOn(await check(top), 'upstream notes docs/harness/upstream-notes.md missing');
+  fs.mkdirSync(path.join(top, 'docs/harness/upstream-notes.md'));
+  blockedOn(await check(top), 'upstream notes docs/harness/upstream-notes.md is not a regular file');
+});
+
+test('check: an own-agent copy is a DIFF and still READY', async () => {
+  const top = await v14Repo('agent');
+  put(top, '.claude/agents/claim-auditor.md', lines('---', 'name: claim-auditor', '---', 'shop facts'));
+  const r = await check(top);
+  ready(r);
+  assert.ok(r.lines.includes('MIGRATE check DIFF own agent copy .claude/agents/claim-auditor.md: delete it once its facts are in the page; ZCode keeps it'), r.lines.join('\n'));
+});
+
+test('check: it writes nothing', async () => {
+  const top = await v14Repo('readonly');
+  put(top, '.agents/harness.json', { ...HJ, mainline: 'trunk' });
+  const before = git(top, ['status', '--porcelain', '--untracked-files=all']);
+  const stub = read(top, '.githooks/pre-commit');
+  await check(top);
+  assert.strictEqual(git(top, ['status', '--porcelain', '--untracked-files=all']), before);
+  assert.strictEqual(read(top, '.githooks/pre-commit'), stub);
+});
+
+test('checklist: the AGENTS.md items name only the blocks that go, and the pointer item when none is there', async () => {
+  const { checklist, AGENTS_KEEP } = await load('migrate/checklist.mjs');
+  assert.deepStrictEqual(AGENTS_KEEP, ['rules', 'policy', 'risk-map', 'merge', 'pointer', 'earned']);
+  const top = tmpDir('checklist');
+  const block = id => [`<!-- harness:begin ${id} -->`, `${id} text`, `<!-- harness:end ${id} -->`];
+  put(top, 'AGENTS.md', agentsText(...['rules', 'policy', 'risk-map', 'merge', 'run', 'commands', 'earned'].map(block)));
+  put(top, PAGE, pageText());
+  const items = checklist({ plan: {}, top, snapshotDir: tmpDir('snap'), runtimeDir: SKILL });
+  const agents = items.filter(l => l.startsWith('MIGRATE checklist AGENTS.md'));
+  // lines: 1 title, 2 blank, then each block 3 lines and a blank: run at 19, commands at 23
+  assert.deepStrictEqual(agents, [
+    'MIGRATE checklist AGENTS.md:19 harness:begin run: replace the harness blocks with the one pointer block',
+    'MIGRATE checklist AGENTS.md:23 harness:begin commands: replace the harness blocks with the one pointer block',
+    POINTER_ITEM,
+  ]);
+  assert.strictEqual(items[items.length - 1], 'MIGRATE checklist run harness migrate --check');
+
+  // an own hook outside a stub path keeps its harness calls: each is an item; a stub-path hook's are not (T2 edits them)
+  const ownHooks = [
+    { name: 'commit-msg', path: '.githooks/commit-msg', stubPath: false, guardCalls: [{ line: 2, cmd: 'sh .githooks/harness-guard.sh "$1"' }] },
+    { name: 'pre-commit', path: '.githooks/pre-commit', stubPath: true, guardCalls: [{ line: 3, cmd: 'sh .githooks/harness-guard.sh' }] },
+  ];
+  const hooks = checklist({ plan: { files: { ownHooks } }, top, snapshotDir: tmpDir('snap'), runtimeDir: SKILL })
+    .filter(l => l.startsWith('MIGRATE checklist .githooks/'));
+  assert.deepStrictEqual(hooks, [
+    'MIGRATE checklist .githooks/commit-msg:2 runs sh .githooks/harness-guard.sh "$1", a harness file migrate deleted: drop the line; the stubs run the guard now',
+  ]);
+
+  put(top, 'AGENTS.md', agentsText(...['rules', 'pointer', 'earned'].map(block)));
+  const kept = checklist({ plan: {}, top, snapshotDir: tmpDir('snap'), runtimeDir: SKILL });
+  assert.deepStrictEqual(kept.filter(l => l.startsWith('MIGRATE checklist AGENTS.md')), []);
+});

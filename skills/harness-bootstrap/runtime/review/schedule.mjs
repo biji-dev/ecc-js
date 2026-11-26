@@ -3,12 +3,15 @@
 /**
  * WHY. The review runs unattended, so the host's own scheduler starts it: launchd agents on macOS, one
  * marked crontab block on Linux, and a printed schtasks line on Windows (written by hand there). Every
- * change goes through an injected `exec`, so a test never touches the real scheduler. Both entry points
+ * change goes through an injected `exec`, so a test never touches the real scheduler. launchd and cron
+ * belong to the account, not to HOME: with no injected `exec`, a home that is not the account home (a test's
+ * temp HOME, a scratch install) is one SKIP line and nothing is written or run. Both entry points
  * are idempotent: a plist whose content already matches, or a crontab whose marked block already
  * matches, is left alone. A dry run writes nothing and runs nothing but a read of `crontab -l`. Nothing
  * outside the review's own two labels and its own marked block is ever touched.
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -288,10 +291,20 @@ function removeCron(p, lines) {
   writeCrontab(p, split.kept.join('\n'), 'remove crontab block', lines);
 }
 
+/** True when the real scheduler would run for a home that is not this account's: the scheduler is per account. */
+function notAccountHome(args, p) {
+  if (args.exec) return false;
+  let account;
+  try { account = os.userInfo().homedir; } catch { return true; }
+  const real = (d) => { try { return fs.realpathSync(d); } catch { return path.resolve(d); } };
+  return real(p.home) !== real(account);
+}
+
 /** Install the review's schedule on this host. Never throws on a scheduler failure: a FAIL line instead. */
 export function installSchedule(args) {
   const p = plan(args);
   const lines = [`schedule ${p.host}: ${p.platform}`];
+  if (notAccountHome(args, p)) return { lines: [...lines, `SKIP ${p.home} is not the account home`] };
   if (p.platform === 'darwin') installDarwin(p, lines);
   else if (p.platform === 'win32') for (const l of schtasks(p)) lines.push(`schedule by hand: ${l}`);
   else installCron(p, lines);
@@ -302,6 +315,7 @@ export function installSchedule(args) {
 export function removeSchedule(args) {
   const p = plan(args);
   const lines = [`schedule ${p.host}: ${p.platform}`];
+  if (notAccountHome(args, p)) return { lines: [...lines, `SKIP ${p.home} is not the account home`] };
   if (p.platform === 'darwin') removeDarwin(p, lines);
   else if (p.platform === 'win32') {
     lines.push('remove by hand: schtasks /Delete /F /TN harness-review-daily');

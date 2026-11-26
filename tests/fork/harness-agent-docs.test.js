@@ -46,7 +46,14 @@ const GIT_ENV = {
   GIT_CONFIG_GLOBAL: os.devNull,
   GIT_CONFIG_NOSYSTEM: '1',
 };
-for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX']) delete GIT_ENV[key];
+for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'HARNESS_BINDINGS', 'HARNESS_BINDINGS_REF']) delete GIT_ENV[key];
+
+/** `dir` with the bindings loader at lib/bindings.mjs, where a copy of the script imports it from. */
+function withLoader(dir) {
+  fs.mkdirSync(path.join(dir, 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(SCRIPTS, 'lib', 'bindings.mjs'), path.join(dir, 'lib', 'bindings.mjs'));
+  return dir;
+}
 
 function git(cwd, ...args) {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: GIT_ENV });
@@ -120,7 +127,7 @@ test('the template test suite passes against a copy whose [B] CONFIG an install 
     assert.match(bound, from, `binding line not found: ${from}`);
     bound = bound.replace(from, () => to);
   }
-  const copy = path.join(tmp('agent-docs-bound-'), 'check-agent-docs.mjs');
+  const copy = path.join(withLoader(tmp('agent-docs-bound-')), 'check-agent-docs.mjs');
   fs.writeFileSync(copy, bound);
   const scratch = tmp('agent-docs-bound-scratch-');
   const env = { ...GIT_ENV, TMPDIR: scratch, TEMP: scratch, TMP: scratch, CHECK_AGENT_DOCS_SCRIPT: copy };
@@ -143,7 +150,7 @@ test('mutant without the rule-index check misses the index mismatch the shipped 
   const from = 'if (ruleDirExists && indexExists) {';
   const mutated = original.replace(from, 'if (false) {');
   assert.notStrictEqual(mutated, original, 'mutation did not apply');
-  const copyDir = tmp('agent-docs-mutant-');
+  const copyDir = withLoader(tmp('agent-docs-mutant-'));
   const mutant = path.join(copyDir, 'check-agent-docs.mjs');
   fs.writeFileSync(mutant, mutated);
 
@@ -156,7 +163,7 @@ test('mutant without the rule-index check misses the index mismatch the shipped 
 function mutantOf(from, to) {
   const original = fs.readFileSync(SCRIPT, 'utf8');
   assert.ok(original.includes(from), `not in the shipped file: ${from}`);
-  const mutant = path.join(tmp('agent-docs-mutant-'), 'check-agent-docs.mjs');
+  const mutant = path.join(withLoader(tmp('agent-docs-mutant-')), 'check-agent-docs.mjs');
   fs.writeFileSync(mutant, original.replace(from, to));
   return mutant;
 }
@@ -348,6 +355,38 @@ test('mutant that reads no process.md citation is killed by the template suite',
 test('mutant that drops the hint to cite process.md is killed by the template suite', () => {
   const failed = failedTestsAgainst(mutantOf('const moved = (name) => (inProcess?.(name, false) ?', 'const moved = (name) => (false ?'));
   assert.ok(failed.some((n) => n.includes('moved to process.md fails with a hint')), `not killed by the hint test: ${failed.join(' | ')}`);
+});
+
+
+/**
+ * `expr` (over the module namespace `m`) evaluated in a fresh node importing `rel` from the shipped scripts,
+ * with HARNESS_BINDINGS a temp file holding `doc`, or, when `doc` is null, no bindings variable at all from
+ * a temp dir outside any repository: the [B] defaults.
+ */
+function boundValue(rel, expr, doc) {
+  const env = { ...process.env };
+  for (const key of ['HARNESS_BINDINGS', 'HARNESS_BINDINGS_REF']) delete env[key];
+  const dir = tmp('bindings-');
+  if (doc !== null) {
+    env.HARNESS_BINDINGS = path.join(dir, 'harness.json');
+    fs.writeFileSync(env.HARNESS_BINDINGS, JSON.stringify(doc));
+  }
+  const url = require('url').pathToFileURL(path.join(SCRIPTS, rel)).href;
+  const code = `import * as m from ${JSON.stringify(url)};\nconst v = ${expr};\nconsole.log(JSON.stringify(v instanceof RegExp ? { re: v.source, flags: v.flags } : v));
+// importing a script runs it; only the value is asked for here
+process.exitCode = 0;`;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: dir, encoding: 'utf8', env });
+  assert.strictEqual(res.status, 0, res.stderr);
+  return JSON.parse(res.stdout);
+}
+
+test('[B] CONFIG bound in harness.json is the script\'s, whole; without bindings, the default', () => {
+  const shipped = boundValue('check-agent-docs.mjs', 'm.CONFIG', null);
+  assert.strictEqual(shipped.budgets.rule, 16384);
+  const config = { ...shipped, budgets: { ...shipped.budgets, rule: 4096 } };
+  const bound = boundValue('check-agent-docs.mjs', 'm.CONFIG', { schema: 1, bindings: { 'check-agent-docs': { CONFIG: config } } });
+  assert.strictEqual(bound.budgets.rule, 4096);
+  assert.deepStrictEqual({ ...bound, budgets: { ...bound.budgets, rule: 16384 } }, shipped, 'only the one budget changed');
 });
 
 for (const dir of created) fs.rmSync(dir, { recursive: true, force: true });

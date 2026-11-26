@@ -1719,6 +1719,37 @@ if (!hasGit) {
     assert.deepStrictEqual(g, { source: 'worktree', project: 'first', harness: true });
   });
 
+  test('runtime git hooks (fx4g): a committed harness.json that names no mainline: MAINLINE is the stub\'s baked name, else the template\'s; a bound mainline wins', () => {
+    const unbound = rtRepo(hhAlpha, { branch: 'trunk', json: { schema: 1, bindings: { 'command-guard': {} } } });
+    const probe = (dir, env) => JSON.parse(rtNode(`
+      import { guardValues } from ${JSON.stringify(rtUrl('git-hooks/common.mjs'))};
+      const g = guardValues(${JSON.stringify(RT_SKILL)}, ${JSON.stringify(dir)}, ${JSON.stringify(env)});
+      process.stdout.write(JSON.stringify({ source: g.source, MAINLINE: g.values.MAINLINE }));
+    `));
+    assert.deepStrictEqual(probe(unbound, { HARNESS_STUB_MAINLINE: 'trunk' }), { source: 'mainline', MAINLINE: 'trunk' });
+    assert.strictEqual(probe(unbound, {}).MAINLINE, 'main', 'no stub mainline: the template default');
+    assert.strictEqual(probe(unbound, { HARNESS_STUB_MAINLINE: '-x' }).MAINLINE, 'main', 'an invalid stub mainline: the template default');
+    const bound = rtRepo(hhAlpha, { branch: 'trunk', json: { schema: 1, mainline: 'release', bindings: { 'command-guard': {} } } });
+    assert.deepStrictEqual(probe(bound, { HARNESS_STUB_MAINLINE: 'trunk' }), { source: 'mainline', MAINLINE: 'release' }, 'the file binds the mainline');
+  });
+
+  test('runtime git hooks (fx4g): stubs that bake trunk while the committed harness.json names no mainline: a --no-verify commit on trunk is refused, the owner commits', () => {
+    const json = { schema: 1, bindings: { 'command-guard': {} } };
+    const dir = rtRepo(hhAlpha, { branch: 'trunk', json });
+    // the working tree names trunk, uncommitted (as migrate --apply leaves it), and the stubs bake it
+    fs.writeFileSync(path.join(dir, '.agents', 'harness.json'), `${JSON.stringify({ ...json, mainline: 'trunk' }, null, 2)}\n`);
+    rtNode(`import { writeStubs } from ${JSON.stringify(rtUrl('stubs/index.mjs'))}; await writeStubs({ top: ${JSON.stringify(dir)} });`);
+    assert.match(fs.readFileSync(path.join(dir, '.githooks', 'reference-transaction'), 'utf8'), /^MAINLINE='trunk'$/m);
+    assert.strictEqual(rtOk(dir, ['show', 'trunk:.agents/harness.json'], hhAlpha).includes('mainline'), false, 'the committed file names no mainline');
+    const tip = rtRev(dir, 'trunk');
+    // the commit of that output (harness.json and the stubs), with pre-commit skipped
+    rtOk(dir, ['add', '-A'], hhAlpha);
+    assertRefused(rtGit(dir, ['commit', '--no-verify', '-qm', 'bypass'], hhAlpha), /this move of trunk/);
+    assert.strictEqual(rtRev(dir, 'trunk'), tip, 'trunk did not move');
+    assertAllowed(rtGit(dir, ['commit', '--no-verify', '-qm', 'owner'], hhAlpha, RT_OWNER));
+    assert.notStrictEqual(rtRev(dir, 'trunk'), tip, 'the owner moved trunk');
+  });
+
   test('runtime git hooks: with home unset beta moves main; a host.json with no host turns the home-host check off and says so', () => {
     const plain = rtRepo(hhBeta);
     assertAllowed(rtCommit(plain, hhBeta));

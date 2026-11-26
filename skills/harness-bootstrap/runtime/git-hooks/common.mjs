@@ -20,7 +20,8 @@
  * (a first install). So an edit or a deletion of harness.json in the working tree, on a branch or in a merge
  * never re-points the check of its own commit, merge or push; an edit committed on the mainline applies from
  * the next commit on. HARNESS_STUB_MAINLINE is one name; one that is no branch name or starts with - is
- * ignored (no ref is read with it), and HEAD is next.
+ * ignored (no ref is read with it), and HEAD is next. When the file read names no mainline, MAINLINE is the
+ * stub's baked name (a valid HARNESS_STUB_MAINLINE), else the template's.
  */
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -124,7 +125,7 @@ export function guardValues(runtimeDir, top, env = {}) {
   const values = {};
   for (const name of DEFAULT_NAMES) {
     if (name === 'MAINLINE') {
-      const v = bindingFrom(data, 'harness-guard', name, [defaults[name]]);
+      const v = bindingFrom(data, 'harness-guard', name, [stubMainline(env) ?? defaults[name]]);
       values[name] = Array.isArray(v) ? v[0] : v;
     } else {
       values[name] = bindingFrom(data, 'harness-guard', name, defaults[name]);

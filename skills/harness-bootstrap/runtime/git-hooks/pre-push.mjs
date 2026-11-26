@@ -9,10 +9,11 @@
  *   d. push-mainline        what goes is not on the local mainline; the mainline only
  *   e. push-mainline        a commit the push adds on the first-parent line that is neither a merge nor
  *                           record-only (every changed path the registry or a RECORDS match); the mainline only
- * The protected branches (DEC-43(1)) are the command guard's MAINLINE binding (bindings.command-guard.MAINLINE,
- * else the mainline field), always with the mainline; a value that is not a list of branch names is the
- * mainline alone. HARNESS_LANDING=owner skips a to e. Then .githooks/pre-push.local with the same args and
- * stdin. The bindings come from the committed mainline first (DEC-58, guardValues with the stub's
+ * The protected branches (DEC-43(1), amended by DEC-61) are an explicit bindings.command-guard.MAINLINE alone;
+ * else the mainline field's names and DEFAULT_PROTECTED (main and master) with no repeats (the loader's
+ * command-guard:MAINLINE alias, kind protect); else DEFAULT_PROTECTED. Always with the mainline first when the
+ * list leaves it out; a bound value that is not a list of branch names is the mainline and DEFAULT_PROTECTED (C1). HARNESS_LANDING=owner skips a to e. Then .githooks/pre-push.local with the same
+ * args and stdin. The bindings come from the committed mainline first (DEC-58, guardValues with the stub's
  * HARNESS_STUB_MAINLINE): refs/heads/<mainline>, else HEAD, else the working tree when no commit holds
  * harness.json, so a checkout that deleted it still pushes nothing to the mainline unchecked. With no
  * repository, or harness.json in none of the three, it passes. Each refusal appends a deny line to the guard log;
@@ -26,11 +27,15 @@ const exitCode = (n) => (Number.isInteger(n) && n >= 0 && n <= 255 ? n : 1);
 const short = (sha) => String(sha).slice(0, 12);
 const BRANCH_NAME = /^[A-Za-z0-9._/-]+$/;
 
-/** The protected branches: the command guard's MAINLINE binding, the mainline first when it leaves it out. */
+// The command guard's MAINLINE default (templates/command-guard.mjs `export const MAINLINE`, a test pins the two
+// equal). Not imported from there: importing the template runs its b() calls at load.
+export const DEFAULT_PROTECTED = ['main', 'master'];
+
+/** The protected branches: the command guard's MAINLINE binding, else its default, the mainline first when it leaves it out. */
 export function protectedBranches(data, mainline) {
-  const v = bindingFrom(data || null, 'command-guard', 'MAINLINE', [mainline]);
+  const v = bindingFrom(data || null, 'command-guard', 'MAINLINE', DEFAULT_PROTECTED);
   const ok = Array.isArray(v) && v.length > 0 && v.every((b) => typeof b === 'string' && BRANCH_NAME.test(b));
-  if (!ok) return [mainline];
+  if (!ok) return [mainline, ...DEFAULT_PROTECTED.filter((b) => b !== mainline)];
   return v.includes(mainline) ? [...v] : [mainline, ...v];
 }
 const HEX_ID = /^[0-9a-f]{40,64}$/;

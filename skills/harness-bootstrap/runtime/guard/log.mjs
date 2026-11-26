@@ -8,16 +8,19 @@
  * (getFullYear, getMonth() + 1, getDate, zero-padded), as readGuardLog's localDate names it. A line
  * holds exactly {at, project, top, session, host, decision, rule, reason, cmd}: `at` is the time of
  * the append (toISOString), reason is clipped to 500 characters and cmd to 1000. The caller passes
- * what ran, never env values or a URL's userinfo. A failed write is ignored: no throw, no output.
+ * what ran, never env values. The log drops a URL's userinfo itself (C4), in cmd and reason before it
+ * clips them: `scheme://user:pass@` and `scheme://token@` become `scheme://`, every URL on the line;
+ * `git@host:path` has no scheme and stays. A failed write is ignored: no throw, no output.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 
 const REASON_MAX = 500;
 const CMD_MAX = 1000;
+const USERINFO = /([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/\s]*@/g;
 
 const pad = (n) => String(n).padStart(2, '0');
-const clip = (s, n) => String(s ?? '').slice(0, n);
+const clip = (s, n) => String(s ?? '').replace(USERINFO, '$1').slice(0, n);
 const orNull = (v) => (v === undefined || v === null ? null : v);
 
 /** The day's log file under home, named by the local date of `date`. */

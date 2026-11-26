@@ -193,7 +193,7 @@ function program(c, timed) {
       }
     }
     if ((name === 'timeout' || name === 'gtimeout') && w.shift()) c.timed = true;
-  }
+    while (w.length && assign(w[0])) w.shift(); } // C6: bash's time takes NAME=value after it (time HUSKY=0 git)
   if (DECLS.has(base(w[0]?.v))) w.slice(1).forEach((x) => assign(x, true));
   c.argv = w.map((x) => x.v);
 }

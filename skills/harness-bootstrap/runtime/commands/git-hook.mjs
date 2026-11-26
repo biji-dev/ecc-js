@@ -12,7 +12,10 @@
  * G9: a throw from a hook module is refused when the change touches the mainline (pre-commit and
  * pre-merge-commit: the current branch is it; reference-transaction and pre-push: stdin names
  * refs/heads/<it>, or the mainline cannot be told) and passes otherwise, each with one stderr line and a
- * guard-log line (deny or failopen, rule guard-error). No name or an unknown one: usage, exit 1.
+ * guard-log line (deny or failopen, rule guard-error). The mainline there is the stub's baked name
+ * (HARNESS_STUB_MAINLINE, DEC-58) when it is a valid one, so a working-tree edit of harness.json never
+ * decides it; the working tree's harness.json only when the stub gave none. No name or an unknown one:
+ * usage, exit 1.
  *
  * C7: the only static imports are node: built-ins, so this file loads even when another runtime file is
  * missing (a hook module that does not load is a throw, and G9 answers it). The four hook names are this
@@ -73,6 +76,15 @@ function mainlineNow(top) {
   return { name: typeof v === 'string' && v ? v : 'main', known: true, project };
 }
 
+/**
+ * The stub's mainline (HARNESS_STUB_MAINLINE), or null: unset, no branch name, or a leading -. The same check
+ * as runtime/git-hooks/common.mjs stubMainline, restated here because this file imports only node: (C7).
+ */
+function stubMainline(env) {
+  const v = env && typeof env.HARNESS_STUB_MAINLINE === 'string' ? env.HARNESS_STUB_MAINLINE : '';
+  return /^[A-Za-z0-9._/-]+$/.test(v) && !v.startsWith('-') ? v : null;
+}
+
 /** What ran, for the guard log: the hook name, the state of a transaction, the remote of a push. */
 function cmdOf(name, args) {
   if (name === 'reference-transaction') return `${name} ${args[0] ?? ''}`.trim();
@@ -94,7 +106,10 @@ async function guardLog() {
 async function failSafe(name, args, stdin, ctx, error) {
   const first = String(error && error.message ? error.message : error).split('\n')[0];
   const top = repoTop();
-  const m = mainlineNow(top);
+  const now = mainlineNow(top);
+  const stub = stubMainline(process.env);
+  // G9-M: with the stub's name the mainline is known; the working tree gives only the project for the log
+  const m = stub ? { ...now, name: stub, known: true } : now;
   let touches;
   if (name === 'pre-commit' || name === 'pre-merge-commit') {
     touches = gitLine(['symbolic-ref', '--short', '-q', 'HEAD']) === m.name;

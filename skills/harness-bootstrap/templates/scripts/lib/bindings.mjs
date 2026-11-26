@@ -18,8 +18,9 @@
 // leaves the default in place and adds a line to bindingErrors(): a gate or landing check that
 // reads bindings refuses while that list is not empty, and `harness bindings --check` prints it.
 // A guard list (GUARD_LISTS) never throws either: an entry that does not revive stays as written,
-// for usableEntries to drop. Any other binding whose pattern does not compile throws where it is
-// read, on purpose (fail closed).
+// for usableEntries to drop, and a guard list bound as no list is never revived: its default stands.
+// Nor does a {"re", "flags"} that does not compile: one errors line, the default stands (C3). A plain
+// string pattern that an alias kind makes a RegExp still throws where it is read (fail closed, DEC-45).
 // Every regex the loader builds has g and y dropped (DEC-51), so no test() carries lastIndex to the next.
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -32,11 +33,14 @@ export const MAX_GUARD_LINES = 50; // its `guard` part
 
 // One project fact that more than one module reads lives in one top-level field. A key is NAME or
 // module:NAME (the module form wins); `bindings[module][NAME]` is more specific than either.
-// kind: 'branch' (an array default takes [value]), 'regex' (a string becomes a RegExp when the
-// default is one), 'regexList' (each string becomes a RegExp), 'any' (no kind check).
+// kind: 'branch' (an array default takes [value]), 'protect' (as branch, but a value from the field
+// is [...its names, ...the default] with no repeats, DEC-61: the command guard's protected list keeps
+// main and master; bindings[module][NAME] still decides alone), 'regex' (a string becomes a RegExp when
+// the default is one), 'regexList' (each string becomes a RegExp), 'any' (no kind check).
 export const ALIASES = {
   MAIN: { field: 'mainline', kind: 'branch' },
   MAINLINE: { field: 'mainline', kind: 'branch' },
+  'command-guard:MAINLINE': { field: 'mainline', kind: 'protect' },
   REGISTRY: { field: 'registry' },
   ID_PATTERN: { field: 'idPattern' },
   STATE_DIR: { field: 'dirs.state' },
@@ -184,7 +188,7 @@ const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 const guardKind = (module, name) => (hasOwn(GUARD_LISTS, module) && hasOwn(GUARD_LISTS[module], name) ? GUARD_LISTS[module][name] : null);
 const isPlain = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v) && !(v instanceof RegExp);
 const firstLine = (e) => String(e && e.message !== undefined ? e.message : e).split('\n')[0];
-const RULE_KEYS = new Set(['name', 're', 'reason', 'flags', 'owner']);
+const RULE_KEYS = new Set(['name', 're', 'reason', 'flags', 'owner', 'cite']);
 
 function compiles(re, flags) {
   try {
@@ -214,6 +218,7 @@ function ruleProblem(entry) {
   if (!nonEmpty(entry.reason)) return 'no reason';
   if (entry.flags !== undefined && !(typeof entry.flags === 'string' && /^[dgimsuy]*$/.test(entry.flags))) return 'flags must be letters of dgimsuy';
   if (entry.owner !== undefined && typeof entry.owner !== 'boolean') return 'owner must be true or false';
+  if (entry.cite !== undefined && typeof entry.cite !== 'string') return 'cite is not a string';
   const extra = Object.keys(entry).find(k => !RULE_KEYS.has(k));
   if (extra !== undefined) return `unknown key ${extra}`;
   return compiles(entry.re, entry.flags);
@@ -266,7 +271,7 @@ function getPath(data, field) {
 }
 
 function shape(kind, value, fallback) {
-  if (kind === 'branch' && Array.isArray(fallback) && typeof value === 'string') return [value];
+  if ((kind === 'branch' || kind === 'protect') && Array.isArray(fallback) && typeof value === 'string') return [value];
   if (kind === 'regex' && fallback instanceof RegExp && typeof value === 'string') return new RegExp(value);
   if (kind === 'regexList' && Array.isArray(value)) return value.map(v => (typeof v === 'string' ? new RegExp(v) : v));
   return value;
@@ -284,18 +289,34 @@ export function bindingFrom(data, module, name, fallback) {
   const alias = ALIASES[`${module}:${name}`] || ALIASES[name];
   let value;
   let where;
-  // the alias's kind shapes the value whichever place gave it, so bindings[module][NAME] reads as the field does
-  if (own && Object.prototype.hasOwnProperty.call(own, name)) {
-    // DEC-44: a guard list revives entry by entry; one that does not compile stays for usableEntries to drop
-    value = guardKind(module, name) && Array.isArray(own[name])
-      ? own[name].map(reviveEntry)
-      : shape(alias && alias.kind, revive(own[name]), fallback);
-    where = `bindings.${module}.${name}`;
-  } else if (alias && getPath(data, alias.field) !== undefined) {
-    value = shape(alias.kind, revive(getPath(data, alias.field)), fallback);
-    where = alias.field;
+  let raw;
+  const isOwn = Boolean(own) && Object.prototype.hasOwnProperty.call(own, name);
+  if (isOwn) [raw, where] = [own[name], `bindings.${module}.${name}`];
+  else if (alias && getPath(data, alias.field) !== undefined) [raw, where] = [getPath(data, alias.field), alias.field];
+  else return fallback;
+  const tag = `${where} (${module}:${name})`;
+  if (isOwn && guardKind(module, name)) {
+    // C3: a guard list that is no list is never revived; DEC-44: one revives entry by entry, and an entry
+    // that does not compile stays for usableEntries to drop
+    if (!Array.isArray(raw)) {
+      errors.push(`${tag}: expected array, got ${kindOf(raw)}; the default stands`);
+      return fallback;
+    }
+    value = raw.map(reviveEntry);
   } else {
-    return fallback;
+    let revived;
+    try {
+      revived = revive(raw);
+    } catch (e) {
+      errors.push(`${tag}: does not compile: ${firstLine(e)}; the default stands`);
+      return fallback;
+    }
+    // the alias's kind shapes the value whichever place gave it, so bindings[module][NAME] reads as the field does
+    value = shape(alias && alias.kind, revived, fallback);
+    // DEC-61: from the field, a protect list is the field's names, then the default, with no repeats
+    if (!isOwn && alias.kind === 'protect' && Array.isArray(fallback) && Array.isArray(value)) {
+      value = [...new Set([...value.filter((v) => typeof v === 'string'), ...fallback])];
+    }
   }
   if (alias && alias.kind === 'any') return value;
   if (fallback === null || fallback === undefined || kindOf(value) === kindOf(fallback)) return value;
@@ -330,7 +351,7 @@ export function toShell(module, names = []) {
     else {
       const alias = ALIASES[`${module}:${name}`] || ALIASES[name];
       if (alias) v = revive(getPath(data, alias.field));
-      if (alias && alias.kind === 'branch' && Array.isArray(v)) v = v[0];
+      if (alias && (alias.kind === 'branch' || alias.kind === 'protect') && Array.isArray(v)) v = v[0];
     }
     if (v !== undefined) lines.push(`${name}=${shellQuote(shellText(v))}`);
   }
@@ -404,7 +425,22 @@ export function validateBindings(obj, text = null) {
     for (const [m, names] of Object.entries(obj.bindings)) {
       if (!/^[a-z][a-z0-9.-]*$/.test(m)) p.push(`bindings: module ${m} must be a file basename`);
       if (!names || typeof names !== 'object' || Array.isArray(names)) p.push(`bindings.${m} must be an object`);
-      else for (const n of Object.keys(names)) if (!/^[A-Z][A-Z0-9_]*$/.test(n)) p.push(`bindings.${m}.${n}: a binding name is UPPER_SNAKE`);
+      else for (const n of Object.keys(names)) {
+        if (!/^[A-Z][A-Z0-9_]*$/.test(n)) p.push(`bindings.${m}.${n}: a binding name is UPPER_SNAKE`);
+        else if (!guardKind(m, n)) {
+          // C3: a {re, flags} that does not compile (a guard list's entries are checked one by one below)
+          try {
+            revive(names[n]);
+          } catch (e) {
+            p.push(`bindings.${m}.${n}: does not compile: ${firstLine(e)}`);
+          }
+        }
+      }
+    }
+    // A6: the commit guard takes only these two scopes and refuses every commit on any other
+    const hg = obj.bindings['harness-guard'];
+    if (isPlain(hg) && hasOwn(hg, 'SCOPE') && hg.SCOPE !== 'repo' && hg.SCOPE !== 'checkout') {
+      p.push(`bindings.harness-guard.SCOPE: ${JSON.stringify(hg.SCOPE)} is not repo or checkout`);
     }
     // DEC-44: each guard list entry as written (never revived here: revive throws on the very entries this reports)
     for (const [m, names] of Object.entries(GUARD_LISTS)) {

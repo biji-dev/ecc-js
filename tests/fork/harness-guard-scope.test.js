@@ -1550,6 +1550,72 @@ if (!hasGit) {
     }
   });
 
+  test('runtime git hooks (C1): protectedBranches with no binding is the command guard\'s default (main, master), the mainline first when it is neither; a binding decides alone', () => {
+    rtSetup();
+    const got = JSON.parse(rtNode(`
+      const pp = await import(${JSON.stringify(rtUrl('git-hooks/pre-push.mjs'))});
+      const bound = (v) => ({ schema: 1, bindings: { 'command-guard': { MAINLINE: v } } });
+      process.stdout.write(JSON.stringify({
+        main: pp.protectedBranches({ schema: 1 }, 'main'),
+        develop: pp.protectedBranches({ schema: 1 }, 'develop'),
+        none: pp.protectedBranches(null, 'main'),
+        bound: pp.protectedBranches(bound(['main']), 'main'),
+        invalidDevelop: pp.protectedBranches(bound(['bad name']), 'develop'),
+        invalidMaster: pp.protectedBranches(bound([]), 'master'),
+        fieldMain: pp.protectedBranches({ schema: 1, mainline: 'main' }, 'main'),
+        fieldDevelop: pp.protectedBranches({ schema: 1, mainline: 'develop' }, 'develop'),
+        fieldList: pp.protectedBranches({ schema: 1, mainline: ['develop', 'release'] }, 'develop'),
+        boundOverField: pp.protectedBranches({ schema: 1, mainline: 'develop', bindings: { 'command-guard': { MAINLINE: ['main'] } } }, 'develop'),
+      }));`));
+    assert.deepStrictEqual(got, {
+      main: ['main', 'master'],
+      develop: ['develop', 'main', 'master'],
+      none: ['main', 'master'],
+      bound: ['main'],
+      invalidDevelop: ['develop', 'main', 'master'],
+      invalidMaster: ['master', 'main'],
+      // DEC-61: the mainline field joins the default; an explicit binding decides alone (the mainline still first)
+      fieldMain: ['main', 'master'],
+      fieldDevelop: ['develop', 'main', 'master'],
+      fieldList: ['develop', 'release', 'main', 'master'],
+      boundOverField: ['develop', 'main'],
+    });
+  });
+
+  test('runtime git hooks (DEC-61): mainline develop and no MAINLINE binding: a push that deletes master is refused (delete-mainline)', () => {
+    const dir = rtRepo(hhAlpha, { branch: 'develop', json: { schema: 1, mainline: 'develop' } });
+    const tip = rtRev(dir, 'develop');
+    const r = rtSpawn(path.join(hhAlpha, 'bin', 'harness'), ['git-hook', 'pre-push', 'origin', 'x'], {
+      cwd: dir, env: rtEnv(hhAlpha), input: `(delete) ${RT_ZERO} refs/heads/master ${tip}\n`,
+    });
+    assert.strictEqual(r.status, 1, `exit ${r.status}: ${r.stderr}`);
+    rtRefused(r, 'delete-mainline', /this push deletes master on origin\. /);
+  });
+
+  test('runtime git hooks (C1): pre-push DEFAULT_PROTECTED equals the command guard template\'s MAINLINE line', () => {
+    rtSetup();
+    const src = fs.readFileSync(path.join(RT_SKILL, 'templates', 'command-guard.mjs'), 'utf8');
+    const m = src.match(/^export const MAINLINE = (\[[^\]]*\]);$/m);
+    assert.ok(m, 'templates/command-guard.mjs: no one-line export const MAINLINE = [...]');
+    const template = JSON.parse(m[1].replace(/'/g, '"'));
+    const def = JSON.parse(rtNode(`const pp = await import(${JSON.stringify(rtUrl('git-hooks/pre-push.mjs'))}); process.stdout.write(JSON.stringify(pp.DEFAULT_PROTECTED ?? null));`));
+    assert.deepStrictEqual(def, template);
+  });
+
+  test('runtime git hooks (C1): with no MAINLINE binding a push that deletes master is refused (delete-mainline) and logged', () => {
+    const dir = rtRepo(hhAlpha);
+    const main = rtRev(dir, 'main');
+    const before = rtLog(hhAlpha, dir).length;
+    const r = rtSpawn(path.join(hhAlpha, 'bin', 'harness'), ['git-hook', 'pre-push', 'origin', 'x'], {
+      cwd: dir, env: rtEnv(hhAlpha), input: `(delete) ${RT_ZERO} refs/heads/master ${main}\n`,
+    });
+    assert.strictEqual(r.status, 1, `exit ${r.status}: ${r.stderr}`);
+    rtRefused(r, 'delete-mainline', /this push deletes master on origin\. /);
+    const e = rtLast(hhAlpha, dir, before);
+    assert.strictEqual(e.decision, 'deny');
+    assert.strictEqual(e.rule, 'delete-mainline');
+  });
+
   test('runtime git hooks: home host beta, home alpha: main commits and pushes refused, a branch commits, a sync and pack-refs pass', () => {
     const dir = rtRepo(hhBeta, { json: { schema: 1, home: 'alpha' } });
     const before = rtLog(hhBeta, dir).length;
@@ -1748,6 +1814,30 @@ if (!hasGit) {
     const m = rtCommit(dir, hh);
     assert.notStrictEqual(m.status, 0, 'a main commit went through a runtime with no log.mjs');
     assert.ok(m.stderr.includes('; the change to main is refused until the runtime works (harness doctor).'), m.stderr);
+  });
+
+  test('runtime git hooks (G9-M): with a broken runtime the stub\'s mainline decides, not the working tree: harness.json edited to name trunk, a main commit is still refused naming main; a branch commit passes', () => {
+    rtSetup();
+    const root = rtTmp('broken-m');
+    const copy = path.join(root, 'copy');
+    fs.cpSync(RT_SKILL, copy, { recursive: true, filter: (p) => !p.endsWith('.test.mjs') });
+    const hh = path.join(root, 'hh');
+    fs.mkdirSync(path.join(hh, 'runtime'), { recursive: true });
+    fs.symlinkSync(copy, path.join(hh, 'runtime', 'current'));
+    rtNode(`import { writeShim } from ${JSON.stringify(rtUrl('install/shim.mjs'))}; writeShim({ harnessHome: ${JSON.stringify(hh)}, node: process.execPath });`);
+    const dir = rtRepo(hh);
+    fs.rmSync(path.join(copy, 'runtime', 'guard', 'log.mjs'));
+    // an uncommitted edit: the working tree names another mainline
+    fs.writeFileSync(path.join(dir, '.agents', 'harness.json'), `${JSON.stringify({ schema: 1, mainline: 'trunk' }, null, 2)}\n`);
+    const mainBefore = rtRev(dir, 'main');
+    const m = rtCommit(dir, hh);
+    assert.notStrictEqual(m.status, 0, 'a main commit went through a broken runtime whose working tree names trunk');
+    assert.ok(m.stderr.includes('; the change to main is refused until the runtime works (harness doctor).'), m.stderr);
+    assert.strictEqual(rtRev(dir, 'main'), mainBefore, 'main moved');
+    rtOk(dir, ['switch', '-qc', 'fix/g9m'], hh);
+    const r = rtCommit(dir, hh);
+    assertAllowed(r);
+    assert.ok(/^harness git-hook pre-commit: .*; passed \(the change is not to main\)\.$/m.test(r.stderr), r.stderr);
   });
 
   test('runtime git hooks (C7): a runtime copy without runtime/stubs/index.mjs still loads git-hook: a branch commit passes and the commit guard still runs', () => {

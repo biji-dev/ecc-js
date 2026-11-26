@@ -246,6 +246,13 @@ async function main() {
     for (const c of [undefined, null, {}, 42, '', '"', "'", '$(', '`', 'a <<', '((((', '\\']) assert.strictEqual(guard.check(c), null, String(c));
   });
 
+  await test('C6: an assignment after a wrapper (time, time -p, nice) or after ! is read: HUSKY=0 there is no-verify; time git status passes', () => {
+    for (const c of ['time HUSKY=0 git commit -m x', 'time -p HUSKY=0 git commit -m x', 'nice HUSKY=0 git commit -m x', '! HUSKY=0 git commit -m x']) {
+      assert.strictEqual(answer(at(c)), 'no-verify', c);
+    }
+    assert.strictEqual(at('time git status'), null);
+  });
+
   console.log('\nedit-guard adapter');
   const EDIT_ADAPTER = path.join(SKILL, 'runtime', 'hooks', 'edit-guard.mjs');
   const editAt = (top, rel, tool = 'Edit') => ({ tool_name: tool, tool_input: { file_path: path.join(top, rel) }, cwd: top, session_id: 'sess-2' });
@@ -326,6 +333,77 @@ async function main() {
     assert.strictEqual(after.length, 1, JSON.stringify(after));
     assert.deepStrictEqual([after[0].decision, after[0].rule, after[0].cmd], ['failopen', 'guard-error', 'Edit']);
     assert.ok(after[0].reason.startsWith('bad binding: bindings.edit-guard.PROTECTED[0]: does not compile:'), after[0].reason);
+  });
+
+  console.log('\nbindings the guards read wrong (C3, C5) and the guard log (C4)');
+
+  await test('C3: a guard list bound as no list keeps the built-in list: a Write of .env and git commit --no-verify are refused, each with a bad binding line', async () => {
+    const bad = { re: '(' };
+    const editTop = repo({ schema: 1, project: 'shop', bindings: { 'edit-guard': { PROTECTED: bad } } });
+    const editHome = harnessHome();
+    const e = adapter({ cwd: editTop, input: editAt(editTop, '.env', 'Write'), home: editHome, file: EDIT_ADAPTER });
+    assert.strictEqual(e.status, 2, e.err);
+    assert.match(e.err, /^BLOCKED \(protected-path\): \.env is /);
+    const editLines = await logLines(editHome);
+    assert.deepStrictEqual(editLines.map((l) => [l.decision, l.rule]), [['failopen', 'guard-error'], ['deny', 'protected-path']]);
+    assert.ok(editLines[0].reason.startsWith('bad binding: '), editLines[0].reason);
+    assert.ok(editLines[0].reason.includes('(edit-guard:PROTECTED): expected array, got object'), editLines[0].reason);
+
+    const cmdTop = repo({ schema: 1, project: 'shop', bindings: { 'command-guard': { EXTRA_RULES: bad } } });
+    const cmdHome = harnessHome();
+    const c = adapter({ cwd: cmdTop, input: bash('git commit --no-verify -m x', cmdTop), home: cmdHome });
+    assert.strictEqual(c.status, 2, c.err);
+    assert.match(c.err, /^BLOCKED \(no-verify\): /);
+    const cmdLines = await logLines(cmdHome);
+    assert.deepStrictEqual(cmdLines.map((l) => [l.decision, l.rule]), [['failopen', 'guard-error'], ['deny', 'no-verify']]);
+    assert.ok(cmdLines[0].reason.startsWith('bad binding: '), cmdLines[0].reason);
+    assert.ok(cmdLines[0].reason.includes('(command-guard:EXTRA_RULES): expected array, got object'), cmdLines[0].reason);
+  });
+
+  await test('C5: a cited EXTRA_RULES entry is kept and refuses make; a numeric cite is dropped as cite is not a string', async () => {
+    const rule = { name: 'no-make', re: '^make$', reason: 'use the scoped build', cite: 'transcript 2026-11-20' };
+    const top = repo({ schema: 1, project: 'shop', bindings: { 'command-guard': { EXTRA_RULES: [rule] } } });
+    const home = harnessHome();
+    const r = adapter({ cwd: top, input: bash('make', top), home });
+    assert.strictEqual(r.status, 2, r.err);
+    assert.match(r.err, /^BLOCKED \(no-make\): use the scoped build/);
+    assert.deepStrictEqual((await logLines(home)).map((l) => [l.decision, l.rule]), [['deny', 'no-make']]);
+
+    const numTop = repo({ schema: 1, project: 'shop', bindings: { 'command-guard': { EXTRA_RULES: [{ ...rule, cite: 7 }] } } });
+    const numHome = harnessHome();
+    const n = adapter({ cwd: numTop, input: bash('make', numTop), home: numHome });
+    assert.deepStrictEqual([n.status, n.out, n.err], [0, '', '']);
+    const lines = await logLines(numHome);
+    assert.deepStrictEqual(lines.map((l) => [l.decision, l.rule, l.reason]), [
+      ['failopen', 'guard-error', 'bad binding: bindings.command-guard.EXTRA_RULES[0]: cite is not a string; the guard drops it'],
+    ]);
+  });
+
+  await test('C4: a refused git remote set-url logs the URL without its userinfo', async () => {
+    const top = repo({ schema: 1, project: 'shop' });
+    const home = harnessHome();
+    const command = 'git remote set-url origin https://user:probe-secret@example.invalid/repo.git';
+    const r = adapter({ cwd: top, input: bash(command, top), home });
+    assert.strictEqual(r.status, 2, r.err);
+    const lines = await logLines(home);
+    assert.strictEqual(lines.length, 1, JSON.stringify(lines));
+    assert.strictEqual(lines[0].rule, 'remote-change');
+    assert.strictEqual(lines[0].cmd, 'git remote set-url origin https://example.invalid/repo.git');
+    assert.ok(!JSON.stringify(lines).includes('probe-secret'), JSON.stringify(lines));
+  });
+
+  await test('C4: appendGuardLog drops user:pass@ and token@ from every URL in cmd and reason, and leaves git@host:path alone', async () => {
+    logMod ??= await import(pathToFileURL(LOG).href);
+    const home = tmp('command-guard-log-');
+    logMod.appendGuardLog(home, { decision: 'deny', rule: 'r1', reason: 'from https://user:pass@example.invalid/a.git', cmd: 'git clone https://user:pass@example.invalid/a.git' });
+    logMod.appendGuardLog(home, { decision: 'deny', rule: 'r2', reason: 'token https://tok123@example.invalid/b', cmd: 'git fetch https://tok123@example.invalid/b main' });
+    logMod.appendGuardLog(home, { decision: 'deny', rule: 'r3', reason: 'r', cmd: 'git push https://u:p@one.example.invalid/x ssh://t@two.example.invalid/y git@three.example.invalid:z.git' });
+    const lines = await logLines(home);
+    assert.deepStrictEqual(lines.map((l) => [l.rule, l.reason, l.cmd]), [
+      ['r1', 'from https://example.invalid/a.git', 'git clone https://example.invalid/a.git'],
+      ['r2', 'token https://example.invalid/b', 'git fetch https://example.invalid/b main'],
+      ['r3', 'r', 'git push https://one.example.invalid/x ssh://two.example.invalid/y git@three.example.invalid:z.git'],
+    ]);
   });
 
   for (const dir of created.reverse()) fs.rmSync(dir, { recursive: true, force: true });

@@ -43,6 +43,7 @@ const STUBS = new Set(EXPECTED_COMMANDS.map(([n]) => n).filter((n) => {
 const EXPECTED_ALIASES = {
   MAIN: { field: 'mainline', kind: 'branch' },
   MAINLINE: { field: 'mainline', kind: 'branch' },
+  'command-guard:MAINLINE': { field: 'mainline', kind: 'protect' },
   REGISTRY: { field: 'registry' },
   ID_PATTERN: { field: 'idPattern' },
   STATE_DIR: { field: 'dirs.state' },

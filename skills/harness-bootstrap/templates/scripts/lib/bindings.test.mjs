@@ -534,6 +534,72 @@ test('usableEntries EXTRA_RULES (DEC-51): a rule regex drops g and y and keeps i
   assert.equal(every.re.flags, 'dimsu', 'd, i, m, s and u stay');
 });
 
+test('bindingFrom (C3): a guard list bound as no list keeps the default with a kind line, never revived, never a throw', () => {
+  const bad = { re: '(' };
+  const fallback = [/x/];
+  const protectedData = { schema: 1, bindings: { 'edit-guard': { PROTECTED: bad } } };
+  assert.equal(bindingFrom(protectedData, 'edit-guard', 'PROTECTED', fallback), fallback);
+  const ruleData = { schema: 1, bindings: { 'command-guard': { EXTRA_RULES: bad } } };
+  assert.equal(bindingFrom(ruleData, 'command-guard', 'EXTRA_RULES', fallback), fallback);
+  assert.deepEqual(bindingErrors(), [
+    'bindings.edit-guard.PROTECTED (edit-guard:PROTECTED): expected array, got object; the default stands',
+    'bindings.command-guard.EXTRA_RULES (command-guard:EXTRA_RULES): expected array, got object; the default stands',
+  ]);
+  assert.deepEqual(validateBindings({ schema: 1, bindings: { 'edit-guard': { PROTECTED: bad }, 'command-guard': { EXTRA_RULES: bad } } }), [
+    'bindings.edit-guard.PROTECTED must be a list',
+    'bindings.command-guard.EXTRA_RULES must be a list',
+  ]);
+});
+
+test('bindingFrom (C3): any other binding whose {re, flags} does not compile keeps the default with one line; validateBindings fails it', () => {
+  const fallback = [/x/];
+  const own = { schema: 1, bindings: { 'review-gate': { CRITICAL: [{ re: '(' }] } } };
+  assert.equal(bindingFrom(own, 'review-gate', 'CRITICAL', fallback), fallback);
+  const aliased = { schema: 1, paths: { critical: [{ re: '(' }] } };
+  assert.equal(bindingFrom(aliased, 'review-gate-core', 'CRITICAL', fallback), fallback);
+  assert.deepEqual(bindingErrors(), [
+    `bindings.review-gate.CRITICAL (review-gate:CRITICAL): ${UNTERMINATED}; the default stands`,
+    `paths.critical (review-gate-core:CRITICAL): ${UNTERMINATED}; the default stands`,
+  ]);
+  assert.deepEqual(validateBindings(own), [`bindings.review-gate.CRITICAL: ${UNTERMINATED}`]);
+  assert.deepEqual(validateBindings(aliased), ['paths: {"re":"("} does not compile']);
+});
+
+test('entryProblem rule (C5): cite is a known key; a string cite is kept, any other cite is dropped', () => {
+  const cited = { ...GOOD_RULE, cite: 'transcript 2026-11-20' };
+  assert.equal(entryProblem('rule', cited), null);
+  const kept = usableEntries('command-guard', 'EXTRA_RULES', [cited]);
+  assert.equal(kept.kept.length, 1);
+  assert.deepEqual(kept.dropped, []);
+  assert.equal(entryProblem('rule', { ...GOOD_RULE, cite: 7 }), 'cite is not a string');
+  assert.deepEqual(usableEntries('command-guard', 'EXTRA_RULES', [{ ...GOOD_RULE, cite: 7 }]).dropped, [
+    { module: 'command-guard', name: 'EXTRA_RULES', index: 0, why: 'cite is not a string' },
+  ]);
+  assert.deepEqual(validateBindings({ schema: 1, bindings: { 'command-guard': { EXTRA_RULES: [cited] } } }), []);
+});
+
+test('validateBindings (A6): a bound harness-guard SCOPE other than repo or checkout is one problem naming it', () => {
+  assert.deepEqual(validateBindings({ schema: 1, bindings: { 'harness-guard': { SCOPE: 'chekout' } } }), [
+    'bindings.harness-guard.SCOPE: "chekout" is not repo or checkout',
+  ]);
+  for (const scope of ['repo', 'checkout']) assert.deepEqual(validateBindings({ schema: 1, bindings: { 'harness-guard': { SCOPE: scope } } }), [], scope);
+});
+
+test('alias command-guard:MAINLINE (DEC-61, kind protect): the mainline field joins the default; an explicit binding decides alone', () => {
+  const def = ['main', 'master'];
+  const rows = [
+    [{ schema: 1 }, ['main', 'master']],
+    [{ schema: 1, mainline: 'main' }, ['main', 'master']],
+    [{ schema: 1, mainline: 'develop' }, ['develop', 'main', 'master']],
+    [{ schema: 1, mainline: ['develop', 'release'] }, ['develop', 'release', 'main', 'master']],
+    [{ schema: 1, mainline: 'develop', bindings: { 'command-guard': { MAINLINE: ['main'] } } }, ['main']],
+  ];
+  for (const [data, want] of rows) assert.deepEqual(bindingFrom(data, 'command-guard', 'MAINLINE', def), want, JSON.stringify(data));
+  assert.deepEqual(def, ['main', 'master'], 'the fallback is never changed');
+  assert.deepEqual(bindingFrom({ schema: 1, mainline: 'develop' }, 'harness-guard', 'MAINLINE', ['main']), ['develop']);
+  assert.deepEqual(bindingErrors(), []);
+});
+
 test('revive (DEC-51): g and y are dropped at any depth, and an entry with them is never a problem', () => {
   assert.equal(revive({ a: { b: [{ re: 'x', flags: 'gimsy' }] } }).a.b[0].flags, 'ims');
   assert.equal(entryProblem('rule', { name: 'r', re: 'x', reason: 'y', flags: 'gy' }), null);

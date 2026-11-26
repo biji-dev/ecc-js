@@ -139,9 +139,12 @@ const FUNCTION_RULES = [
   '];',
 ].join('\n');
 
-/** An old command-guard copy in the snapshot <home>/migrate/<project>/<stamp>/old, its EXTRA_RULES line `rules`. */
+/**
+ * An old command-guard copy in the snapshot <home>/migrate/<project>/<stamp>/old: the template with its EXTRA_RULES
+ * binding line replaced by `rules` (an old copy wrote the list in place).
+ */
 function oldGuard(home, project, stamp, rules) {
-  const text = once(fs.readFileSync(GUARD_TEMPLATE, 'utf8'), 'export const EXTRA_RULES = [];', rules);
+  const text = once(fs.readFileSync(GUARD_TEMPLATE, 'utf8'), "export const EXTRA_RULES = b('command-guard', 'EXTRA_RULES', []);", rules);
   put(path.join(home, 'migrate', project, stamp, 'old'), '.claude/hooks/command-guard.mjs', text);
 }
 

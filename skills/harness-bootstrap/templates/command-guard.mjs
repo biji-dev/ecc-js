@@ -75,7 +75,7 @@ function tick(s, i) { let j = i + 1; while (j < s.length && s[j] !== '`') j += s
 function ansi(s, j) { // a $'...' string from s[j] (after the quote): [value, the index after its closing quote]
   const MAP = { n: '\n', t: '\t', r: '\r', e: '\x1b', a: '\x07', b: '\b', f: '\f', v: '\v' };
   let v = '';
-  for (let m = ['']; j < s.length && s[j] !== "'"; j += 1 + m[0].length) {
+  for (let m; j < s.length && s[j] !== "'"; j += 1 + m[0].length) {
     m = s[j] === '\\' ? (/^(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3})|([\s\S]))/.exec(s.slice(j + 1, j + 4)) ?? ['']) : [''];
     v += s[j] !== '\\' ? s[j] : m[1] ? String.fromCharCode(parseInt(m[1], 16)) : m[2] ? String.fromCharCode(parseInt(m[2], 8)) : (MAP[m[3]] ?? m[3] ?? '');
   }
@@ -123,7 +123,7 @@ function split(text) {
   };
   const bodies = (j) => {
     for (const { h, delim, strip } of pending.splice(0)) { const lines = [];
-      for (let e = 0, line = null; j < s.length && line !== delim; j = e + 1) {
+      for (let e, line = null; j < s.length && line !== delim; j = e + 1) {
         e = upTo(s, '\n', j); line = strip ? s.slice(j, e).replace(/^\t+/, '') : s.slice(j, e);
         if (line !== delim) lines.push(line);
       }

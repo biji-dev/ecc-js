@@ -74,6 +74,9 @@ function git(cwd, args) {
   return r.stdout;
 }
 
+// DEC-39: every block names the fix the install's own session applies
+const IMPORT_FIX = ': rewrite it on the runtime (harness run <script> or a harness command) or delete it, then run harness migrate again (T7)';
+
 const GATES = [
   { name: 'lint', mode: 'always', cmd: 'bun run lint' },
   { name: 'test', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind bun -- bun test', counted: '^COUNTED' },
@@ -282,9 +285,9 @@ test('planFiles (DEC-38): a kept file that imports a copy migrate deletes: a lis
     { path: 'scripts/lib/run-counted-project.test.mjs', copy: 'scripts/lib/run-counted-core.mjs' },
   ]);
   assert.deepStrictEqual(plan.blocked, [
-    'kept scripts/codex-run.mjs imports scripts/lib/retro-core.mjs, a harness file migrate deletes',
-    'kept scripts/lib/cli-args.test.mjs imports scripts/lib/run-counted-core.mjs, a harness file migrate deletes',
-    'kept src/app.ts imports scripts/lib/run-counted-core.mjs, a harness file migrate deletes',
+    `kept scripts/codex-run.mjs imports scripts/lib/retro-core.mjs, a harness file migrate deletes${IMPORT_FIX}`,
+    `kept scripts/lib/cli-args.test.mjs imports scripts/lib/run-counted-core.mjs, a harness file migrate deletes${IMPORT_FIX}`,
+    `kept src/app.ts imports scripts/lib/run-counted-core.mjs, a harness file migrate deletes${IMPORT_FIX}`,
   ]);
   for (const d of plan.deletedTests) assert.ok(!plan.kept.includes(d.path), d.path);
   assert.ok(plan.kept.includes('scripts/lib/gate-floors.test.mjs'));
@@ -300,7 +303,7 @@ test('planFiles (DEC-38): a kept file that imports a copy migrate deletes: a lis
     'MIGRATE files DELETE scripts/lib/retro-project.test.mjs (tests a deleted copy scripts/lib/retro-core.mjs)',
     'MIGRATE files DELETE scripts/lib/run-counted-project.test.mjs (tests a deleted copy scripts/lib/run-counted-core.mjs)',
   ]);
-  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE BLOCKED kept scripts/codex-run.mjs imports scripts/lib/retro-core.mjs, a harness file migrate deletes');
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED kept scripts/codex-run.mjs imports scripts/lib/retro-core.mjs, a harness file migrate deletes${IMPORT_FIX}`);
 
   // outside a git repository (no file list from git): every kept file is read
   const bare = tmpDir('imports-bare');
@@ -337,7 +340,151 @@ test('planFiles: core.hooksPath names the hooks dir; a guard run through $(dirna
   }]);
   assert.deepStrictEqual(plan.heldRows, [], 'no registry, no rows');
   assert.deepStrictEqual(plan.gitignore, { file: '.gitignore', hasDaily: true });
+  // DEC-39: apply takes only .githooks or husky's .husky/_, so the plan blocks another hooks dir, naming the fix
+  assert.deepStrictEqual(plan.blocked, ["core.hooksPath is hooks, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to .githooks, then run harness migrate again"]);
+});
+
+test('planFiles (DEC-39): core.hooksPath at the own .githooks, absolute or relative, is no block; outside the repository blocks naming the fix', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const top = tmpDir('hp-kinds');
+  git(top, ['init', '-q', '-b', 'main']);
+  put(top, '.githooks/pre-commit', lines('#!/bin/sh', 'echo own'), 0o755);
+  const manifest = { schema: 1, entries: [] };
+  for (const v of [path.join(top, '.githooks'), `${path.join(top, '.githooks')}/`, '.githooks', './.githooks']) {
+    git(top, ['config', 'core.hooksPath', v]);
+    const plan = planFiles({ top, manifest, history: null });
+    assert.deepStrictEqual([plan.hooksPath, plan.blocked, plan.ownHooks.map((h) => [h.path, h.movesTo])], [v, [], [['.githooks/pre-commit', '.githooks/pre-commit.local']]], v);
+  }
+  const out = path.join(tmpDir('hp-out'), 'hooks');
+  git(top, ['config', 'core.hooksPath', out]);
+  assert.deepStrictEqual(planFiles({ top, manifest, history: null }).blocked, [
+    `core.hooksPath is outside the repository: ${out}: copy the hooks this repository needs into .githooks and set core.hooksPath to .githooks, then run harness migrate again`,
+  ]);
+});
+
+test('planFiles (DEC-39): a linked worktree blocks first, naming its main checkout', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const top = tmpDir('wt-main');
+  git(top, ['init', '-q', '-b', 'main']);
+  put(top, 'README.md', lines('# shop'));
+  git(top, ['add', '-A']);
+  git(top, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'init']);
+  git(top, ['config', 'core.hooksPath', path.join(top, '.githooks')]);
+  const wt = path.join(tmpDir('wt-side'), 'side');
+  git(top, ['worktree', 'add', '-q', '-b', 'side', wt]);
+  const manifest = { schema: 1, entries: [{ path: 'scripts/run-counted.mjs', kind: 'generated', template: 'templates/scripts/run-counted.mjs' }] };
+  put(wt, 'scripts/run-counted.mjs', lines('// copy'));
+  const before = snapshot(wt);
+  const plan = planFiles({ top: wt, manifest, history: null, mainline: 'trunk' });
+  assert.deepStrictEqual(snapshot(wt), before, 'planFiles wrote nothing');
+  assert.deepStrictEqual(plan.blocked, [`a linked worktree of ${top}: run harness migrate in that checkout; this worktree takes the migration when it merges trunk`]);
+  assert.deepStrictEqual([plan.provided, plan.kept, plan.ownHooks], [[], [], []]);
+  // the main checkout itself: its absolute own .githooks is no block
+  assert.deepStrictEqual(planFiles({ top, manifest: { schema: 1, entries: [] }, history: null }).blocked, []);
+});
+
+test('planFiles (DEC-39): husky keeps core.hooksPath; a hook it wraps calls the stub; a stub hook it does not wrap is reported', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const { formatPlan } = await load('report.mjs');
+  const top = tmpDir('husky');
+  git(top, ['init', '-q', '-b', 'main']);
+  git(top, ['config', 'core.hooksPath', path.join(top, '.husky/_')]);
+  put(top, '.husky/_/h', lines('#!/usr/bin/env sh', 'sh -e "$s" "$@"'), 0o755);
+  put(top, '.husky/_/.gitignore', lines('*'));
+  for (const n of ['pre-commit', 'pre-merge-commit', 'pre-push', 'post-merge']) put(top, `.husky/_/${n}`, lines('#!/usr/bin/env sh', '. "$(dirname "$0")/h"'), 0o755);
+  put(top, '.husky/pre-commit', lines('sh .githooks/harness-guard.sh "$@" || exit 1', 'npx lint-staged'));
+  put(top, '.husky/reference-transaction', lines('exec sh .githooks/harness-guard.sh "$@"'));
+  put(top, '.husky/post-merge', lines('sh .githooks/harness-guard.sh || true', 'echo merged'));
+  put(top, '.githooks/harness-guard.sh', lines('#!/bin/sh', 'exit 0'), 0o755);
+  const manifest = { schema: 1, entries: [{ path: '.githooks/harness-guard.sh', kind: 'generated', template: 'templates/harness-guard.sh' }] };
+  const before = snapshot(top);
+  const plan = planFiles({ top, manifest, history: null });
+  assert.deepStrictEqual(snapshot(top), before, 'planFiles wrote nothing');
   assert.deepStrictEqual(plan.blocked, []);
+  assert.deepStrictEqual(plan.husky, { dir: '.husky', notRun: ['reference-transaction'] });
+  const guard = (cmd) => [{ line: 1, cmd }];
+  const h = (name, stubPath, guardCalls, stubCall, create) => ({
+    name, path: `.husky/${name}`, stubPath, movesTo: null, fullSuite: [], guardCalls, husky: true, stubCall, create,
+  });
+  assert.deepStrictEqual(plan.ownHooks, [
+    h('post-merge', false, guard('sh .githooks/harness-guard.sh'), null, false),
+    h('pre-commit', true, guard('sh .githooks/harness-guard.sh "$@"'), '.githooks/pre-commit "$@"', false),
+    h('pre-merge-commit', true, [], '.githooks/pre-merge-commit "$@"', true),
+    h('pre-push', true, [], '.githooks/pre-push "$@"', true),
+    h('reference-transaction', true, guard('sh .githooks/harness-guard.sh "$@"'), null, false),
+  ]);
+  const r = formatPlan({ manifest, bindings: {}, files: plan });
+  assert.strictEqual(r.ready, true, r.lines.join('\n'));
+  for (const l of [
+    'MIGRATE hooks OK post-merge stays at .husky/post-merge',
+    'MIGRATE hooks OK pre-commit stays at .husky/pre-commit, runs .githooks/pre-commit',
+    'MIGRATE hooks OK pre-merge-commit creates .husky/pre-merge-commit, runs .githooks/pre-merge-commit',
+    'MIGRATE hooks OK pre-push creates .husky/pre-push, runs .githooks/pre-push',
+    'MIGRATE hooks OK reference-transaction stays at .husky/reference-transaction',
+    'MIGRATE husky DIFF reference-transaction not run by husky (pre-existing): .husky/_ has no reference-transaction',
+  ]) assert.ok(r.lines.includes(l), `${l}\n${r.lines.join('\n')}`);
+  // a hook that calls its stub already needs nothing
+  put(top, '.husky/pre-push', lines('.githooks/pre-push "$@"'));
+  assert.deepStrictEqual(planFiles({ top, manifest, history: null }).ownHooks.find((x) => x.name === 'pre-push'), h('pre-push', true, [], null, false));
+  // husky's .husky/_ without its runner is no husky: another hooks dir, blocked
+  fs.rmSync(path.join(top, '.husky/_/h'));
+  assert.deepStrictEqual(planFiles({ top, manifest, history: null }).blocked, [
+    `core.hooksPath is ${path.join(top, '.husky/_')}, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to .githooks, then run harness migrate again`,
+  ]);
+});
+
+test('planFiles (DEC-38 round 1): imports resolve in Node order, through symlinks, to .tsx and index.ts, past a ?query; a large module is read (F-25..F-29)', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const { formatPlan } = await load('report.mjs');
+  const top = tmpDir('resolve');
+  git(top, ['init', '-q', '-b', 'main']);
+  const gen = (p) => ({ path: p, kind: 'generated', template: `templates/${p}` });
+  const manifest = {
+    schema: 1,
+    entries: [
+      gen('lib/core.mjs'), { path: 'lib/owner.test.cjs', kind: 'reviewed' }, gen('scripts/lib/link-core.mjs'),
+      gen('lib/view.tsx'), gen('lib/idx/index.ts'), gen('lib/q.mjs'), gen('lib/big-target.mjs'),
+    ],
+  };
+  // F-25: require('./core') resolves to the kept core.js before core.mjs: the listed test stays
+  put(top, 'lib/core.mjs', lines('export const x = 1;'));
+  put(top, 'lib/core.js', lines('exports.x = 2;'));
+  put(top, 'lib/owner.test.cjs', lines("module.exports = require('./core');"));
+  // F-26: a kept symlink to a deleted copy, and a module that imports through it
+  put(top, 'scripts/lib/link-core.mjs', lines('export const x = 1;'));
+  put(top, 'src/app.mjs', lines("export { x } from './alias.mjs';"));
+  fs.symlinkSync('../scripts/lib/link-core.mjs', path.join(top, 'src/alias.mjs'));
+  // F-27: an extensionless import of a .tsx file and of a directory with index.ts
+  put(top, 'lib/view.tsx', lines('export const View = 1;'));
+  put(top, 'lib/idx/index.ts', lines('export const y = 1;'));
+  put(top, 'ui/page.tsx', lines("import { View } from '../lib/view';"));
+  put(top, 'ui/idx.ts', lines("export * from '../lib/idx';"));
+  // F-28: a query on the specifier
+  put(top, 'lib/q.mjs', lines('export const q = 1;'));
+  put(top, 'q-user.mjs', lines("export { q } from './lib/q.mjs?mode=test';"));
+  // F-29: a module over 2 MiB is read
+  put(top, 'lib/big-target.mjs', lines('export const b = 1;'));
+  put(top, 'big.mjs', `/*${' '.repeat(2 * 1024 * 1024)}*/\nimport './lib/big-target.mjs';\n`);
+  const before = snapshot(top);
+  const plan = planFiles({ top, manifest, history: null });
+  assert.deepStrictEqual(snapshot(top), before, 'planFiles wrote nothing');
+  assert.deepStrictEqual(plan.deletedTests, []);
+  assert.ok(plan.kept.includes('lib/owner.test.cjs'));
+  assert.deepStrictEqual(plan.blocked, [
+    `kept big.mjs imports lib/big-target.mjs, a harness file migrate deletes${IMPORT_FIX}`,
+    `kept q-user.mjs imports lib/q.mjs, a harness file migrate deletes${IMPORT_FIX}`,
+    'kept src/alias.mjs links to scripts/lib/link-core.mjs, a harness file migrate deletes: delete it or point it at a file the repository keeps, then run harness migrate again (T7)',
+    `kept src/app.mjs imports scripts/lib/link-core.mjs, a harness file migrate deletes${IMPORT_FIX}`,
+    `kept ui/idx.ts imports lib/idx/index.ts, a harness file migrate deletes${IMPORT_FIX}`,
+    `kept ui/page.tsx imports lib/view.tsx, a harness file migrate deletes${IMPORT_FIX}`,
+  ]);
+  assert.deepStrictEqual(plan.unread, []);
+  // a module over the read limit is never skipped silently: the report names it
+  const small = planFiles({ top, manifest, history: null, moduleLimit: 1024 * 1024 });
+  assert.deepStrictEqual(small.unread, ['big.mjs']);
+  assert.ok(!small.blocked.some((b) => b.startsWith('kept big.mjs ')), small.blocked.join('\n'));
+  const r = formatPlan({ manifest, bindings: {}, files: small });
+  assert.ok(r.lines.includes('MIGRATE files DIFF big.mjs not read for imports (over 1048576 bytes): check it imports no harness file migrate deletes'), r.lines.join('\n'));
 });
 
 test('planFiles: invalid settings JSON is blocked; a manifest path outside the repository is blocked', async () => {
@@ -534,7 +681,7 @@ test('planFiles: an own hook at a stub path whose .local exists blocks (F-1)', a
   const before = snapshot(top);
   const plan = planFiles({ top, manifest, history: null });
   assert.deepStrictEqual(snapshot(top), before, 'planFiles wrote nothing');
-  const why = 'own hook .githooks/pre-commit and .githooks/pre-commit.local both exist: fold one into the other by hand (the stub runs only .githooks/pre-commit.local), then run harness migrate again';
+  const why = 'own hook .githooks/pre-commit and .githooks/pre-commit.local both exist: fold one into the other (the stub runs only .githooks/pre-commit.local), then run harness migrate again';
   assert.deepStrictEqual(plan.blocked, [why]);
   const r = formatPlan({ manifest, bindings: {}, files: plan });
   assert.strictEqual(r.ready, false);

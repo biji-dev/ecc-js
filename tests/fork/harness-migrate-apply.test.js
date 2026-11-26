@@ -401,7 +401,7 @@ test('apply: an own hook at a stub path whose .local exists blocks the plan; bot
   const before = walk(top);
   const r = await runMigrate({ mode: 'apply', cwd: top, ctx: { home: hh, runtimeDir: SKILL } });
   assert.notStrictEqual(r.code, 0, r.lines.join('\n'));
-  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE BLOCKED own hook .githooks/pre-commit and .githooks/pre-commit.local both exist: fold one into the other by hand (the stub runs only .githooks/pre-commit.local), then run harness migrate again', r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE BLOCKED own hook .githooks/pre-commit and .githooks/pre-commit.local both exist: fold one into the other (the stub runs only .githooks/pre-commit.local), then run harness migrate again', r.lines.join('\n'));
   assert.deepStrictEqual(walk(top), before, 'nothing changed');
   assert.strictEqual(exists(top, '.agents/harness.json'), false);
   assert.ok(!fs.existsSync(path.join(hh, 'migrate')), 'no snapshot');

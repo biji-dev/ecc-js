@@ -30,29 +30,14 @@
  * region and outside the header prose (extract.mjs extractBindings' `stray`, its markerLines and
  * headerLines rules for js, copied here). extractBindings itself is not called: it evaluates each
  * initializer with this process's own `process` and `b` objects in its sandbox, so `b.constructor` is
- * this process's Function and an initializer that strictB accepts (a caught attempt at code from a
- * string yields plain data in strictB's sandbox) would run the install's code in replay's own process.
- * strictB refuses everything extractBindings' `unparsed` and `functions` name. Masking hides a region
- * whole, so strictB reads each region itself (its header has the rules, the one copy replay and
- * migrate share), in short:
- *   0. a lone CR, U+2028, U+2029, `<!--` or `-->` in a region fails;
- *   1. whitespace and comments are skipped at a statement boundary (an unterminated `/*` fails);
- *   2. at the end of the region it passes;
- *   3. else the text must be `(?:export\s+)?const\s+<NAME>\s*=` (anything else fails);
- *   4. the initializer is the shortest text up to a `;`, a '\n' or the end that compiles as `(E\n)` and
- *      as `0 ? E\n : 0`, not followed by a continuation character when it ends at a '\n' or the end;
- *      one that stops compiling once each word `import` is written `import` fails (an import()
- *      call or import.meta; the word as text, a regex or a property name passes);
- * and each initializer, evaluated in order in a fresh vm context per region (afterEvaluate microtasks,
- * no code from strings, no FinalizationRegistry, WeakRef, WebAssembly, Atomics, SharedArrayBuffer or
- * ShadowRealm, and a recorder in place of Function, eval and each function prototype's `constructor`:
- * a call of it fails, caught or not), must leave every object reachable from the context's globals and hidden intrinsics unchanged and
- * yield plain data: primitives (string, number, boolean, null, undefined, bigint), a RegExp whose only
- * own key is `lastIndex` with the value 0, an Array of index keys and `length`, an object whose
- * prototype is Object.prototype or null, each of the context's own prototypes, data properties only, no
- * symbol keys, no Proxy, no cycle. Residual: effects outside the sandbox, which a context without host
- * objects cannot reach, and an initializer whose value depends on its environment (`this`, `globalThis`,
- * `process` beyond `process.env`), taken as the sandbox evaluates it.
+ * this process's Function and would run an install's code in replay's own process. Masking hides a
+ * region whole, so strictB reads each region itself, by a literal grammar (FX7, DEC-59; its header has
+ * the rules and why they are sound, the one copy replay and migrate share), in short: a lone CR,
+ * U+2028, U+2029, `<!--` or `-->` fails; each statement must be `[export] const NAME = Init` where Init
+ * is a literal value (strings, templates without a substitution, numbers, regexes, arrays, object
+ * literals, `Object.freeze(...)` and `b('<module>', '<NAME>', ...)` over them, an earlier ok NAME) or
+ * `Number(process.env.<ENV> ?? <value>)` as the whole initializer; anything else fails. Only the value's
+ * own text is evaluated, and its result must be plain data.
  */
 import { createHash } from 'node:crypto';
 import path from 'node:path';

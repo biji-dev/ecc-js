@@ -1,282 +1,405 @@
-// harness replay and migrate: the strict [B] reader, whether a file's [B] regions hold only const declarations of plain data (harness v14, slice S3, C6, DEC-52, DEC-54, DEC-55, DEC-56, DEC-57). [M] mechanism (ships as-is).
+// harness replay and migrate: the strict [B] reader, whether a file's [B] regions hold only const declarations of literal values (harness v14, slice S3, C6, DEC-52, DEC-56, DEC-57, DEC-59, DEC-60). [M] mechanism (ships as-is).
 /**
  *   strictB(text, regions) -> [{ name, line, ok, why[, value] }]
  *
  * `text` is one JS file's text; `regions` is extract.mjs findRegions(text, 'js') for it (0-based inclusive
  * line ranges), passed in by the caller, so this module imports node: built-ins only and never
  * extract.mjs. The result, in source order: one entry per `const` declaration in a region (`name` its
- * binding, `line` the 1-based line of its `const`), and one entry with `name: null` for each thing in a
- * region that is not a declaration or a comment, and for each step-0 character, at its line. `ok` is
- * whether the entry passes, `why` a short reason when it does not (null when it does). An ok entry also
- * has `value`: the plain value from this module's single evaluation of the initializer (the value
- * itself, not its carried text); a refused or null-name entry has no `value` key. Migrate takes [B]
- * values only from here. Each value is an object of one of this module's vm contexts (cross-realm):
- * a reader tests it with util.types.isRegExp and Array.isArray, never instanceof or a comparison with
- * its own realm's prototypes. A file's [B]
- * holds only values when every entry is ok (replay's verdict, closure.mjs maskedClosure); migrate names
- * each refused binding. Never throws on content. Masking hides a region whole, so this reads each region
- * itself and trusts no other reader.
+ * binding, `line` the 1-based line where it starts), and one entry with `name: null` for each thing in a
+ * region that is not a declaration, for each step-0 character and for a lexical error outside a
+ * declaration, at its line. `ok` is whether the entry passes, `why` a short reason when it does not (null
+ * when it does). An ok entry also has `value`: the plain value read from the declaration's literal (the
+ * value itself, not its carried text); a refused or null-name entry has no `value` key. Migrate takes
+ * [B] values only from here. Each value is an object of the vm context this reading made (cross-realm):
+ * a reader tests it with util.types.isRegExp and Array.isArray, never instanceof or a comparison with its
+ * own realm's prototypes. A file's [B] holds only values when every entry is ok (replay's verdict,
+ * closure.mjs maskedClosure); migrate names each refused binding. Never throws on content. Masking hides
+ * a region whole, so this reads each region itself and trusts no other reader.
  *
- * The scan, over each region's lines joined by '\n' (CRLF as LF), from a clean lexical state:
- *   0. A lone CR, U+2028, U+2029, `<!--` or `-->` anywhere in the region is a null entry at its line
- *      (`lone CR`, `line separator`, `paragraph separator`, `HTML-like comment`): JS ends a `//` comment
- *      at the three terminators, and vm.Script compiles sloppy script, where `<!--` and a line-leading
- *      `-->` are comments, while the core is an ES module that reads them as operators.
- *   1. Whitespace and comments are skipped: `//` to the end of the line, `/* ... *\/`. An unterminated
- *      `/*` is a null entry (`unterminated comment`) and ends the region's scan. This happens only at a
- *      statement boundary, where `//` and `/*` are always comments.
- *   2. At the end of the region's text the region ends.
- *   3. Else the text must match, sticky, `(?:export\s+)?const\s+(<NAME>)\s*=` (NAME `[A-Za-z_$][\w$]*`).
- *      Anything else (a statement, an assignment, `let`, `var`, a function, a class, a lone `;`, a
- *      string) is a null entry (`statement after the declaration` when it starts on the line a
- *      declaration ended on, else `not a const declaration`); the scan goes on after the shortest text
- *      from there, ending right before a '\n' or after a `;` or at the end, that compiles as a script
- *      (a leading `export ` or `export default ` dropped), and ends the region's scan when none does.
- *   4. The initializer E is the shortest text after `=` that ends right before a `;`, a '\n' or the end
- *      of the text, is not blank, compiles with new vm.Script both as `(E\n)` and as `0 ? E\n : 0` (the
- *      second makes E one expression: a top-level comma, which in a const declaration starts a second
- *      declarator, is never part of E), and, when it ends at a '\n' or the end, is not followed (next
- *      significant character, comments skipped) by a continuation character (`. ? : + - * / | & , ( [`,
- *      extract.mjs CONTINUES). The scan goes on after the `;` (consumed), or at the '\n'. No such E
- *      is a refused entry (`no complete initializer`) and the scan goes on as for a statement (3).
- *      An E that no longer compiles as `(E\n)` once each word `import` in it is replaced by
- *      `import` (the six characters backslash, u, 0, 0, 6, f in place of the `o`) is refused
- *      (`dynamic import`: the sandbox cannot see what the real module would load) and not evaluated. A
- *      keyword cannot hold an escape, so an import() call or import.meta stops compiling, while the
- *      word in a string, a template's text, a regex, a comment or a property name still compiles. The
- *      sandbox allows no code from strings (below), so no import() is built at run time.
- * Any split that differs from the JS parser's only makes the scan see text it cannot read as a
- * declaration, so it refuses; it never accepts code as a value.
+ * The reading, over each region's lines joined by '\n' (CRLF as LF), from a clean lexical state:
+ *   A1. A lone CR, U+2028, U+2029, `<!--` or `-->` anywhere in the region is a null entry at its line
+ *       (`lone CR`, `line separator`, `paragraph separator`, `HTML-like comment`).
+ *   A2. Tokens. Whitespace (U+00A0, U+FEFF and Unicode Zs too) and comments (`//` to a line terminator:
+ *       LF, CR, U+2028 or U+2029; `/* ... *\/`) are skipped; a token records whether a line terminator
+ *       precedes it (inside a skipped block comment too). A token is a string ('...' or "..." with
+ *       backslash escapes, no raw line terminator, no legacy octal escape and no \8 or \9), a template
+ *       (`...` without a substitution), a number (decimal with `_` separators, fraction and exponent;
+ *       0x, 0o, 0b; an `n` suffix; no leading 0 before a digit, not directly followed by an identifier
+ *       character or a backslash), an ASCII identifier (no backslash or non-ASCII character in or right
+ *       after it), a regex (only right after `=` `[` `(` `,` `:` or `??`, where the JS lexer reads one
+ *       too; body to an unescaped `/` outside a class, no line terminator, flags identifier characters,
+ *       and `new RegExp(body, flags)` compiles here) or an ECMAScript punctuator by maximal munch
+ *       (elsewhere `/` and `/=` are punctuators). Anything else is a lexical error (an unterminated
+ *       comment, string, template or regex, a template with a substitution, an invalid regex, a `#`, `@`,
+ *       a lone backslash, a non-ASCII character outside a string, template, regex or comment). A lexical
+ *       error refuses the declaration it falls in with its why, or is a null entry at its line outside
+ *       one, and ends the region's reading; a declaration wholly before it keeps its verdict, unless its
+ *       terminator would be the token at the error.
+ *   A3. Grammar. A region is a sequence of
+ *         Declaration := `export`? `const` NAME `=` Init Terminator
+ *         Terminator  := `;` | the end of the region | a token that starts a new line and is `export`
+ *                        or `const`
+ *         Init        := Value | W1
+ *         W1          := `Number` `(` `process` `.` `env` `.` ENV `??` Value `)`   (ENV [A-Z_][A-Z0-9_]*)
+ *         Value       := string | template | number | `-` number | `true` | `false` | `null` | `undefined`
+ *                      | regex | `[` (Elem (`,` Elem)* `,`?)? `]` | `{` (Prop (`,` Prop)* `,`?)? `}`
+ *                      | `Object` `.` `freeze` `(` Value `)` | `b` `(` string `,` string `,` Value `)`
+ *                      | REF | `(` Value `)`
+ *         Elem        := Value | `...` REF   (no hole)          Prop := Key `:` Value
+ *         Key         := identifier | string | number, never `__proto__` (an identifier, or a string whose
+ *                        text it is), and a string key holds no backslash
+ *         REF         := an identifier that names an earlier ok declaration of this file (any region)
+ *       W1 is the whole initializer only, never inside a Value; its value is the fallback Value's.
+ *       NAME: a reserved word (ES reserved words, `let`, `static`, `yield`, `await`, `implements`,
+ *       `interface`, `package`, `private`, `protected`, `public`, `enum`) makes a null entry `not a const
+ *       declaration`; an own property name of a fresh vm context's globalThis or of node's own globalThis
+ *       when this module loads (setTimeout, fetch, URL, ...), or `undefined`, `NaN`,
+ *       `Infinity`, `eval`, `arguments`, `b` or `process` is refused `shadows a global`; a NAME declared
+ *       earlier in the file is refused `declared twice`. Anything that does not start with `export`?
+ *       `const` NAME `=` is a null entry: `statement after the declaration` when it starts on the line of
+ *       the previous declaration's `;`, else `not a const declaration` (a lone `;` too). The why of a
+ *       refused declaration is the first of these that applies over its tokens up to where reading
+ *       resumes: a lexical error's; the NAME's; an `import` identifier (not a property name: after `.` or
+ *       `?.`, or before `:`) -> `dynamic import`; a `=>`, or a `function`, `class` or `async` identifier
+ *       (not a property name) -> `holds a function`; a REF-position identifier naming an earlier refused
+ *       declaration -> `uses <NAME>, which is refused`; `=` followed by a terminator -> `no complete
+ *       initializer`; a complete Init followed by a token that is no Terminator and starts a new line ->
+ *       `statement after the declaration` (on the same line it is part of the initializer); else `not a
+ *       literal value`. The why only names a refusal; the grammar decides it.
+ *       After a refused declaration or a null entry, reading resumes after the first `;` at bracket depth
+ *       0 (over ( [ { from where the refused thing started), or at the first token at depth 0 that starts
+ *       a new line and is `export` or `const`; else the region ends.
+ *   A4. Evaluation reads the value only. An accepted declaration's value is the result of evaluating the
+ *       exact source text of its Value (for W1, of the fallback Value) as `'use strict'; (<text>\n)` in the
+ *       one fresh vm context of this strictB call (no code from strings), whose globals are the earlier ok
+ *       values by name and `b` = `(m, n, d) => d` made inside the context; 100 ms each as a backstop. One
+ *       that throws (a spread of an earlier value that is not iterable) is refused `throws or times out`.
+ *       Then the value must be plain data, recursively:
+ *         - a string, number, boolean, null, undefined or bigint; or
+ *         - a RegExp (util.types.isRegExp), not a Proxy, whose prototype is the context's RegExp.prototype,
+ *           whose own keys are exactly ['lastIndex'], a data property with the value 0; or
+ *         - an Array (Array.isArray), not a Proxy, whose prototype is the context's Array.prototype, whose
+ *           own keys are its indices and `length` only, each a data property; or
+ *         - an object, not a Proxy, whose prototype is the context's Object.prototype or null, every own
+ *           key a string with a data property.
+ *       No symbol keys anywhere, and no cycle (a value shared twice is fine). util.types.isProxy is tested
+ *       before any other reflection on a value and descriptors are read, never a getter or toJSON, so no
+ *       code of the context runs on this module's stack. Anything else is refused: `holds a function`,
+ *       `holds a Proxy`, `holds an accessor`, `holds a symbol key`, `holds a cycle`, `holds a RegExp with own
+ *       keys or a lastIndex`, `holds an object of another prototype`, `holds an array with a named key`,
+ *       `holds a symbol`.
  *
- * The evaluation. Each region gets a fresh vm context: microtaskMode 'afterEvaluate' (a promise job runs
- * inside the evaluation, its timeout and the after-snapshot), codeGeneration { strings: false, wasm:
- * false } (no eval, no Function from a string), FinalizationRegistry, WeakRef, WebAssembly, Atomics,
- * SharedArrayBuffer and ShadowRealm deleted from its global (their jobs would run after the snapshot;
- * naming one is a ReferenceError), one recorder function in place of every code-from-string entry point
- * (the globals Function and eval, and the `constructor` of Function.prototype and of the generator
- * function, async function and async generator function prototypes; it counts the call, then throws an
- * EvalError, and only the host and its own closure hold the count): a declaration whose evaluation
- * calls it is refused (`code from a string`), whether or not the initializer catches the error, since
- * the real module would run that string as code. As globals the values of the earlier ok declarations by name (every earlier
- * region's too), `process` ({ env: {} }) and `b` ((m, n, d) => d), migrate's evaluate shape, both made
- * inside the context (process and b win over a declaration of that name). Each declaration's E is
- * evaluated as `(E\n)`, in order, 100 ms each; one that throws or times out is refused (`throws or
- * times out`). A declaration whose E names (as a word) a refused declaration is refused (`uses <NAME>,
- * which is refused`) and not evaluated. Each declaration's checks stand alone: a refused one is not a
- * global of the later ones, and the reading goes on.
- * The snapshot. Before each evaluation, every object reachable from the context's globalThis and from
- * its hidden intrinsics (the prototypes of an array, Map, Set, string and RegExp-string iterator, of a
- * generator function, a generator, an async function, an async generator function and an async
- * generator, %TypedArray%, and where the context has them an iterator helper and an Iterator.from
- * wrapper), through own properties (Reflect.ownKeys, symbols too; a data value, a getter and a setter
- * each followed) and [[Prototype]], is recorded: its prototype, its own keys in order and each key's
- * descriptor (value by Object.is, get and set by identity; writable, enumerable, configurable). After the evaluation the
- * recorded objects are compared in walk order, stopping at the first difference and never reading an
- * object the record does not hold; a difference refuses the declaration (`changes <NAME>` for an object
- * inside an earlier declaration's value, else `changes a built-in`). After the last declaration each ok
- * declaration's carried JSON text (RegExp as { re: source, flags }, a bigint as `<n>n`) still equals its
- * text right after its own declaration, else it is refused (`changed by a later declaration`).
- * Plain data. A value is plain when it is, recursively:
- *   - a string, number, boolean, null, undefined or bigint; or
- *   - a RegExp (util.types.isRegExp), not a Proxy, whose prototype is a RegExp.prototype of a context
- *     this reading made, whose own keys are exactly ['lastIndex'], a data property with the value 0; or
- *   - an Array (Array.isArray), not a Proxy, whose prototype is an Array.prototype of such a context,
- *     whose own keys are its indices and `length` only, each a data property; or
- *   - an object, not a Proxy, whose prototype is an Object.prototype of such a context or null, every
- *     own key a string with a data property.
- * No symbol keys anywhere, and no cycle (a value shared twice is fine). util.types.isProxy is tested
- * before any other reflection on a value, so no sandbox trap runs in this module's code. Anything else
- * is refused: `holds a function`, `holds a Proxy`, `holds an accessor`, `holds a symbol key`, `holds a
- * cycle`, `holds a RegExp with own keys or a lastIndex`, `holds an object of another prototype` (a Map,
- * Set, Date, Promise, a class instance, a swapped prototype), `holds a symbol`.
- *
- * Residual: effects outside the sandbox, which a context without host objects cannot reach (no require,
- * import, fs or network inside it), and an initializer whose value depends on its environment (`this`,
- * `globalThis`, `process` beyond `process.env`), which is taken as the sandbox evaluates it.
+ * Why it is sound. In a region whose entries are all ok, every token sits where the JS lexer reads the
+ * same token (regex only after a punctuator that cannot end an expression, no escapes or non-ASCII in a
+ * name, no line terminator the two readers could split differently), and a Value holds no call but
+ * `b(...)` and `Object.freeze(...)`, no member access, no operator but `-` on a number literal, and no
+ * assignment. Nothing in it can branch on where it runs or change anything else, so the real module
+ * computes the value read here. This holds given that the module's code outside [B] does not rebind `b`,
+ * `Object`, `Number` or `process`, which is that code's concern: replay compares it in the masked closure,
+ * and migrate carries a template's.
  */
 import { types } from 'node:util';
 import vm from 'node:vm';
 
-// step 0: a lone CR, U+2028, U+2029, or an HTML-like comment token, each with its why
+// A1: a lone CR, U+2028, U+2029, or an HTML-like comment token, each with its why
 const NOT_READ = /[\r\u2028\u2029]|<!--|-->/g;
 const NOT_READ_WHY = { '\r': 'lone CR', '\u2028': 'line separator', '\u2029': 'paragraph separator', '<!--': 'HTML-like comment', '-->': 'HTML-like comment' };
-// step 3: a const declaration up to its `=`, sticky
-const DECL = /(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=/y;
-// step 4: characters after which an expression continues on the next line (extract.mjs CONTINUES)
-const CONTINUES = new Set(['.', '?', ':', '+', '-', '*', '/', '|', '&', ',', '(', '[']);
-// step 4: the word `import`, and what replaces it for the dynamic-import test (`import`, an escape
-// a keyword cannot hold)
-const IMPORT = /\bimport\b/g;
-const IMPORT_ESCAPED = 'imp\\u006frt';
 const INDEX = /^(?:0|[1-9][0-9]*)$/;
 const EVAL_MS = 100;
-const DELETED = ['FinalizationRegistry', 'WeakRef', 'WebAssembly', 'Atomics', 'SharedArrayBuffer', 'ShadowRealm'];
-// made inside each context before its first evaluation: its prototypes, process, b, the hidden
-// intrinsics, and one recorder in place of every code-from-string entry point (the globals Function
-// and eval, the `constructor` of the function, generator function, async function and async generator
-// function prototypes): it counts the call, then throws an EvalError; only `calls`, which the host
-// holds, reads the count
-const SETUP = `(() => {
-  const P = Object.getPrototypeOf;
-  const hidden = [P([][Symbol.iterator]()), P(new Map().entries()), P(new Set().values()), P(''[Symbol.iterator]()),
-    P(/a/[Symbol.matchAll]('')), P(function* () {}), P((function* () {})()), P(async function () {}),
-    P(async function* () {}), P((async function* () {})()), P(Int8Array)];
-  if (typeof [].values().map === 'function') hidden.push(P([].values().map((x) => x)));
-  if (typeof Iterator === 'function' && typeof Iterator.from === 'function') hidden.push(P(Iterator.from({ next() { return { done: true }; } })));
-  const Refused = EvalError;
-  const define = Object.defineProperty;
-  let count = 0;
-  const recorder = function () {
-    count += 1;
-    throw new Refused('code from a string');
-  };
-  for (const proto of [P(function () {}), P(function* () {}), P(async function () {}), P(async function* () {})]) {
-    define(proto, 'constructor', { value: recorder, writable: true, enumerable: false, configurable: true });
-  }
-  define(globalThis, 'Function', { value: recorder, writable: true, enumerable: false, configurable: true });
-  define(globalThis, 'eval', { value: recorder, writable: true, enumerable: false, configurable: true });
-  return { array: Array.prototype, object: Object.prototype, regexp: RegExp.prototype, process: { env: {} }, b: (m, n, d) => d, hidden, calls: () => count };
-})()`;
 
-/** Step 4: whether E holds an import() or import.meta: with each word `import` escaped it no longer compiles. */
-const dynamicImport = (source) => source.search(IMPORT) >= 0 && !compiles(`(${source.replace(IMPORT, IMPORT_ESCAPED)}\n)`);
+// A2: the lexer's character classes and token shapes
+const isLT = (c) => c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029';
+const isWS = (c) => c === ' ' || c === '\t' || c === '\v' || c === '\f' || c === '\u00a0' || c === '\ufeff' || /\p{Zs}/u.test(c);
+const ID_START = /[A-Za-z_$]/;
+const ID_PART = /[A-Za-z0-9_$]/;
+const nonAscii = (c) => c.charCodeAt(0) > 0x7f;
+const NUM = /0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*n?|0[oO][0-7](?:_?[0-7])*n?|0[bB][01](?:_?[01])*n?|(?:0|[1-9](?:_?[0-9])*)n|(?:(?:0|[1-9](?:_?[0-9])*)(?:\.(?:[0-9](?:_?[0-9])*)?)?|\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9](?:_?[0-9])*)?/y;
+const AFTER_NUMBER = /[A-Za-z0-9_$\\]|\p{ID_Continue}/u;
+const REGEX_AFTER = new Set(['=', '[', '(', ',', ':', '??']);
+const PUNCTUATORS = ['>>>=', '...', '===', '!==', '**=', '<<=', '>>=', '>>>', '&&=', '||=', '??=', '<=', '>=', '==', '!=', '**', '++', '--',
+  '<<', '>>', '&&', '||', '??', '?.', '+=', '-=', '*=', '%=', '&=', '|=', '^=', '=>', '/=', '{', '}', '(', ')', '[', ']', '.', ';', ',',
+  '<', '>', '+', '-', '*', '%', '&', '|', '^', '!', '~', '?', ':', '=', '/'];
 
-// Step 1: { at } the index of the next character after `pos` that is not whitespace or inside a
-// comment, or { at: -1, open } when the `/*` at `open` is not closed.
-function skipBlank(text, pos) {
-  let i = pos;
-  for (;;) {
-    while (i < text.length && /\s/.test(text[i])) i += 1;
-    if (text.startsWith('//', i)) {
-      const nl = text.indexOf('\n', i);
-      if (nl < 0) return { at: text.length };
-      i = nl + 1;
-    } else if (text.startsWith('/*', i)) {
-      const end = text.indexOf('*/', i + 2);
-      if (end < 0) return { at: -1, open: i };
-      i = end + 2;
+// A3: names and words
+const RESERVED = new Set(['break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'enum',
+  'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'import', 'in', 'instanceof', 'new', 'null', 'return', 'super', 'switch',
+  'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'let', 'static', 'yield', 'await', 'implements', 'interface',
+  'package', 'private', 'protected', 'public']);
+// node's own globals too (setTimeout, fetch, URL, ...): a [B] const of that name would rebind it for the module's code
+const GLOBALS = new Set([...Object.getOwnPropertyNames(vm.runInNewContext('globalThis')), ...Object.getOwnPropertyNames(globalThis), 'undefined', 'NaN', 'Infinity', 'eval', 'arguments', 'b', 'process']);
+const LITERAL_WORDS = new Set(['true', 'false', 'null', 'undefined']);
+const FUNCTION_WORDS = new Set(['function', 'class', 'async']);
+const ENV = /^[A-Z_][A-Z0-9_]*$/;
+
+/** A2: a string or template from `i` (its quote): { end } or { why }. */
+function quoted(src, i) {
+  const q = src[i];
+  const unterminated = q === '`' ? 'unterminated template' : 'unterminated string';
+  for (let p = i + 1; ;) {
+    if (p >= src.length) return { why: unterminated };
+    const d = src[p];
+    if (d === q) return { end: p + 1 };
+    if (q !== '`' && isLT(d)) return { why: 'line terminator in a string' };
+    if (q === '`' && d === '$' && src[p + 1] === '{') return { why: 'template with a substitution' };
+    if (d === '\\') {
+      const e = src[p + 1];
+      if (e === undefined) return { why: unterminated };
+      if (/[1-9]/.test(e) || (e === '0' && /[0-9]/.test(src[p + 2] || ''))) return { why: 'legacy octal escape' };
+      p += 2;
     } else {
-      return { at: i };
+      p += 1;
     }
   }
 }
 
-function compiles(source) {
+/** A2: a regex literal from `i` (its `/`): { end } or { why }. */
+function regex(src, i) {
+  let p = i + 1;
+  let inClass = false;
+  for (;;) {
+    if (p >= src.length || isLT(src[p])) return { why: 'unterminated regex' };
+    const d = src[p];
+    if (d === '\\') {
+      if (p + 1 >= src.length || isLT(src[p + 1])) return { why: 'unterminated regex' };
+      p += 2;
+      continue;
+    }
+    p += 1;
+    if (inClass) {
+      if (d === ']') inClass = false;
+    } else if (d === '[') {
+      inClass = true;
+    } else if (d === '/') {
+      break;
+    }
+  }
+  const bodyEnd = p - 1;
+  while (p < src.length && ID_PART.test(src[p])) p += 1;
   try {
-    new vm.Script(source);
-    return true;
+    new RegExp(src.slice(i + 1, bodyEnd), src.slice(bodyEnd + 1, p));
   } catch {
-    return false;
+    return { why: 'invalid regex' };
   }
+  return { end: p };
 }
 
-/** Step 4: the end of the initializer that starts at `start` (the index of its `;` or '\n', or text.length), or -1. */
-function initializerEnd(text, start) {
-  for (let p = start; p <= text.length; p += 1) {
-    if (p < text.length && text[p] !== ';' && text[p] !== '\n') continue;
-    const e = text.slice(start, p);
-    if (e.trim() === '' || !compiles(`(${e}\n)`) || !compiles(`0 ? ${e}\n : 0`)) continue;
-    if (p === text.length || text[p] === '\n') {
-      const next = skipBlank(text, p).at;
-      if (next >= 0 && next < text.length && CONTINUES.has(text[next])) continue;
-    }
-    return p;
-  }
-  return -1;
+/** A2: a number from `i`: { t: 'num', end } or { why }. */
+function numberToken(src, i) {
+  if (src[i] === '0' && /[0-9]/.test(src[i + 1] || '')) return { why: 'legacy octal number' };
+  NUM.lastIndex = i;
+  const m = NUM.exec(src);
+  if (!m) return { why: 'invalid number' };
+  const end = i + m[0].length;
+  if (end < src.length && AFTER_NUMBER.test(src[end])) return { why: 'number followed by a name' };
+  return { t: 'num', end };
 }
 
-/** Step 3: where the scan goes on after a statement that starts at `pos`, or -1 when no prefix compiles. */
-function statementEnd(text, pos) {
-  for (let p = pos; p <= text.length; p += 1) {
-    if (p < text.length && text[p] !== ';' && text[p] !== '\n') continue;
-    const end = text[p] === ';' ? p + 1 : p;
-    const s = text.slice(pos, end).replace(/^export\s+(default\s+)?/, '');
-    if (s.trim() !== '' && compiles(s)) return end;
+/** A2: an identifier from `i`: { t: 'id', end } or { why }. */
+function idToken(src, i) {
+  let p = i + 1;
+  while (p < src.length && ID_PART.test(src[p])) p += 1;
+  if (p < src.length && (src[p] === '\\' || nonAscii(src[p]))) return { why: 'identifier with an escape or a non-ASCII character' };
+  return { t: 'id', end: p };
+}
+
+/** A2: one token's kind and end from `i`, a token's first character: { t, end } or { why }. */
+function token(src, i, prev) {
+  const c = src[i];
+  if (c === '\'' || c === '"' || c === '`') {
+    const r = quoted(src, i);
+    return r.why ? r : { t: c === '`' ? 'tpl' : 'str', end: r.end };
   }
-  return -1;
+  if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) return numberToken(src, i);
+  if (ID_START.test(c)) return idToken(src, i);
+  if (c === '/' && prev && prev.t === 'p' && REGEX_AFTER.has(prev.v)) {
+    const r = regex(src, i);
+    return r.why ? r : { t: 're', end: r.end };
+  }
+  return punctuator(src, i);
+}
+
+/** A2: the longest punctuator at `i`: { t: 'p', end } or { why }. */
+function punctuator(src, i) {
+  for (const p of PUNCTUATORS) {
+    if (!src.startsWith(p, i)) continue;
+    if (p === '?.' && /[0-9]/.test(src[i + 2] || '')) continue; // `? .5`: a conditional, not optional chaining
+    return { t: 'p', end: i + p.length };
+  }
+  return { why: 'unexpected character' };
 }
 
 /**
- * The scan of one region (see the header): pushes its null entries onto `entries` and returns its
- * declarations [{ name, line, at, source | why }]; `lineOf(offset)` is the 1-based file line of an
- * offset in `text`, `at` an offset into the whole file for ordering.
+ * A2: the tokens of a region's text, [{ t, v, start, end, nl }] (t: str, tpl, num, id, re, p), ending
+ * with { t: 'err', why, start, nl } at a lexical error.
  */
-function scanRegion(text, lineOf, base, entries) {
-  for (const m of text.matchAll(NOT_READ)) entries.push({ name: null, line: lineOf(m.index), at: base + m.index, ok: false, why: NOT_READ_WHY[m[0]] });
-  const decls = [];
-  let pos = 0;
-  let lastEndLine = -1;
-  for (;;) {
-    const { at: start, open } = skipBlank(text, pos);
-    if (start < 0) {
-      entries.push({ name: null, line: lineOf(open), at: base + open, ok: false, why: 'unterminated comment' });
-      return decls;
-    }
-    if (start >= text.length) return decls;
-    DECL.lastIndex = start;
-    const m = DECL.exec(text);
-    let next;
-    if (m) {
-      const from = start + m[0].length;
-      const end = initializerEnd(text, from);
-      const decl = { name: m[1], line: lineOf(start), at: base + start };
-      if (end < 0) {
-        decls.push({ ...decl, why: 'no complete initializer' });
-        next = statementEnd(text, start);
-      } else {
-        const source = text.slice(from, end);
-        decls.push(dynamicImport(source) ? { ...decl, why: 'dynamic import' } : { ...decl, source });
-        next = text[end] === ';' ? end + 1 : end;
-        lastEndLine = lineOf(Math.max(from, end - 1));
+function tokenize(src) {
+  const toks = [];
+  let nl = false;
+  for (let i = 0; i < src.length;) {
+    const c = src[i];
+    if (isLT(c)) {
+      nl = true;
+      i += 1;
+    } else if (isWS(c)) {
+      i += 1;
+    } else if (src.startsWith('//', i)) {
+      while (i < src.length && !isLT(src[i])) i += 1;
+    } else if (src.startsWith('/*', i)) {
+      const close = src.indexOf('*/', i + 2);
+      if (close < 0) {
+        toks.push({ t: 'err', why: 'unterminated comment', start: i, end: i, nl });
+        return toks;
       }
+      for (let p = i + 2; p < close; p += 1) if (isLT(src[p])) nl = true;
+      i = close + 2;
     } else {
-      const line = lineOf(start);
-      entries.push({ name: null, line, at: base + start, ok: false, why: line === lastEndLine ? 'statement after the declaration' : 'not a const declaration' });
-      next = statementEnd(text, start);
+      const r = token(src, i, toks[toks.length - 1]);
+      if (r.why) {
+        toks.push({ t: 'err', why: r.why, start: i, end: i, nl });
+        return toks;
+      }
+      toks.push({ t: r.t, v: src.slice(i, r.end), start: i, end: r.end, nl });
+      nl = false;
+      i = r.end;
     }
-    if (next < 0) return decls;
-    pos = next;
+  }
+  return toks;
+}
+
+const isP = (t, v) => t !== undefined && t.t === 'p' && t.v === v;
+const isId = (t, v) => t !== undefined && t.t === 'id' && (v === undefined || t.v === v);
+// A3: a token that starts a new line and is `export` or `const`
+const startsDeclaration = (t) => t !== undefined && t.nl && (isId(t, 'export') || isId(t, 'const'));
+
+/** A3: the grammar stops at a token; `uses` names an earlier refused declaration met as a REF. */
+class NotValue {
+  constructor(uses = null) {
+    this.uses = uses;
   }
 }
 
-const isObjectLike = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
+/** A3: a REF at `i`: the index after it, or throws NotValue. */
+function ref(toks, i, state) {
+  const t = toks[i];
+  if (isId(t) && state.ok.has(t.v)) return i + 1;
+  throw new NotValue(isId(t) && state.refused.has(t.v) ? t.v : null);
+}
+
+/** A3: the punctuator `v` at `j`: the index after it, or throws NotValue. */
+function expect(toks, j, v) {
+  if (!isP(toks[j], v)) throw new NotValue();
+  return j + 1;
+}
+
+/** A3: a string token at `j`: the index after it, or throws NotValue. */
+function str(toks, j) {
+  if (toks[j] === undefined || toks[j].t !== 'str') throw new NotValue();
+  return j + 1;
+}
+
+/** A3: an array literal's Elems after its `[` at `i`: the index after its `]`, or throws NotValue. */
+function arrayValue(toks, i, state) {
+  for (let j = i + 1; ;) {
+    if (isP(toks[j], ']')) return j + 1;
+    j = isP(toks[j], '...') ? ref(toks, j + 1, state) : value(toks, j, state);
+    if (isP(toks[j], ',')) j += 1;
+    else return expect(toks, j, ']');
+  }
+}
+
+/** A3: a Key at `j` (never `__proto__`, a string key without a backslash), or throws NotValue. */
+function key(toks, j) {
+  const k = toks[j];
+  if (k === undefined || !(k.t === 'id' || k.t === 'str' || k.t === 'num')) throw new NotValue();
+  if (k.v === '__proto__' || (k.t === 'str' && (k.v.includes('\\') || k.v.slice(1, -1) === '__proto__'))) throw new NotValue();
+  return j + 1;
+}
+
+/** A3: an object literal's Props after its `{` at `i`: the index after its `}`, or throws NotValue. */
+function objectValue(toks, i, state) {
+  for (let j = i + 1; ;) {
+    if (isP(toks[j], '}')) return j + 1;
+    j = value(toks, expect(toks, key(toks, j), ':'), state);
+    if (isP(toks[j], ',')) j += 1;
+    else return expect(toks, j, '}');
+  }
+}
+
+/** A3: `Object.freeze(Value)`, `b(string, string, Value)` or `(Value)` at `i`: the index after it, or null for none. */
+function wrappedValue(toks, i, state) {
+  const t = toks[i];
+  if (isId(t, 'Object') && isP(toks[i + 1], '.') && isId(toks[i + 2], 'freeze') && isP(toks[i + 3], '(')) {
+    return expect(toks, value(toks, i + 4, state), ')');
+  }
+  if (isId(t, 'b') && isP(toks[i + 1], '(')) {
+    const at = expect(toks, str(toks, expect(toks, str(toks, i + 2), ',')), ',');
+    return expect(toks, value(toks, at, state), ')');
+  }
+  if (isP(t, '(')) return expect(toks, value(toks, i + 1, state), ')');
+  return null;
+}
+
+/** A3: a Value at `i`: the index after it, or throws NotValue. */
+function value(toks, i, state) {
+  const t = toks[i];
+  if (t === undefined) throw new NotValue();
+  if (t.t === 'str' || t.t === 'tpl' || t.t === 'num' || t.t === 're') return i + 1;
+  if (isP(t, '-') && toks[i + 1] !== undefined && toks[i + 1].t === 'num') return i + 2;
+  if (isId(t) && LITERAL_WORDS.has(t.v)) return i + 1;
+  if (isP(t, '[')) return arrayValue(toks, i, state);
+  if (isP(t, '{')) return objectValue(toks, i, state);
+  return wrappedValue(toks, i, state) ?? ref(toks, i, state);
+}
+
+/** A3: an Init at `i`: { end, from, to } (the Value's token range), or throws NotValue. */
+function init(toks, i, state) {
+  if (isId(toks[i], 'Number') && isP(toks[i + 1], '(')) {
+    const shape = isId(toks[i + 2], 'process') && isP(toks[i + 3], '.') && isId(toks[i + 4], 'env') && isP(toks[i + 5], '.')
+      && isId(toks[i + 6]) && ENV.test(toks[i + 6].v) && isP(toks[i + 7], '??');
+    if (!shape) throw new NotValue();
+    const to = value(toks, i + 8, state);
+    if (!isP(toks[to], ')')) throw new NotValue();
+    return { end: to + 1, from: i + 8, to };
+  }
+  const to = value(toks, i, state);
+  return { end: to, from: i, to };
+}
 
 /**
- * The snapshot of every object reachable from `roots` (see the header): [{ o, proto, keys, descs }] in
- * walk order, or null when it meets a Proxy (whose traps it never runs).
+ * A3 resume: from a refused thing that starts at token `from` (depth counted from there; a new line's
+ * `export` or `const` counts from `check`): { next } the token index reading resumes at, -1 for the end,
+ * or { err } the lexical error met first.
  */
-function snapshot(roots) {
-  const seen = new Set();
-  const queue = roots.filter(isObjectLike);
-  const out = [];
-  for (let i = 0; i < queue.length; i += 1) {
-    const o = queue[i];
-    if (seen.has(o)) continue;
-    seen.add(o);
-    if (types.isProxy(o)) return null;
-    const proto = Object.getPrototypeOf(o);
-    const keys = Reflect.ownKeys(o);
-    const descs = keys.map((k) => Object.getOwnPropertyDescriptor(o, k));
-    out.push({ o, proto, keys, descs });
-    if (isObjectLike(proto)) queue.push(proto);
-    for (const d of descs) for (const v of [d.value, d.get, d.set]) if (isObjectLike(v) && !seen.has(v)) queue.push(v);
+function resume(toks, from, check) {
+  let depth = 0;
+  for (let j = from; j < toks.length; j += 1) {
+    const t = toks[j];
+    if (t.t === 'err') return { err: t };
+    if (j >= check && depth === 0 && startsDeclaration(t)) return { next: j };
+    if (t.t !== 'p') continue;
+    if (t.v === '(' || t.v === '[' || t.v === '{') depth += 1;
+    else if (t.v === ')' || t.v === ']' || t.v === '}') depth = Math.max(0, depth - 1);
+    else if (t.v === ';' && depth === 0) return { next: j + 1 };
   }
-  return out;
+  return { next: -1 };
 }
 
-// Object.is: NaN (Number.NaN, globalThis.NaN) is the same as itself
-const sameDesc = (a, b) => a !== undefined && b !== undefined && Object.is(a.value, b.value) && a.get === b.get && a.set === b.set
-  && a.writable === b.writable && a.enumerable === b.enumerable && a.configurable === b.configurable;
+/** A3: an identifier used as a word, not as a property name (after `.` or `?.`, or before `:`). */
+const asWord = (toks, j, words) => isId(toks[j]) && words.has(toks[j].v) && !isP(toks[j - 1], '.') && !isP(toks[j - 1], '?.') && !isP(toks[j + 1], ':');
 
-/** The first recorded object whose prototype, keys or descriptors changed (walk order), or null. */
-function firstChanged(record) {
-  for (const { o, proto, keys, descs } of record) {
-    if (Object.getPrototypeOf(o) !== proto) return o;
-    const now = Reflect.ownKeys(o);
-    if (now.length !== keys.length || now.some((k, j) => k !== keys[j])) return o;
-    for (let j = 0; j < keys.length; j += 1) if (!sameDesc(Object.getOwnPropertyDescriptor(o, keys[j]), descs[j])) return o;
-  }
-  return null;
+/**
+ * A3: the why of a declaration the grammar refused, over its tokens [from, to); `after` when a complete
+ * Init is followed by a token on a new line that is no Terminator.
+ */
+function grammarWhy(toks, from, to, at, stop, after) {
+  const range = [];
+  for (let j = from; j < to; j += 1) range.push(j);
+  if (range.some((j) => asWord(toks, j, new Set(['import'])))) return 'dynamic import';
+  if (range.some((j) => isP(toks[j], '=>') || asWord(toks, j, FUNCTION_WORDS))) return 'holds a function';
+  if (stop && stop.uses) return `uses ${stop.uses}, which is refused`;
+  const first = toks[at];
+  if (first === undefined || isP(first, ';') || startsDeclaration(first)) return 'no complete initializer';
+  return after ? 'statement after the declaration' : 'not a literal value';
 }
 
 const PRIMITIVE = new Set(['string', 'number', 'boolean', 'undefined', 'bigint']);
@@ -298,7 +421,7 @@ function shapeWhy(v, keys, descs, protos) {
   return protos.object.has(proto) || proto === null ? null : 'holds an object of another prototype';
 }
 
-/** Why `v` is not plain data (see the header), or null; `protos` the { array, object, regexp } sets of this reading's contexts. */
+/** Why `v` is not plain data (see the header), or null; `protos` the { array, object, regexp } sets of this reading's context. */
 function notPlain(v, protos, path = new Set(), done = new Set()) {
   if (v === null || PRIMITIVE.has(typeof v)) return null;
   if (typeof v === 'function') return 'holds a function';
@@ -321,91 +444,96 @@ function notPlain(v, protos, path = new Set(), done = new Set()) {
   return why;
 }
 
-// A plain value's carried JSON text (extract.mjs toCarried, then JSON.stringify; a bigint as `<n>n`).
-const carried = (v) => JSON.stringify(v, (k, x) => {
-  if (typeof x === 'bigint') return `${x}n`;
-  return types.isRegExp(x) ? { re: x.source, flags: x.flags } : x;
-});
-
-// The objects inside a plain value (its arrays, objects and regexps).
-function objectsIn(v, into, name) {
-  if (!isObjectLike(v) || into.has(v)) return;
-  into.set(v, name);
-  for (const k of Reflect.ownKeys(v)) objectsIn(Object.getOwnPropertyDescriptor(v, k).value, into, name);
+/** A4: the value of one Value's source text in this reading's context (made on first use): { value, why }. */
+function evaluate(source, state) {
+  try {
+    if (!state.ctx) {
+      state.ctx = vm.createContext({}, { codeGeneration: { strings: false, wasm: false } });
+      const [array, object, regexp] = vm.runInContext("'use strict'; globalThis.b = (m, n, d) => d; [Array.prototype, Object.prototype, RegExp.prototype]", state.ctx);
+      state.protos = { array: new Set([array]), object: new Set([object]), regexp: new Set([regexp]) };
+    }
+    const value = new vm.Script(`'use strict'; (${source}\n)`).runInContext(state.ctx, { timeout: EVAL_MS });
+    return { value, why: notPlain(value, state.protos) };
+  } catch {
+    return { why: 'throws or times out' };
+  }
 }
 
-const wordIn = (name, source) => new RegExp(`(^|[^\\w$])${name.replace(/\$/g, '\\$')}(?![\\w$])`).test(source);
+/** A3: the Init at `at`: { parsed, stop } (one of them null) and `next`, the token after its Terminator (-1: none). */
+function parseInit(toks, at, state) {
+  let parsed = null;
+  let stop = null;
+  try {
+    parsed = init(toks, at, state);
+  } catch (error) {
+    if (!(error instanceof NotValue)) throw error;
+    stop = error;
+  }
+  const term = parsed && toks[parsed.end];
+  let next = -1;
+  if (parsed && term === undefined) next = toks.length;
+  else if (parsed && isP(term, ';')) next = parsed.end + 1;
+  else if (parsed && startsDeclaration(term)) next = parsed.end;
+  return { parsed, stop, next, after: Boolean(parsed && term && term.nl) };
+}
 
 /**
- * One initializer evaluated in `ctx` between two snapshots of `roots`: { value, why }; a call of the
- * recorder (`calls` its count) refuses it, caught or not; else it throws as the initializer does.
+ * One declaration whose `const` NAME `=` starts at token k (`at` its Init): sets entry's verdict and
+ * the state's names; -> the token reading goes on at (toks.length at the end), or -1 at a lexical error.
  */
-function evaluateOne(source, ctx, roots, calls, { protos, owners }) {
-  const before = snapshot(roots);
-  if (!before) return { why: 'a Proxy among the sandbox objects' };
-  const was = calls();
-  let value;
-  try {
-    value = new vm.Script(`(${source}\n)`).runInContext(ctx, { timeout: EVAL_MS });
-  } catch (error) {
-    if (calls() !== was) return { why: 'code from a string' };
-    throw error;
+function readDeclaration(text, toks, k, at, entry, state) {
+  const { name } = entry;
+  const { parsed, stop, next: end, after } = parseInit(toks, at, state);
+  let next = end;
+  const nameWhy = GLOBALS.has(name) ? 'shadows a global' : state.declared.has(name) ? 'declared twice' : null;
+  state.declared.add(name);
+  if (next >= 0 && !nameWhy) {
+    const r = evaluate(text.slice(toks[parsed.from].start, toks[parsed.to - 1].end), state);
+    if (!r.why) {
+      Object.assign(entry, { ok: true, value: r.value });
+      state.ok.set(name, r.value);
+      state.ctx[name] = r.value;
+      return next;
+    }
+    entry.why = r.why;
+  } else if (next >= 0) {
+    entry.why = nameWhy;
+  } else {
+    const r = resume(toks, k, at);
+    next = r.err ? -1 : r.next < 0 ? toks.length : r.next;
+    entry.why = r.err ? r.err.why : nameWhy || grammarWhy(toks, k, next, at, stop, after);
   }
-  if (calls() !== was) return { why: 'code from a string' };
-  const changed = firstChanged(before);
-  if (changed) return { why: owners.has(changed) ? `changes ${owners.get(changed)}` : 'changes a built-in' };
-  return { value, why: notPlain(value, protos) };
+  state.refused.add(name);
+  state.ok.delete(name);
+  return next;
 }
 
-/** The entries of one context's evaluation of a region's declarations (see the header). */
-function evaluateRegion(decls, state) {
-  const { protos, known, refused, owners } = state;
-  const out = [];
-  let ctx = null;
-  let roots = null;
-  let calls = null;
-  const setUp = () => {
-    ctx = vm.createContext({}, { microtaskMode: 'afterEvaluate', codeGeneration: { strings: false, wasm: false } });
-    for (const n of DELETED) vm.runInContext(`delete globalThis.${n};`, ctx);
-    const setup = vm.runInContext(SETUP, ctx, { timeout: EVAL_MS });
-    protos.array.add(setup.array);
-    protos.object.add(setup.object);
-    protos.regexp.add(setup.regexp);
-    for (const [name, { value }] of known) if (name !== 'process' && name !== 'b') ctx[name] = value;
-    ctx.process = setup.process;
-    ctx.b = setup.b;
-    calls = setup.calls;
-    roots = [vm.runInContext('globalThis', ctx), ...setup.hidden];
-  };
-  for (const d of decls) {
-    const entry = { name: d.name, line: d.line, at: d.at, ok: false, why: d.why || null };
-    out.push(entry);
-    if (!entry.why) {
-      const uses = [...refused].find((n) => wordIn(n, d.source));
-      if (uses) entry.why = `uses ${uses}, which is refused`;
+/** The reading of one region (see the header): pushes its entries onto `entries`. */
+function readRegion(text, lineOf, base, state, entries) {
+  for (const m of text.matchAll(NOT_READ)) entries.push({ name: null, line: lineOf(m.index), at: base + m.index, ok: false, why: NOT_READ_WHY[m[0]] });
+  const toks = tokenize(text);
+  const nullEntry = (t, why) => entries.push({ name: null, line: lineOf(t.start), at: base + t.start, ok: false, why });
+  let semicolonLine = -1; // the line of the previous declaration's `;`
+  for (let k = 0; k < toks.length;) {
+    const t = toks[k];
+    if (t.t === 'err') return void nullEntry(t, t.why);
+    const c = isId(t, 'export') ? k + 1 : k;
+    const nameTok = toks[c + 1];
+    let next;
+    if (!isId(toks[c], 'const') || !isId(nameTok) || RESERVED.has(nameTok.v) || !isP(toks[c + 2], '=')) {
+      nullEntry(t, lineOf(t.start) === semicolonLine ? 'statement after the declaration' : 'not a const declaration');
+      const r = resume(toks, k, k + 1);
+      if (r.err) return void nullEntry(r.err, r.err.why);
+      next = r.next < 0 ? toks.length : r.next;
+    } else {
+      const entry = { name: nameTok.v, line: lineOf(t.start), at: base + t.start, ok: false, why: null };
+      entries.push(entry);
+      next = readDeclaration(text, toks, k, c + 3, entry, state);
+      if (next < 0) return;
     }
-    if (!entry.why) {
-      try {
-        if (!ctx) setUp();
-        const r = evaluateOne(d.source, ctx, roots, calls, state);
-        entry.why = r.why;
-        if (!r.why) {
-          entry.ok = true;
-          entry.value = r.value;
-          known.set(d.name, { value: r.value, text: carried(r.value), entry });
-          objectsIn(r.value, owners, d.name);
-          if (d.name !== 'process' && d.name !== 'b') ctx[d.name] = r.value;
-        }
-      } catch {
-        entry.why = 'throws or times out';
-      }
-    }
-    if (!entry.ok) {
-      refused.add(d.name);
-      if (known.has(d.name)) known.delete(d.name); // a refused redeclaration hides the earlier value
-    }
+    if (isP(toks[next - 1], ';')) semicolonLine = lineOf(toks[next - 1].start);
+    k = next;
   }
-  return out;
 }
 
 /** The entries of a JS file's [B] regions (see the header). */
@@ -417,20 +545,11 @@ export function strictB(text, regions) {
     at += lines[i].length + 1;
   }
   const entries = [];
-  const state = { protos: { array: new Set(), object: new Set(), regexp: new Set() }, known: new Map(), refused: new Set(), owners: new Map() };
+  const state = { ctx: null, protos: null, ok: new Map(), refused: new Set(), declared: new Set() };
   for (const r of regions || []) {
     const region = lines.slice(r.start, r.end + 1).join('\n');
     const lineOf = (offset) => r.start + 1 + (region.slice(0, offset).match(/\n/g) || []).length;
-    const decls = scanRegion(region, lineOf, starts[r.start], entries);
-    entries.push(...evaluateRegion(decls, state));
-  }
-  // after the last declaration: an ok value a later declaration changed
-  for (const { value, text: was, entry } of state.known.values()) {
-    try {
-      if (carried(value) !== was) Object.assign(entry, { ok: false, why: 'changed by a later declaration' });
-    } catch {
-      Object.assign(entry, { ok: false, why: 'changed by a later declaration' });
-    }
+    readRegion(region, lineOf, starts[r.start], state, entries);
   }
   // an ok entry carries its value; a refused or null-name entry has no `value` key
   return entries.sort((a, b) => a.at - b.at).map(({ name, line, ok, why, value }) => (ok ? { name, line, ok, why, value } : { name, line, ok, why }));

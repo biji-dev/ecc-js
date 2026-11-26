@@ -763,6 +763,10 @@ test('narrowArgv: null, with its why, for a script or a shell, a flag it cannot 
   assert.equal(why('vitest', ['npx', 'vitest']), 'vitest without run');
   assert.equal(why('vitest', ['npx', 'vitest', 'related', '--run', 'src/a.ts']), 'vitest related');
   assert.equal(why('vitest', ['npx', 'vitest', 'run', '--changed', 'main']), 'vitest --changed');
+  // vitest and playwright with --shard, as node with --test-shard: the shard drops tests without counting them
+  for (const argv of [['npx', 'vitest', 'run', '--shard', '1/2'], ['npx', 'vitest', 'run', '--shard=1/2'], ['npx', 'playwright', 'test', '--shard', '1/2'], ['npx', 'playwright', 'test', '--shard=1/2']]) {
+    assert.equal(why(argv[1], argv, ['tests/a.test.ts']), '--shard drops tests without counting them');
+  }
   assert.equal(why('jest', ['jest']), 'unknown kind jest');
   const node = ['node', '--test', 'a.test.mjs'];
   assert.equal(why('node', node, []), 'no files');

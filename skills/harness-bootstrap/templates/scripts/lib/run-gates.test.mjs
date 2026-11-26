@@ -1324,7 +1324,7 @@ test('watchdog: a run-gates killed with KILL (no trap runs) still has its gate s
   }
 });
 
-test('usage: a gate name registered twice, and a PRODUCT_PATHS or RECORDS that matches an empty path, exit 99 before anything runs', () => {
+test('usage: a gate name registered twice, and a PRODUCT_PATHS, RECORDS or DOCS_ONLY that matches an empty path or does not read, exit 99 before anything runs', () => {
   const h = counter();
   const twice = runCopy([h.gate('t'), h.gate('t')], ['--no-cache']);
   assert.equal(twice.status, 99, twice.stdout + twice.stderr);
@@ -1333,11 +1333,15 @@ test('usage: a gate name registered twice, and a PRODUCT_PATHS or RECORDS that m
     ['RECORDS', { RUN_GATES_RECORDS: '.*' }],
     ['RECORDS', { RUN_GATES_RECORDS: '(\\.state\\.md)?$' }],
     ['PRODUCT_PATHS', { RUN_GATES_PRODUCT_PATHS: 'x*' }],
+    ['DOCS_ONLY', { RUN_GATES_DOCS_ONLY: '.*' }],
   ]) {
     const r = runCopy([h.gate('t')], ['--no-cache'], { env });
     assert.equal(r.status, 99, `${JSON.stringify(env)}: ${r.stdout}${r.stderr}`);
     assert.match(r.stderr, new RegExp(`${name} matches an empty path, so every path`));
   }
+  const bad = runCopy([h.gate('t')], ['--no-cache'], { env: { RUN_GATES_DOCS_ONLY: '(' } });
+  assert.equal(bad.status, 99, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, /DOCS_ONLY is not a valid extended regex/);
   assert.equal(h.n(), 0, 'a gate ran');
 });
 

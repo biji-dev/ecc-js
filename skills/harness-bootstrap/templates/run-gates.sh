@@ -37,7 +37,7 @@
 #   the lock or a gate (and so does one promoted after a lock or machine wait), saying on stderr:
 #   "run-gates: PROMOTED to FULL by <path>, outside SCOPED_PATHS: FULL is the session's, once at
 #   landing; an executor stops and reports the path".
-#   A gate name registered twice, a PRODUCT_PATHS, RECORDS or LIGHT_PATHS grep -E cannot read or that
+#   A gate name registered twice, a PRODUCT_PATHS, RECORDS, LIGHT_PATHS or DOCS_ONLY grep -E cannot read or that
 #   matches an empty path (so every path: '.*'), and a SERIAL name that is no gate exit 99 before
 #   anything runs.
 # Bindings: with HARNESS_BINDINGS naming a file (set, not empty, not off), or with it unset or empty and
@@ -65,9 +65,11 @@
 #   untracked; for --snapshot, the commit against R), minus .review-work/, the log dir and RECORDS,
 #   are not none and every one matches PRODUCT_PATHS. R is merge-base(refs/heads/<MAINLINE>, HEAD) (for
 #   --snapshot, merge-base(<MAINLINE>, <commit>)); on the mainline's tip itself (HEAD there) it is
-#   HEAD^1 when HEAD is a merge commit (what the merge brought), else none. It runs the gate with no R
-#   (no mainline, no merge base, the tip of a commit that is no merge), with nothing changed and when a
-#   git command fails. A scoped run runs it when a changed path is outside PRODUCT_PATHS, and prints
+#   HEAD^1 when HEAD is a merge commit (what the merge brought) and the mainline's reflog says HEAD^1
+#   was its previous tip (refs/heads/<MAINLINE>@{1}), else none: a fast-forward onto a branch that
+#   merged the mainline, or no such reflog entry (fresh clone, CI, core.logAllRefUpdates false), has
+#   no R. It runs the gate with no R (no mainline, no merge base, the tip of a commit that is no merge
+#   or whose HEAD^1 the reflog does not name), with nothing changed and when a git command fails. A scoped run runs it when a changed path is outside PRODUCT_PATHS, and prints
 #   the SKIP line with the --since commit otherwise (nothing changed too).
 #   The run-or-skip decision joins the cache variant, so a skipped run never answers one that runs it.
 # Light run: a FULL run without --since (a --since run promoted to FULL never is) is light when the paths changed since R,
@@ -79,8 +81,9 @@
 #   known-red baseline. It is cached under a mode of its own (light:<R>; snapshot-light:<R> for
 #   --snapshot), so a light record never answers a FULL run, nor the reverse; but before it runs, a
 #   record of the FULL run of its key (the same reuse, docs-only included) answers it with REUSED.
-#   A --no-ff merge onto an unmoved mainline has its branch's tree and, by R = HEAD^1, its branch's
-#   variant (full, a paths skip or light), so the mainline's run after the merge prints REUSED.
+#   A --no-ff merge onto an unmoved mainline has its branch's tree and, by R = HEAD^1 (the mainline's
+#   reflog says HEAD^1 was its previous tip), its branch's variant (full, a paths skip or light), so
+#   the mainline's run after the merge prints REUSED; with no such reflog entry it runs FULL.
 # Output: one line per gate, in registration order, then a SUMMARY line:
 #   PASS <name> <secs>s <logpath> | FAIL <name> <secs>s <logpath> (exit <n>)
 #   | FAIL <name> <secs>s <logpath> (no count line matched)
@@ -208,7 +211,8 @@
 #   RUN_GATES_RECORDS overrides, empty = off) names the run's own records, the state files and step
 #   ledgers a land commit adds: they leave the key, the scoped changed list and the paths diff, so the
 #   land commit and the merge after a FULL run print REUSED (the run on the mainline after a --no-ff
-#   merge onto an unmoved mainline too: R = HEAD^1 there, see Light run). Bind it only to files no
+#   merge onto an unmoved mainline too: R = HEAD^1 there when the mainline's reflog says HEAD^1 was
+#   its previous tip, see Light run). Bind it only to files no
 #   gate's result depends on (the agent-docs gate's state-file budget only warns). A run with every
 #   gate PASS is recorded under that tree,
 #   the mode (full, light:<R> or scoped:<since-sha>), the bound gate list, the KEY_EXTRA output and
@@ -228,7 +232,8 @@
 #   one only in matching paths then reuses the newest such record with the first line
 #   "REUSED <tree> docs-only change since <time of the original run>". Bind it only when no
 #   gate reads the matched paths: a gate that reads .md files (a docs linter, an agent-doc
-#   check, a grep over README.md) would be answered by a stale PASS.
+#   check, a grep over README.md) would be answered by a stale PASS. A DOCS_ONLY that matches
+#   an empty path ('.*') or does not read is a usage error (exit 99), as for PRODUCT_PATHS.
 #   [B] The key covers tracked, staged, unstaged and untracked-not-ignored files; ignored
 #   inputs (node_modules, .env, build output) and refs are NOT in it unless KEY_EXTRA names
 #   them. KEY_EXTRA is a shell command whose stdout is hashed into the key (env
@@ -528,9 +533,9 @@ RETRY_ON=0
 [ "${RUN_GATES_RETRY_FLAKY-$RETRY_FLAKY}" = 1 ] && RETRY_ON=1
 # A pattern grep -E cannot read would match nothing: a paths gate would always run (safe), but the
 # records would silently stay in the key. One that matches an empty line ('.*', 'x?$') matches every
-# path: every tree would hash alike, every paths gate would skip, every run would be light. Both are
-# usage errors instead.
-for rx_pair in "PRODUCT_PATHS:$PRODUCT_RX" "RECORDS:$RECORDS_RX" "LIGHT_PATHS:$LIGHT_RX"; do
+# path: every tree would hash alike, every paths gate would skip, every run would be light, every
+# change would be docs-only. Both are usage errors instead.
+for rx_pair in "PRODUCT_PATHS:$PRODUCT_RX" "RECORDS:$RECORDS_RX" "LIGHT_PATHS:$LIGHT_RX" "DOCS_ONLY:$DOCS_RX"; do
   rx_val=${rx_pair#*:}
   [ -n "$rx_val" ] || continue
   rx_rc=0
@@ -643,11 +648,13 @@ fi
 # Sets REF_R, the reference commit of a FULL run (see Paths mode and Light run in the header), and
 # REF_LIST, the paths changed since it (committed, staged, unstaged and untracked; for --snapshot the
 # commit against it), minus .review-work/ and the log dir, RECORDS kept. 1 = no R: no mainline, no
-# merge base, the mainline's tip on a commit that is no merge, or a failing git command.
+# merge base, the mainline's tip on a commit that is no merge or whose HEAD^1 is not the mainline's
+# previous tip by its reflog (refs/heads/<MAINLINE>@{1}; none: fresh clone, CI, core.logAllRefUpdates
+# false), or a failing git command.
 REF_R=""
 REF_LIST=""
 compute_ref() {
-  local tip head r d1 d2
+  local tip head r p d1 d2
   REF_R=""
   REF_LIST=""
   [ -n "$MAINLINE_B" ] || return 1
@@ -655,9 +662,12 @@ compute_ref() {
   if [ "$SNAPSHOT" -eq 1 ]; then head=$SNAP_COMMIT; else head=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || return 1; fi
   [ -n "$head" ] || return 1
   if [ "$head" = "$tip" ]; then
-    # the mainline's tip itself: what its merge brought (the first parent), else every gate runs
+    # the mainline's tip itself: what its merge brought (the first parent), only when the mainline's
+    # reflog says that first parent was its previous tip; else every gate runs
     git rev-parse -q --verify "$head^2^{commit}" >/dev/null 2>&1 || return 1
     r=$(git rev-parse -q --verify "$head^1^{commit}" 2>/dev/null) || return 1
+    p=$(git rev-parse -q --verify "refs/heads/$MAINLINE_B@{1}^{commit}" 2>/dev/null) || return 1
+    [ "$p" = "$r" ] || return 1
   else
     r=$(git merge-base "$tip" "$head" 2>/dev/null) || return 1
   fi

@@ -1,6 +1,6 @@
 // harness replay: the old copy against the runtime (harness v14, slice S3, C6). [M] mechanism (ships as-is).
 /**
- *   replay({ top, oldDir, last, runtimeDir, release }) -> Promise<{ same, diffs, skipped, release }>
+ *   replay({ top, oldDir, last, runtimeDir, release, accept }) -> Promise<{ same, diffs, skipped, release, closure }>
  *
  * top is the install (it holds .agents/harness.json), oldDir the old copy in the install layout
  * (<old>/scripts/run-gates.sh, <old>/scripts/lib/review-gate-core.mjs). Three comparisons, in this order:
@@ -40,12 +40,19 @@
  * <runtimeDir>/templates/scripts/lib/review-gate.golden.json only, and the old core's code to be one
  * release k shipped (F-19): the closure of <oldDir>/scripts/lib/review-gate-core.mjs (closure.mjs
  * walkImports over its relative imports, files absent under oldDir left out) with its [B] regions masked
- * (closure.mjs maskedClosure, keys relative to scripts/lib) must have a digest in versions[k].masked. A
+ * (closure.mjs maskedClosure, keys relative to scripts/lib) must have a digest in versions[k].masked; a
+ * walked file whose realpath is not its path under oldDir's realpath (a symlink at it or a directory
+ * between) is linked, and a closure with one has no digest (FX7). A
  * claimed k (flag or manifest) it fails is refused (rules.mjs releaseVersion names the files that differ,
  * as scripts/lib/<key>): `release` is null and the refusal is a skipped { half: 'releases', why }. A
  * table that does not read is a skipped { half: 'releases', why } and neither rule fires; a golden that
- * does not read is one too, and release-v<k> is not in force.
- * A diff is { merge, field, old, new, intended, oldText?, newText? }; `same` counts the comparisons that
+ * does not read is one too, and release-v<k> is not in force. The old closure is read once per run (when
+ * the old core exists); `closure` in the result is its masked digest (64 hex) or null.
+ * `accept` (a path, DEC-60) is an --accept file: rules.mjs acceptance puts it in force or gives why not,
+ * and then the last skipped entry is { half: 'accept', why } and the run is the run without it. In force,
+ * its core stands in for versions[k].masked for its release k (`release` { version, source: 'accepted',
+ * core }), and a diff with no INTENDED whose diffLine its `diffs` list gains `accepted: true`.
+ * A diff is { merge, field, old, new, intended, oldText?, newText?, accepted? }; `same` counts the comparisons that
  * matched; `skipped` lists what was not compared: { half: 'releases', why } first for a table, then a
  * golden, that does not read, { half: 'gates' | 'cells', path } for a half whose old file is missing, then
  * { half: 'cells decide' | 'cells landing', missing: [name], core } for a cell half the old core lacks
@@ -66,7 +73,7 @@ import { killLive, replayEnv, runCaptured } from './child.mjs';
 import { maskedClosure, walkImports } from './closure.mjs';
 import { BOUND_NAMES, HALF_NEEDS } from './matrix.mjs';
 import {
-  ABSENT, bindingsRule, cellDigest, cellRule, coreProvenance, gateRewrite, lightPathsHold, listText, readGolden, releaseRule, releaseTable, releaseVersion, t7SelfTest, words,
+  ABSENT, acceptance, bindingsRule, cellDigest, cellRule, claimedRelease, coreProvenance, gateRewrite, lightPathsHold, listText, readGolden, releaseRule, releaseTable, releaseVersion, t7SelfTest, words,
 } from './rules.mjs';
 import { assignedValue, gatesBlock, stubGates } from './shell.mjs';
 
@@ -377,23 +384,32 @@ function compareBindings(t, o, n, table) {
 const OLD_LIB = 'scripts/lib';
 const OLD_CORE_REL = `${OLD_LIB}/review-gate-core.mjs`;
 
-/** The old core's closure under oldDir with its [B] regions masked (closure.mjs maskedClosure), `at` the install directory of its keys. */
+/**
+ * The old core's closure under oldDir with its [B] regions masked (closure.mjs maskedClosure), `at` the
+ * install directory of its keys. A walked file whose realpath is not its path under oldDir's realpath
+ * (a symlink at it or at a directory between: node would load and resolve from elsewhere) is linked,
+ * and a closure with one has no digest: { digest: null, shas, unreadable, linked: [key], at }.
+ */
 async function oldClosureOf(oldDir) {
+  const real = fs.realpathSync(oldDir);
+  const linked = [];
   const files = await walkImports(OLD_CORE_REL, (p) => {
     try {
-      return fs.readFileSync(path.join(oldDir, p));
+      const bytes = fs.readFileSync(path.join(oldDir, p));
+      if (fs.realpathSync(path.join(oldDir, p)) !== path.join(real, p)) linked.push(path.posix.relative(OLD_LIB, p));
+      return bytes;
     } catch {
       return null; // absent: the walk leaves it out
     }
   });
-  return { ...maskedClosure(files, OLD_LIB), at: OLD_LIB };
+  const closure = { ...maskedClosure(files, OLD_LIB), at: OLD_LIB };
+  return linked.length ? { ...closure, digest: null, linked: linked.sort() } : closure;
 }
 
 /** The release rule for the old side (rules.mjs releaseVersion): in force, { refused }, or null. */
-async function releaseFor(cx, o) {
+function releaseFor(cx, o) {
   const oldDigests = Object.entries(o.cells).map(([key, cell]) => cellDigest(key, words(o.outcomes, cell)));
-  const oldClosure = await oldClosureOf(cx.oldDir);
-  return releaseVersion({ flag: cx.releaseFlag, manifest: readOldManifest(cx.oldDir), oldDigests, oldClosure, table: cx.table, golden: cx.golden });
+  return releaseVersion({ flag: cx.releaseFlag, manifest: cx.manifest, oldDigests, oldClosure: cx.oldClosure, table: cx.table, golden: cx.golden, accepted: cx.accepted });
 }
 
 /** The cells and bindings comparison; resolves to the release rule in force ({ version, source }) or null. */
@@ -410,7 +426,7 @@ async function compareCells(t, cx, oldCore, newCore, skipped) {
   if (o.error) t.diffs.push({ merge: 'cells', field: 'old', old: 'error', new: n.error ? 'error' : 'ok', intended: null, oldText: o.error });
   if (n.error) t.diffs.push({ merge: 'cells', field: 'new', old: o.error ? 'error' : 'ok', new: 'error', intended: null, newText: n.error });
   if (o.error || n.error) return null;
-  let release = await releaseFor(cx, o);
+  let release = releaseFor(cx, o);
   // a claimed release the old core's code does not back: one skipped entry after the cells half ones, no rule
   if (release && release.refused) {
     skipped.push({ half: 'releases', why: release.refused });
@@ -425,7 +441,7 @@ async function compareCells(t, cx, oldCore, newCore, skipped) {
     compare(t, ov === nv, () => ({ merge: 'cells', field: key.split(' ').join(':'), old: showCell(ov), new: showCell(nv), intended: cellRule(key, o, n) ?? releaseRule(key, oldText, newText, release), oldText, newText }));
   }
   compareBindings(t, o.bound, n.bound, cx.table);
-  return release && { version: release.version, source: release.source };
+  return release && (release.source === 'accepted' ? { version: release.version, source: release.source, core: release.core } : { version: release.version, source: release.source });
 }
 
 const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
@@ -451,7 +467,37 @@ function onSignals(dirs) {
   return remove;
 }
 
-export async function replay({ top, oldDir, last = 20, runtimeDir, release: releaseFlag = null }) {
+/** The --accept file's text, or null when it does not read. */
+function readText(file) {
+  try {
+    return fs.readFileSync(file, 'utf8');
+  } catch {
+    return null; // unreadable: acceptance() says so
+  }
+}
+
+/**
+ * The old side's facts, read once per run before anything runs: the old closure (null without an old
+ * core), its digest (`closure`, null when it has none), the manifest, and the --accept file's verdict
+ * (rules.mjs acceptance: { accept } | { why }, null without a file).
+ */
+async function oldFacts(oldDir, oldCore, releaseFlag, accept) {
+  const oldClosure = fs.existsSync(oldCore) ? await oldClosureOf(oldDir) : null;
+  const closure = oldClosure && typeof oldClosure.digest === 'string' ? oldClosure.digest : null;
+  const manifest = readOldManifest(oldDir);
+  const verdict = accept === null ? null : acceptance(readText(accept), claimedRelease(releaseFlag, manifest), closure);
+  return { oldClosure, closure, manifest, verdict };
+}
+
+/** An --accept file's effect after the comparisons: each listed DIFF with no INTENDED gains accepted, or the SKIP accept entry goes last. */
+function applyAccept(verdict, diffs, skipped) {
+  if (verdict && verdict.accept) {
+    const listed = new Set(verdict.accept.diffs);
+    for (const d of diffs) if (!d.intended && listed.has(diffLine(d))) d.accepted = true;
+  } else if (verdict) skipped.push({ half: 'accept', why: verdict.why });
+}
+
+export async function replay({ top, oldDir, last = 20, runtimeDir, release: releaseFlag = null, accept = null }) {
   const oldScript = path.join(oldDir, 'scripts', 'run-gates.sh');
   const oldCore = path.join(oldDir, 'scripts', 'lib', 'review-gate-core.mjs');
   const bindingsFile = path.join(top, '.agents', 'harness.json');
@@ -464,6 +510,8 @@ export async function replay({ top, oldDir, last = 20, runtimeDir, release: rele
   const golden = loadGolden(runtimeDir);
   if (golden.why) skipped.push({ half: 'releases', why: golden.why });
   let release = null;
+  // the old closure, once per run: the release rule, the --accept file and --json's closure read it
+  const { oldClosure, closure, manifest, verdict } = await oldFacts(oldDir, oldCore, releaseFlag, accept);
   const dirs = [];
   const offSignals = onSignals(dirs);
   let tmp;
@@ -483,6 +531,9 @@ export async function replay({ top, oldDir, last = 20, runtimeDir, release: rele
       table: releases.table || null,
       golden: golden.golden || null,
       releaseFlag,
+      manifest,
+      oldClosure,
+      accepted: verdict && verdict.accept ? { version: verdict.accept.version, core: verdict.accept.core } : null,
       newScript: path.join(runtimeDir, 'templates', 'run-gates.sh'),
       git: (cwd, ...args) => runCaptured('git', args, { cwd, env, timeoutMs: RUN_TIMEOUT_MS }),
     };
@@ -494,11 +545,13 @@ export async function replay({ top, oldDir, last = 20, runtimeDir, release: rele
     offSignals();
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   }
-  return { same: gatesT.same + cellsT.same, diffs: [...gatesT.diffs, ...cellsT.diffs], skipped, release };
+  const diffs = [...gatesT.diffs, ...cellsT.diffs];
+  applyAccept(verdict, diffs, skipped);
+  return { same: gatesT.same + cellsT.same, diffs, skipped, release, closure };
 }
 
-/** One diff as its line: REPLAY DIFF <merge> <field> old=<..> new=<..> [INTENDED <rule>]. */
-export const diffLine = (d) => `REPLAY DIFF ${d.merge} ${d.field} old=${d.old} new=${d.new}${d.intended ? ` INTENDED ${d.intended}` : ''}`;
+/** One diff as its line: REPLAY DIFF <merge> <field> old=<..> new=<..> [INTENDED <rule>| ACCEPTED]. */
+export const diffLine = (d) => `REPLAY DIFF ${d.merge} ${d.field} old=${d.old} new=${d.new}${d.intended ? ` INTENDED ${d.intended}` : ''}${d.accepted && !d.intended ? ' ACCEPTED' : ''}`;
 
 // a cells half skip's core provenance (DEC-50), inside the parentheses after the names
 const coreSuffix = (core) => {
@@ -514,5 +567,5 @@ export function skipLine(s) {
   return `REPLAY SKIP ${s.half} (${s.path} not found)`;
 }
 
-/** The release line, printed just before REPLAY SAME when the per-release rule is in force: REPLAY RELEASE v<k> <source>. */
-export const releaseLine = (r) => `REPLAY RELEASE v${r.version} ${r.source}`;
+/** The release line, printed just before REPLAY SAME when the per-release rule is in force: REPLAY RELEASE v<k> <source>[ <first 12 hex of the accepted core>]. */
+export const releaseLine = (r) => `REPLAY RELEASE v${r.version} ${r.source}${r.source === 'accepted' ? ` ${String(r.core).slice(0, 12)}` : ''}`;

@@ -1865,6 +1865,60 @@ atest('light: the clean mainline tip (no merge) runs FULL and records the baseli
   assert.deepStrictEqual(fs.readdirSync(baseline), [], 'a light run recorded the baseline');
 });
 
+atest('light (DEC-59 (c)): the mainline tip after a merge whose reflog entry was removed has no R: the merge runs FULL, not light', async () => {
+  const red = "gate red always 'echo \"run-counted: FAILED tests/a.test.mjs :: one\"; exit 1'";
+  const L = lightRepo([red]);
+  git(L.repo, 'checkout', '-q', '-b', 'unit');
+  commitFile(L.repo, '.agents/x.json', '{}\n');
+  git(L.repo, 'checkout', '-q', 'main');
+  git(L.repo, 'merge', '-q', '--no-ff', '-m', 'merge unit', 'unit');
+  fs.rmSync(path.join(L.repo, '.git', 'logs', 'refs', 'heads', 'main'));
+  const merged = await runG(L.repo, [], { cache: true });
+  assert.strictEqual(merged.status, 1, merged.stdout + merged.stderr);
+  assert.strictEqual(last(merged), 'SUMMARY 3 passed, 1 failed, 0 skipped (full)', merged.stdout);
+});
+
+/**
+ * The mainline fast-forwards onto a branch tip that merged the mainline into itself: main gets
+ * `base`, the branch `feature` commits `bad`, main commits `own`, feature merges main, main runs
+ * `git merge --ff-only feature`. HEAD on main is then a merge whose HEAD^1 is feature's commit.
+ */
+function ffOntoBranchMerge(extra, base, bad, own) {
+  const L = lightRepo(extra);
+  commitFile(L.repo, base[0], base[1]);
+  git(L.repo, 'checkout', '-q', '-b', 'feature');
+  commitFile(L.repo, bad[0], bad[1]);
+  const f1 = L.head();
+  git(L.repo, 'checkout', '-q', 'main');
+  commitFile(L.repo, own[0], own[1]);
+  git(L.repo, 'checkout', '-q', 'feature');
+  git(L.repo, 'merge', '-q', '--no-edit', 'main');
+  git(L.repo, 'checkout', '-q', 'main');
+  git(L.repo, 'merge', '-q', '--ff-only', 'feature');
+  assert.strictEqual(git(L.repo, 'rev-parse', 'HEAD^1').trim(), f1, 'HEAD^1 is the branch commit');
+  return L;
+}
+
+atest('light (gates F-1): the mainline fast-forwarded onto a branch merge of a light-only mainline commit runs the full gate the branch broke (FAIL, exit 1), no light SKIP', async () => {
+  const prod = "gate prod full 'grep -q good src/app.js'";
+  const L = ffOntoBranchMerge([prod], ['src/app.js', 'good\n'], ['src/app.js', 'bad\n'], ['.agents/x.json', '{}\n']);
+  const r = await runG(L.repo, []);
+  assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+  assert.ok(r.lines.some(l => /^FAIL prod\b/.test(l)), r.stdout);
+  assert.ok(!r.lines.some(l => /^SKIP .*\(light:/.test(l)), r.stdout);
+  assert.strictEqual(last(r), 'SUMMARY 3 passed, 1 failed, 0 skipped (full)', r.stdout);
+});
+
+atest('paths (gates F-1): the mainline fast-forwarded onto a branch merge of a product-only mainline commit runs the paths gate the branch broke (FAIL, exit 1), no paths SKIP', async () => {
+  const tooling = "gate tooling paths 'grep -q good tools/t.sh'";
+  const L = ffOntoBranchMerge([tooling], ['tools/t.sh', 'good\n'], ['tools/t.sh', 'bad\n'], ['src/other.js', 'b\n']);
+  const r = await runG(L.repo, [], { env: { RUN_GATES_PRODUCT_PATHS: '^src/', RUN_GATES_LIGHT_PATHS: '' } });
+  assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+  assert.ok(r.lines.some(l => /^FAIL tooling\b/.test(l)), r.stdout);
+  assert.ok(!r.lines.some(l => /^SKIP .*\(no path outside PRODUCT_PATHS/.test(l)), r.stdout);
+  assert.strictEqual(last(r), 'SUMMARY 3 passed, 1 failed, 0 skipped (full)', r.stdout);
+});
+
 atest('baseline: a mainline merge whose paths gate skipped records no known-red baseline; the same merge with the paths gate run records it', async () => {
   const red = "gate red always 'echo \"run-counted: FAILED tests/a.test.mjs :: one\"; exit 1'";
   const env = { RUN_GATES_PRODUCT_PATHS: '^src/', RUN_GATES_RETRY_FLAKY: '0' };

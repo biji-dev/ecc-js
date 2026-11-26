@@ -39,23 +39,26 @@
  *                    are inline [B] values and the install-date stamp keeps the rule; any edit outside
  *                    [B], in the core or a module it imports, takes it away (more DIFFs, never fewer).
  *                    A claimed k (flag or manifest) whose code check fails is { refused: <why> }:
- *                      release-v<k> <source> not in force: the old core's code is not v<k>'s: <list>; <what>
+ *                      release-v<k> <source> not in force: the old core's code is not v<k>'s: <list>; <what>; core <digest>
  *                    <list> the old closure's files whose masked sha versions[k].maskedFiles lacks for
  *                    their key, as `<at>/<key>`, and v<k>'s files the old closure lacks, as `<at>/<key>
  *                    missing`, sorted by key, ', '-joined (when every file is one v<k> shipped but no
  *                    single v<k> commit shipped them together: every old file, then ` (no v<k> commit
  *                    shipped them together)`); <what> `it is shipped <runs>` (maskedProvenance) or `it
- *                    differs from every shipped release`. An old closure whose [B] blocks hold more than
- *                    const declarations of plain data (FX6, DEC-55, DEC-56; strict-b.mjs strictB has an
- *                    entry that is not ok: a statement that is not a const declaration, a value that is
- *                    not plain data such as a function, an accessor, a Proxy or another prototype, a
- *                    change to the sandbox's built-ins, an unterminated comment, a lone CR, U+2028,
- *                    U+2029, `<!--` or `-->`; or a stray marker) has no digest:
+ *                    differs from every shipped release`; <digest> the old closure's masked digest (64
+ *                    hex), the one an --accept file names. An old closure with a file whose realpath is
+ *                    not under the old dir's realpath at its path (a symlinked core, module or
+ *                    directory: node would run files replay never masked; FX7) has no digest:
+ *                      release-v<k> <source> not in force: the old core's closure has a linked file: <at>/<key>[, ...]
+ *                    An old closure whose [B] blocks hold more than const declarations of literal plain
+ *                    data (FX6, FX7, DEC-59; strict-b.mjs strictB has an entry that is not ok: anything
+ *                    outside its literal grammar, a value that is not plain data, an unterminated
+ *                    comment, a lone CR, U+2028, U+2029, `<!--` or `-->`; or a stray marker) has no digest:
  *                      release-v<k> <source> not in force: the old core's [B] block holds more than values: <at>/<key>[, ...]
  *                    A best match is chosen among the versions whose `masked` hold the digest only, so
- *                    it is never refused. Residual: effects outside strictB's sandbox, and an
- *                    initializer that depends on its environment (`this`, `globalThis`, `process`
- *                    beyond `process.env`), taken as the sandbox evaluates it
+ *                    it is never refused. An accepted digest (replay --accept, DEC-60: `accepted`
+ *                    { version, core }, a file acceptance() put in force) stands in for
+ *                    versions[k].masked for that k only: source `accepted`, every other bound as above
  *
  * The release table (runtime/replay/releases.json) is written by releases-gen.mjs from the release
  * commits, never by hand; listText, words, listDigest and cellDigest are the one copy both it and
@@ -141,11 +144,18 @@ export function templateDefault(field, oldList, newList, table) {
   return entries(table).some(([, e]) => isObject(e.lists) && holds(e.lists[field], od));
 }
 
+/** The claimed release: the --release flag's k, else the manifest's skillVersion (an integer or a string of digits), else null. */
+export function claimedRelease(flag, manifest) {
+  const sv = isObject(manifest) ? manifest.skillVersion : undefined;
+  if (Number.isInteger(flag)) return flag;
+  if (Number.isInteger(sv) || (typeof sv === 'string' && /^[0-9]+$/.test(sv))) return Number(sv);
+  return null;
+}
+
 /** k and its source (flag, manifest or best-match over the versions in `inM` only), or [null, null]; see releaseVersion. */
 function chooseRelease(flag, manifest, oldDigests, table, inM) {
-  const sv = isObject(manifest) ? manifest.skillVersion : undefined;
-  if (Number.isInteger(flag)) return [flag, 'flag'];
-  if (Number.isInteger(sv) || (typeof sv === 'string' && /^[0-9]+$/.test(sv))) return [Number(sv), 'manifest'];
+  const claim = claimedRelease(flag, manifest);
+  if (claim !== null) return [claim, Number.isInteger(flag) ? 'flag' : 'manifest'];
   let [best, k, source] = [0, null, null];
   for (const [v, e] of entries(table)) {
     if (!inM.has(v) || !Array.isArray(e.cells)) continue;
@@ -177,12 +187,53 @@ function filesNotShipped(k, e, oldClosure) {
 function refusal(k, source, oldClosure, table, e) {
   const head = `release-v${k} ${source} not in force: the old core's`;
   if (!isObject(oldClosure)) return `${head} code was not read`;
+  if (Array.isArray(oldClosure.linked) && oldClosure.linked.length) return `${head} closure has a linked file: ${oldClosure.linked.map(atOf(oldClosure)).join(', ')}`;
   if (typeof oldClosure.digest !== 'string') {
     return `${head} [B] block holds more than values: ${(Array.isArray(oldClosure.unreadable) ? oldClosure.unreadable : []).map(atOf(oldClosure)).join(', ')}`;
   }
   const prov = maskedProvenance(oldClosure.digest, table);
-  return `${head} code is not v${k}'s: ${filesNotShipped(k, e, oldClosure)}; ${prov === 'differs' ? 'it differs from every shipped release' : `it is ${prov}`}`;
+  return `${head} code is not v${k}'s: ${filesNotShipped(k, e, oldClosure)}; ${prov === 'differs' ? 'it differs from every shipped release' : `it is ${prov}`}; core ${oldClosure.digest}`;
 }
+
+const ACCEPT_KEYS = ['core', 'diffs', 'release', 'schema', 'why'];
+
+/** An --accept file's text (null: it did not read) as { accept: { version, core, diffs, why } } or { why: 'unreadable' } (DEC-60 F2 1). */
+function readAccept(text) {
+  const no = { why: 'unreadable' };
+  if (typeof text !== 'string') return no;
+  let a;
+  try {
+    a = JSON.parse(text);
+  } catch {
+    return no;
+  }
+  if (!isObject(a) || Object.keys(a).sort().join(',') !== ACCEPT_KEYS.join(',')) return no;
+  if (a.schema !== 1 || typeof a.release !== 'string' || !/^v[1-9][0-9]{0,2}$/.test(a.release)) return no;
+  if (typeof a.core !== 'string' || !/^[0-9a-f]{64}$/.test(a.core)) return no;
+  if (typeof a.why !== 'string' || !a.why) return no;
+  const line = (d) => typeof d === 'string' && d.startsWith('REPLAY DIFF ') && !/[\n\r]/.test(d) && !d.includes(' INTENDED ') && !d.endsWith(' ACCEPTED');
+  if (!Array.isArray(a.diffs) || !a.diffs.every(line)) return no;
+  return { accept: { version: Number(a.release.slice(1)), core: a.core, diffs: [...a.diffs], why: a.why } };
+}
+
+/**
+ * An --accept file in force for this run, or why not (DEC-60 F2, checked in this order): it reads
+ * (readAccept), its release is v<claim> (claim: claimedRelease's), its core is `digest` (the old
+ * closure's masked digest, null when there is none). -> { accept } | { why }
+ */
+export function acceptance(text, claim, digest) {
+  const r = readAccept(text);
+  if (!r.accept) return r;
+  if (r.accept.version !== claim) return { why: `release v${r.accept.version} does not match the manifest/flag` };
+  if (typeof digest !== 'string' || r.accept.core !== digest) return { why: 'core differs from the accepted one' };
+  return r;
+}
+
+/** Whether `accepted` ({ version, core }) names release k and the old closure's digest. */
+const acceptedFor = (accepted, k, digest) => isObject(accepted) && accepted.version === k && digest !== null && accepted.core === digest;
+
+/** The old closure's masked digest, or null when there is none. */
+const digestOf = (oldClosure) => (isObject(oldClosure) && typeof oldClosure.digest === 'string' ? oldClosure.digest : null);
 
 /**
  * The release whose rule is in force, or null, or { refused: <why> }. M is the set of versions whose
@@ -192,16 +243,19 @@ function refusal(k, source, oldClosure, table, e) {
  * hold the most of `oldDigests`, ties to the newer, none for zero (source best-match). null when k is
  * none, k >= newest - 1, versions[k] has no `cells` or they are empty (a version whose cores had no
  * cell half, v3 to v9, can match no cell), or there is no golden (`golden`, readGolden's) to check the
- * new side against. Then a k outside M (a claim only: a best match is always in M) is { refused } (see
- * the header). -> { version, source, cells: Set, golden } | { refused } | null
+ * new side against. Then, with `accepted` ({ version, core }, an --accept file in force) for k: in force
+ * with source `accepted` (and `core`) when the digest is its core, the digest standing in for
+ * versions[k].masked; else a k outside M (a claim only: a best match is always in M) is { refused }
+ * (see the header). -> { version, source, cells: Set, golden[, core] } | { refused } | null
  */
-export function releaseVersion({ flag = null, manifest = null, oldDigests = [], oldClosure = null, table, golden = null }) {
+export function releaseVersion({ flag = null, manifest = null, oldDigests = [], oldClosure = null, table, golden = null, accepted = null }) {
   if (!table || !isObject(golden)) return null;
-  const digest = isObject(oldClosure) && typeof oldClosure.digest === 'string' ? oldClosure.digest : null;
+  const digest = digestOf(oldClosure);
   const inM = new Set(digest === null ? [] : entries(table).filter(([, e]) => holds(e.masked, digest)).map(([v]) => v));
   const [k, source] = chooseRelease(flag, manifest, oldDigests, table, inM);
   const e = k === null ? null : table.versions[String(k)];
   if (k === null || k >= table.newest - 1 || !isObject(e) || !Array.isArray(e.cells) || !e.cells.length) return null;
+  if (acceptedFor(accepted, k, digest)) return { version: k, source: 'accepted', cells: new Set(e.cells), golden, core: digest };
   if (!inM.has(k)) return { refused: refusal(k, source, oldClosure, table, e) };
   return { version: k, source, cells: new Set(e.cells), golden };
 }

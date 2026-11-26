@@ -40,6 +40,8 @@
  *   a bare file name reads the same, and the fix is to retitle it. `--test-name-pattern`,
  *   `--test-skip-pattern`, `--test-only` and `--test-shard` in a node command are a usage error,
  *   and the same flags in `NODE_OPTIONS` stop the run: each drops tests without counting them.
+ *   A vitest or playwright `--shard` (or `--shard=`) is never narrowed for the flaky retry (the
+ *   whole command runs), for the same reason.
  * - pytest: the whole line `<n> <word>, … in <t>s`, bare or between `=` rules.
  * - bun: the block of ` <n> pass`, ` <n> skip`, ` <n> todo`, ` <n> filtered out`, ` <n> fail`
  *   lines (with its `expect() calls` and `snapshots` lines) that ends at `Ran <n> tests across
@@ -622,7 +624,8 @@ export function failedLines({ ok, min, summary, ids, signal = null, spawnError =
  * a package-manager script or a shell, whose test files it cannot see. A flag it does not know (one
  * without `=`) may take the next word as its value, the requested files too when it stands last, and
  * a value flag with nothing after it would take the first requested file: such an argv is not
- * narrowed, wherever the flag stands. Every refusal has its why, and the whole command runs.
+ * narrowed, wherever the flag stands; nor is a vitest or playwright argv with `--shard` or `--shard=`
+ * (`--shard drops tests without counting them`). Every refusal has its why, and the whole command runs.
  */
 export const NOT_RUNNER = "not the runner's own argv";
 
@@ -633,7 +636,7 @@ const RUNNER_FLAGS = {
     bool: ['--test', '--test-force-exit', '--test-update-snapshots', '--experimental-test-coverage', '--experimental-test-module-mocks', '--experimental-strip-types', '--experimental-transform-types', '--experimental-vm-modules', '--no-warnings', '--enable-source-maps', '--trace-warnings', '--expose-gc'],
   },
   vitest: {
-    value: ['--project', '--config', '-c', '--root', '-r', '--dir', '--reporter', '--outputFile', '--environment', '--pool', '--mode', '--maxWorkers', '--minWorkers', '--retry', '--testTimeout', '--exclude', '--testNamePattern', '-t', '--shard'],
+    value: ['--project', '--config', '-c', '--root', '-r', '--dir', '--reporter', '--outputFile', '--environment', '--pool', '--mode', '--maxWorkers', '--minWorkers', '--retry', '--testTimeout', '--exclude', '--testNamePattern', '-t'],
     bool: ['--coverage', '--silent', '--passWithNoTests', '--no-file-parallelism', '--globals', '--allowOnly', '--no-color', '--bail'],
   },
   bun: {
@@ -645,7 +648,7 @@ const RUNNER_FLAGS = {
     bool: ['-q', '-qq', '-v', '-vv', '-x', '-s', '-l', '--quiet', '--verbose', '--exitfirst', '--strict-markers', '--no-header', '--disable-warnings'],
   },
   playwright: {
-    value: ['--project', '--config', '-c', '--grep', '-g', '--workers', '-j', '--reporter', '--retries', '--timeout', '--max-failures', '--shard'],
+    value: ['--project', '--config', '-c', '--grep', '-g', '--workers', '-j', '--reporter', '--retries', '--timeout', '--max-failures'],
     bool: ['--headed', '--forbid-only', '--fully-parallel', '--quiet', '--pass-with-no-tests', '--update-snapshots', '-u', '--debug'],
   },
 };
@@ -736,6 +739,8 @@ export function explainNarrow(kind, argv, files) {
     if (shape.sub !== 'run') return { why: 'vitest without run' };
     if (shape.rest.some((w) => w === '--changed' || w.startsWith('--changed='))) return { why: 'vitest --changed' };
   }
+  // a shard runs part of the files: narrowed, it would drop tests without counting them (node's --test-shard is a usage error)
+  if ((kind === 'vitest' || kind === 'playwright') && shape.rest.some((w) => w === '--shard' || w.startsWith('--shard='))) return { why: '--shard drops tests without counting them' };
   const split = splitRunnerArgs(kind, shape.rest);
   if (split.why) return split;
   const problem = filesProblem(files);

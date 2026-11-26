@@ -13,16 +13,23 @@
  * (gates, cells), then `REPLAY SKIP cells <decide|landing> (old core has no <names, comma-joined>)` for
  * a cell half the old core lacks the exports for (only that half is skipped; inside the parentheses
  * `; core = shipped v<k>` (or every version that shipped those bytes, as runs: `v6..v8`, `v3..v4, v9`), `; core differs from every shipped release: read migrate's localfix line` or
- * `; core unchecked: no release table`, from the old core's sha256 against releases.json `cores`), then
+ * `; core unchecked: no release table`, from the old core's sha256 against releases.json `cores`), then,
+ * for a release claim (the manifest's or --release) the old core's code does not back (its closure with
+ * the [B] regions masked is no closure release k shipped), `REPLAY SKIP releases (release-v<k>
+ * <manifest|flag> not in force: the old core's code is not v<k>'s: <scripts/lib/<file>[ missing], ...>;
+ * <it is shipped v<runs>|it differs from every shipped release>)` or `REPLAY SKIP releases (release-v<k>
+ * <manifest|flag> not in force: the old core's [B] block holds more than values: scripts/lib/<file>, ...)`,
+ * and release-v<k> is not in force, then
  * every `REPLAY DIFF <merge> <field> old=<..> new=<..> [INTENDED <rule>]` (gates list, merges oldest
- * first, cells by key, then `bindings <NAME>` and `bindings TRIGGERS:<reviewer>`), then, when the per-release
+ * first, cells by key, then `bindings <NAME>` (the lists, then FIX_LINES and NOTES) and `bindings TRIGGERS:<reviewer>`), then, when the per-release
  * rule is in force, `REPLAY RELEASE v<k> <manifest|best-match|flag>`, then `REPLAY SAME <n>`, n the
  * comparisons that matched. A release table (runtime/replay/releases.json) that does not read prints
  * `REPLAY SKIP releases (<why>)` first, and neither table rule fires; the runtime's
  * templates/scripts/lib/review-gate.golden.json that does not read prints `REPLAY SKIP releases
  * (review-gate.golden.json <does not read|does not parse|is not a golden matrix>)`, and release-v<k>
  * (which needs the new cell to be the golden's stock outcome) is not in force. --release <k> (an integer 1..999)
- * names the old copy's release instead of its manifest's skillVersion or the best match. --json prints one
+ * names the old copy's release instead of its manifest's skillVersion or the best match: a claim, which the
+ * old core's code must back as a manifest's must (else the SKIP releases refusal above). --json prints one
  * object { same, diffs, skipped, release } instead, a skipped entry { half: 'releases', why },
  * { half: 'gates' | 'cells', path } or { half: 'cells decide' | 'cells landing', missing: [name], core }
  * (core 'shipped v<k>[..v<j>][, ...]' | 'differs' | 'unchecked'), release { version, source } or null. An --old dir

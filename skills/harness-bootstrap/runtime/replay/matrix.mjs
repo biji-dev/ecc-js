@@ -2,7 +2,7 @@
 /**
  *   goldenMatrix(core) -> { outcomes, decide, landing, missing: { decide: [name], landing: [name] } }
  *   missingExports(core) -> { decide: [name], landing: [name] }
- *   boundLists(core) -> { <NAME>: [entry], TRIGGERS?: { <reviewer>: [entry] } }
+ *   boundLists(core) -> { <NAME>: [entry], TRIGGERS?: { <reviewer>: [entry] } }  (NAME of BOUND_NAMES)
  *
  * Each half of the matrix names the exports it needs (HALF_NEEDS, in this order): decide needs `decide`
  * a function and `TIERS`, `WRITERS` and `STAKES` arrays (the inputs iterate them); landing needs
@@ -15,7 +15,11 @@
  *
  * boundLists is the core's own bound values, read before goldenMatrix injects: each of ARRAY_NAMES the
  * core exports as an array, and each TRIGGERS key, as a list of `/source/flags` strings (a string entry
- * as `/<string>/`). The replay compares the two sides' lists as sets (replay.mjs, `bindings`).
+ * as `/<string>/`); and each of SCALAR_NAMES (FIX_LINES, NOTES) the core exports (not undefined) as a
+ * one-entry list [scalarText(value)]: a RegExp's `/source/flags`, else its JSON text when that is a
+ * string (40 is `40`, a path `"docs/harness/upstream-notes.md"`), else String(value). BOUND_NAMES is
+ * ARRAY_NAMES then SCALAR_NAMES. The replay compares the two sides' lists as sets (replay.mjs,
+ * `bindings`), so a scalar the install binds is compared too, though no cell can show it (below).
  *
  * The generator of templates/scripts/lib/review-gate-core.test.mjs, over the exports of a given core
  * module instead of the one beside the test: the same archetypes, cell keys, outcome texts and ids
@@ -26,7 +30,8 @@
  * not know) is absent from its matrix. Like the test, every cell runs under INJECTED (the test's copy of
  * the template's array bindings, CRITICAL set to src/core/), spliced into the core's live arrays and
  * restored after; an array the core does not export is left out. FIX_LINES and NOTES are the core's own
- * (bound) values: the line counts are FIX_LINES-relative and the reasons name them, as in the test.
+ * (bound) values: the line counts are FIX_LINES-relative and the reasons name them, as in the test, so
+ * a scalar's value never shows in a cell; boundLists carries them to the `bindings` comparison instead.
  * One core per process: a core reads its bindings at import (runtime/replay/cells-child.mjs).
  */
 import { createHash } from 'node:crypto';
@@ -61,12 +66,27 @@ const INJECTED = {
   },
 };
 export const ARRAY_NAMES = ['CRITICAL', 'NON_PRODUCTION', 'TESTS', 'INSTRUCTIONS', 'HARNESS', 'GUARDS', 'TRIVIAL'];
+export const SCALAR_NAMES = ['FIX_LINES', 'NOTES'];
+export const BOUND_NAMES = [...ARRAY_NAMES, ...SCALAR_NAMES];
 
 const entryText = (e) => (e instanceof RegExp ? `/${e.source}/${e.flags}` : `/${String(e)}/`);
+
+/** A scalar binding's text (see the header). */
+function scalarText(value) {
+  if (value instanceof RegExp) return entryText(value);
+  let json;
+  try {
+    json = JSON.stringify(value);
+  } catch {
+    json = undefined; // a BigInt, a cycle: String() below
+  }
+  return typeof json === 'string' ? json : String(value);
+}
 
 export function boundLists(core) {
   const out = {};
   for (const name of ARRAY_NAMES) if (Array.isArray(core[name])) out[name] = core[name].map(entryText);
+  for (const name of SCALAR_NAMES) if (core[name] !== undefined) out[name] = [scalarText(core[name])];
   const triggers = core.TRIGGERS;
   if (triggers && typeof triggers === 'object' && !Array.isArray(triggers)) {
     out.TRIGGERS = Object.fromEntries(Object.entries(triggers).map(([k, v]) => [k, (Array.isArray(v) ? v : [v]).map(entryText)]));

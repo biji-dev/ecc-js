@@ -17,6 +17,8 @@
  *                                    release-v<k> on a cells diff cellRule gives none, else null
  *   coreProvenance(hash, table)      where an old core's bytes come from (DEC-50): 'shipped <runs>',
  *                                    'differs' or 'unchecked'
+ *   maskedProvenance(digest, table)  where an old core's masked code comes from (F-19): 'shipped <runs>'
+ *                                    over the versions' `masked`, or 'differs'
  *
  *   guard-additions  field GUARDS, and the old list with v14's two alternation insertions applied to each
  *                    entry (`^\.agents\/(harness-manifest\.json|` gains `harness\.json|`, and
@@ -29,7 +31,26 @@
  *                    only below newest - 1, AND the new cell's text is the template's stock outcome for
  *                    that key (stockText: the runtime's review-gate.golden.json, words(golden.outcomes,
  *                    golden.decide|landing[<rest of the key>])), so a new side that the install's
- *                    harness.json alone moves (FIX_LINES) never takes it; a key the golden lacks never does
+ *                    harness.json alone moves (FIX_LINES) never takes it; a key the golden lacks never does;
+ *                    AND the old core's code is one release k shipped (F-19, DEC-52): its closure
+ *                    (review-gate-core.mjs and every file its relative imports name, recursively) with
+ *                    each file's [B] regions masked (closure.mjs maskedClosure, migrate's own extract.mjs
+ *                    masking) has a digest in versions[k].masked. So a pre-v14 install whose only edits
+ *                    are inline [B] values and the install-date stamp keeps the rule; any edit outside
+ *                    [B], in the core or a module it imports, takes it away (more DIFFs, never fewer).
+ *                    A claimed k (flag or manifest) whose code check fails is { refused: <why> }:
+ *                      release-v<k> <source> not in force: the old core's code is not v<k>'s: <list>; <what>
+ *                    <list> the old closure's files whose masked sha versions[k].maskedFiles lacks for
+ *                    their key, as `<at>/<key>`, and v<k>'s files the old closure lacks, as `<at>/<key>
+ *                    missing`, sorted by key, ', '-joined (when every file is one v<k> shipped but no
+ *                    single v<k> commit shipped them together: every old file, then ` (no v<k> commit
+ *                    shipped them together)`); <what> `it is shipped <runs>` (maskedProvenance) or `it
+ *                    differs from every shipped release`. An old closure whose [B] blocks hold more than
+ *                    values (a statement, a let, a stray marker) has no digest:
+ *                      release-v<k> <source> not in force: the old core's [B] block holds more than values: <at>/<key>[, ...]
+ *                    A best match is chosen among the versions whose `masked` hold the digest only, so
+ *                    it is never refused. Residual: a [B] value expression with a side effect at import
+ *                    is trusted as a value, as migrate trusts it; masking cannot see it
  *
  * The release table (runtime/replay/releases.json) is written by releases-gen.mjs from the release
  * commits, never by hand; listText, words, listDigest and cellDigest are the one copy both it and
@@ -115,14 +136,14 @@ export function templateDefault(field, oldList, newList, table) {
   return entries(table).some(([, e]) => isObject(e.lists) && holds(e.lists[field], od));
 }
 
-/** k and its source (flag, manifest or best-match), or [null, null]; see releaseVersion. */
-function chooseRelease(flag, manifest, oldDigests, table) {
+/** k and its source (flag, manifest or best-match over the versions in `inM` only), or [null, null]; see releaseVersion. */
+function chooseRelease(flag, manifest, oldDigests, table, inM) {
   const sv = isObject(manifest) ? manifest.skillVersion : undefined;
   if (Number.isInteger(flag)) return [flag, 'flag'];
   if (Number.isInteger(sv) || (typeof sv === 'string' && /^[0-9]+$/.test(sv))) return [Number(sv), 'manifest'];
   let [best, k, source] = [0, null, null];
   for (const [v, e] of entries(table)) {
-    if (!Array.isArray(e.cells)) continue;
+    if (!inM.has(v) || !Array.isArray(e.cells)) continue;
     const set = new Set(e.cells);
     const n = oldDigests.filter((d) => set.has(d)).length;
     if (n > best) [best, k, source] = [n, v, 'best-match']; // newest first: a tie keeps the newer
@@ -130,19 +151,53 @@ function chooseRelease(flag, manifest, oldDigests, table) {
   return [k, source];
 }
 
+/** A closure key as the install path `<at>/<key>`. */
+const atOf = (oldClosure) => (key) => (typeof oldClosure.at === 'string' && oldClosure.at ? `${oldClosure.at}/${key}` : key);
+
+/** The files of the old closure that are not v<k>'s, as `<at>/<key>[ missing]` (see the header). */
+function filesNotShipped(k, e, oldClosure) {
+  const at = atOf(oldClosure);
+  const shipped = isObject(e.maskedFiles) ? e.maskedFiles : {};
+  const old = isObject(oldClosure.shas) ? oldClosure.shas : {};
+  const list = [];
+  for (const key of [...new Set([...Object.keys(old), ...Object.keys(shipped)])].sort()) {
+    if (!Object.hasOwn(old, key)) list.push(`${at(key)} missing`);
+    else if (!Object.hasOwn(shipped, key) || !holds(shipped[key], old[key])) list.push(at(key));
+  }
+  if (list.length) return list.join(', ');
+  return `${Object.keys(old).sort().map(at).join(', ')} (no v${k} commit shipped them together)`;
+}
+
+/** Why release-v<k>, claimed by `source`, is not in force for an old closure whose code is not v<k>'s (see the header). */
+function refusal(k, source, oldClosure, table, e) {
+  const head = `release-v${k} ${source} not in force: the old core's`;
+  if (!isObject(oldClosure)) return `${head} code was not read`;
+  if (typeof oldClosure.digest !== 'string') {
+    return `${head} [B] block holds more than values: ${(Array.isArray(oldClosure.unreadable) ? oldClosure.unreadable : []).map(atOf(oldClosure)).join(', ')}`;
+  }
+  const prov = maskedProvenance(oldClosure.digest, table);
+  return `${head} code is not v${k}'s: ${filesNotShipped(k, e, oldClosure)}; ${prov === 'differs' ? 'it differs from every shipped release' : `it is ${prov}`}`;
+}
+
 /**
- * The release whose rule is in force, or null: k is `flag` (source flag), else the manifest's
- * skillVersion (an integer or a string of digits; source manifest), else the version whose `cells` hold
- * the most of `oldDigests`, ties to the newer, none for zero (source best-match). In force only when
- * k < newest - 1 and versions[k] has `cells`, not empty (a version whose cores had no cell half, v3 to
- * v9, can match no cell), and only with the golden (`golden`, readGolden's) the new side is checked
- * against. -> { version, source, cells: Set, golden } | null
+ * The release whose rule is in force, or null, or { refused: <why> }. M is the set of versions whose
+ * `masked` hold oldClosure.digest (closure.mjs maskedClosure's, with `at` the install directory its
+ * keys are relative to; empty when the digest is null). k is `flag` (source flag), else the manifest's
+ * skillVersion (an integer or a string of digits; source manifest), else the version in M whose `cells`
+ * hold the most of `oldDigests`, ties to the newer, none for zero (source best-match). null when k is
+ * none, k >= newest - 1, versions[k] has no `cells` or they are empty (a version whose cores had no
+ * cell half, v3 to v9, can match no cell), or there is no golden (`golden`, readGolden's) to check the
+ * new side against. Then a k outside M (a claim only: a best match is always in M) is { refused } (see
+ * the header). -> { version, source, cells: Set, golden } | { refused } | null
  */
-export function releaseVersion({ flag = null, manifest = null, oldDigests = [], table, golden = null }) {
+export function releaseVersion({ flag = null, manifest = null, oldDigests = [], oldClosure = null, table, golden = null }) {
   if (!table || !isObject(golden)) return null;
-  const [k, source] = chooseRelease(flag, manifest, oldDigests, table);
+  const digest = isObject(oldClosure) && typeof oldClosure.digest === 'string' ? oldClosure.digest : null;
+  const inM = new Set(digest === null ? [] : entries(table).filter(([, e]) => holds(e.masked, digest)).map(([v]) => v));
+  const [k, source] = chooseRelease(flag, manifest, oldDigests, table, inM);
   const e = k === null ? null : table.versions[String(k)];
   if (k === null || k >= table.newest - 1 || !isObject(e) || !Array.isArray(e.cells) || !e.cells.length) return null;
+  if (!inM.has(k)) return { refused: refusal(k, source, oldClosure, table, e) };
   return { version: k, source, cells: new Set(e.cells), golden };
 }
 
@@ -153,20 +208,31 @@ export function releaseRule(key, oldText, newText, release) {
   return stock !== null && stock === newText ? `release-v${release.version}` : null;
 }
 
-/** Where an old core's bytes (their sha256 hex) come from: 'shipped <runs>', 'differs', or 'unchecked' with no table (see the header). */
-export function coreProvenance(hash, table) {
-  if (!table) return 'unchecked';
+/** 'shipped <runs>' over the versions whose entry `has` (as runs of the table's version list, see the header), or 'differs'. */
+function shippedRuns(table, has) {
   const runs = [];
   let last = -2;
   entries(table)
     .reverse()
     .forEach(([v, e], i) => {
-      if (!holds(e.cores, hash)) return;
+      if (!has(e)) return;
       if (last === i - 1) runs[runs.length - 1][1] = v;
       else runs.push([v, v]);
       last = i;
     });
   return runs.length ? `shipped ${runs.map(([a, b]) => (a === b ? `v${a}` : `v${a}..v${b}`)).join(', ')}` : 'differs';
+}
+
+/** Where an old core's bytes (their sha256 hex) come from: 'shipped <runs>', 'differs', or 'unchecked' with no table (see the header). */
+export function coreProvenance(hash, table) {
+  if (!table) return 'unchecked';
+  return shippedRuns(table, (e) => holds(e.cores, hash));
+}
+
+/** Where an old core's masked code (closure.mjs maskedClosure's digest) comes from: 'shipped <runs>' over `masked`, or 'differs'. */
+export function maskedProvenance(digest, table) {
+  if (!table || typeof digest !== 'string') return 'differs';
+  return shippedRuns(table, (e) => holds(e.masked, digest));
 }
 
 const compile = (src) => {

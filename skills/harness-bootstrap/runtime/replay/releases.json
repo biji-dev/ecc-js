@@ -14,6 +14,9 @@
         "CRITICAL": [
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ],
+        "FIX_LINES": [
+          "d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103"
+        ],
         "NON_PRODUCTION": [
           "7c1638a574b8e4aba57516c8660578706d9b9a87868af446095adf535f0e0bb9"
         ],
@@ -29,6 +32,14 @@
         "TRIGGERS:silent-failure-hunter": [
           "bea8b01c2c4b163896492ddb190faa0cc96843548a47f2b6ec221d02c3170392"
         ]
+      },
+      "masked": [
+        "d7fb30180dec12425f9508dfb63e5afd257291b1b7a608b9d87a04cd1219a80c"
+      ],
+      "maskedFiles": {
+        "review-gate-core.mjs": [
+          "a5073cad7ad60a95512efa347ee4fd00c923e10ee73c366395ec8ffc8e8d659b"
+        ]
       }
     },
     "4": {
@@ -42,6 +53,9 @@
       "lists": {
         "CRITICAL": [
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        ],
+        "FIX_LINES": [
+          "d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103"
         ],
         "NON_PRODUCTION": [
           "7c1638a574b8e4aba57516c8660578706d9b9a87868af446095adf535f0e0bb9"
@@ -57,6 +71,14 @@
         ],
         "TRIGGERS:silent-failure-hunter": [
           "bea8b01c2c4b163896492ddb190faa0cc96843548a47f2b6ec221d02c3170392"
+        ]
+      },
+      "masked": [
+        "c19cd768e43021f063e260d717b0dbaec64955c65c0e0efde2d76f921d722b16"
+      ],
+      "maskedFiles": {
+        "review-gate-core.mjs": [
+          "5a9aa24a777dd50def2f220f85ef4399dfa203d6757f1cb0f6b08a3728f1978b"
         ]
       }
     },
@@ -73,6 +95,9 @@
         "CRITICAL": [
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ],
+        "FIX_LINES": [
+          "d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103"
+        ],
         "NON_PRODUCTION": [
           "7c1638a574b8e4aba57516c8660578706d9b9a87868af446095adf535f0e0bb9"
         ],
@@ -87,6 +112,17 @@
         ],
         "TRIGGERS:silent-failure-hunter": [
           "bea8b01c2c4b163896492ddb190faa0cc96843548a47f2b6ec221d02c3170392"
+        ]
+      },
+      "masked": [
+        "84815f1dbd61c7f35dd28a7e4819e8309e8d51934cbf1ef49aff3ea1a6176730"
+      ],
+      "maskedFiles": {
+        "harness-host-core.mjs": [
+          "e67f8f49b21b48b5e54030216ae2b768c17f5ec677437d60ac1f9d8435c43090"
+        ],
+        "review-gate-core.mjs": [
+          "46e6f970b48635da4673691655be7fc885534bdc8da1d403505402e50f5ad635"
         ]
       }
     },
@@ -102,6 +138,9 @@
         "CRITICAL": [
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ],
+        "FIX_LINES": [
+          "d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103"
+        ],
         "INSTRUCTIONS": [
           "e69af2a107535c9b0d73803593e403a92f2de03c9e6e1ddea9ee7ea155a9a841"
         ],
@@ -119,6 +158,17 @@
         ],
         "TRIGGERS:silent-failure-hunter": [
           "bea8b01c2c4b163896492ddb190faa0cc96843548a47f2b6ec221d02c3170392"
+        ]
+      },
+      "masked": [
+        "b0207529de8d29df3401e0449799c6f04a8abbca25e455669d6416d0d7415eaa"
+      ],
+      "maskedFiles": {
+        "harness-host-core.mjs": [
+          "d98acfd6294e9c3059cf76021c361e2bc6c84320adaf79f834eefa992cc0f299"
+        ],
+        "review-gate-core.mjs": [
+          "37f16170fdcb4dc59cd4621e88153e74e7aa0442e3732bf87e7b53c8d781e7a5"
         ]
       }
     },
@@ -134,6 +184,9 @@
         "CRITICAL": [
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ],
+        "FIX_LINES": [
+          "d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103"
+        ],
         "INSTRUCTIONS": [
           "e69af2a107535c9b0d73803593e403a92f2de03c9e6e1ddea9ee7ea155a9a841"
         ],
@@ -151,6 +204,17 @@
         ],
         "TRIGGERS:silent-failure-hunter": [
           "bea8b01c2c4b163896492ddb190faa0cc96843548a47f2b6ec221d02c3170392"
+        ]
+      },
+      "masked": [
+        "b0207529de8d29df3401e0449799c6f04a8abbca25e455669d6416d0d7415eaa"
+      ],
+      "maskedFiles": {
+        "harness-host-core.mjs": [
+          "d98acfd6294e9c3059cf76021c361e2bc6c84320adaf79f834eefa992cc0f299"
+        ],
+        "review-gate-core.mjs": [
+          "37f16170fdcb4dc59cd4621e88153e74e7aa0442e3732bf87e7b53c8d781e7a5"
         ]
       }
     },
@@ -166,6 +230,9 @@
         "CRITICAL": [
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ],
+        "FIX_LINES": [
+          "d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103"
+        ],
         "INSTRUCTIONS": [
           "e69af2a107535c9b0d73803593e403a92f2de03c9e6e1ddea9ee7ea155a9a841"
         ],
@@ -184,6 +251,17 @@
         "TRIGGERS:silent-failure-hunter": [
           "bea8b01c2c4b163896492ddb190faa0cc96843548a47f2b6ec221d02c3170392"
         ]
+      },
+      "masked": [
+        "b0207529de8d29df3401e0449799c6f04a8abbca25e455669d6416d0d7415eaa"
+      ],
+      "maskedFiles": {
+        "harness-host-core.mjs": [
+          "d98acfd6294e9c3059cf76021c361e2bc6c84320adaf79f834eefa992cc0f299"
+        ],
+        "review-gate-core.mjs": [
+          "37f16170fdcb4dc59cd4621e88153e74e7aa0442e3732bf87e7b53c8d781e7a5"
+        ]
       }
     },
     "9": {
@@ -197,6 +275,9 @@
       "lists": {
         "CRITICAL": [
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        ],
+        "FIX_LINES": [
+          "d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103"
         ],
         "HARNESS": [
           "92cb9eb75f57ed038c966d5593e4fd708cbe07e89e5763a4dd85c629a94d66d2"
@@ -218,6 +299,17 @@
         ],
         "TRIGGERS:silent-failure-hunter": [
           "bea8b01c2c4b163896492ddb190faa0cc96843548a47f2b6ec221d02c3170392"
+        ]
+      },
+      "masked": [
+        "f56cb9cd183296383b5427596875a21b294e2e1167784564340fa0a0209f66ac"
+      ],
+      "maskedFiles": {
+        "harness-host-core.mjs": [
+          "d98acfd6294e9c3059cf76021c361e2bc6c84320adaf79f834eefa992cc0f299"
+        ],
+        "review-gate-core.mjs": [
+          "a822e655f698beb6720720f567e112744127df343298719d0a434cb79e86f426"
         ]
       }
     },
@@ -1764,6 +1856,9 @@
         "CRITICAL": [
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ],
+        "FIX_LINES": [
+          "d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103"
+        ],
         "GUARDS": [
           "59eb7abd9f0efb5ef817f250290a9385ecce6db3792b0e8bf4ae8cbedc1ed8c3"
         ],
@@ -1787,6 +1882,17 @@
         ],
         "TRIGGERS:silent-failure-hunter": [
           "bea8b01c2c4b163896492ddb190faa0cc96843548a47f2b6ec221d02c3170392"
+        ]
+      },
+      "masked": [
+        "806a96d48369da9734de0c4377849f0979565df39963ee1b786a5f61ee66dd14"
+      ],
+      "maskedFiles": {
+        "harness-host-core.mjs": [
+          "d98acfd6294e9c3059cf76021c361e2bc6c84320adaf79f834eefa992cc0f299"
+        ],
+        "review-gate-core.mjs": [
+          "184edbcdab70be8fd58629968fa91b7e967e8e006b2febebc8d39154e29d9670"
         ]
       }
     },
@@ -3333,6 +3439,9 @@
         "CRITICAL": [
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ],
+        "FIX_LINES": [
+          "d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103"
+        ],
         "GUARDS": [
           "59eb7abd9f0efb5ef817f250290a9385ecce6db3792b0e8bf4ae8cbedc1ed8c3"
         ],
@@ -3356,6 +3465,17 @@
         ],
         "TRIGGERS:silent-failure-hunter": [
           "bea8b01c2c4b163896492ddb190faa0cc96843548a47f2b6ec221d02c3170392"
+        ]
+      },
+      "masked": [
+        "806a96d48369da9734de0c4377849f0979565df39963ee1b786a5f61ee66dd14"
+      ],
+      "maskedFiles": {
+        "harness-host-core.mjs": [
+          "d98acfd6294e9c3059cf76021c361e2bc6c84320adaf79f834eefa992cc0f299"
+        ],
+        "review-gate-core.mjs": [
+          "184edbcdab70be8fd58629968fa91b7e967e8e006b2febebc8d39154e29d9670"
         ]
       }
     },
@@ -4902,6 +5022,9 @@
         "CRITICAL": [
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ],
+        "FIX_LINES": [
+          "d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103"
+        ],
         "GUARDS": [
           "59eb7abd9f0efb5ef817f250290a9385ecce6db3792b0e8bf4ae8cbedc1ed8c3"
         ],
@@ -4925,6 +5048,17 @@
         ],
         "TRIGGERS:silent-failure-hunter": [
           "bea8b01c2c4b163896492ddb190faa0cc96843548a47f2b6ec221d02c3170392"
+        ]
+      },
+      "masked": [
+        "c5957fe0ac2a62d13d3be4807cd98ed6bc284c428cb1af082bbaaa491ec5b111"
+      ],
+      "maskedFiles": {
+        "harness-host-core.mjs": [
+          "d98acfd6294e9c3059cf76021c361e2bc6c84320adaf79f834eefa992cc0f299"
+        ],
+        "review-gate-core.mjs": [
+          "b4167e7aad2ecd701c9f0593ad0b0cbc4740773747f078b268dd27e72994320d"
         ]
       }
     },
@@ -6471,6 +6605,9 @@
         "CRITICAL": [
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ],
+        "FIX_LINES": [
+          "d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103"
+        ],
         "GUARDS": [
           "59eb7abd9f0efb5ef817f250290a9385ecce6db3792b0e8bf4ae8cbedc1ed8c3"
         ],
@@ -6483,6 +6620,9 @@
         "NON_PRODUCTION": [
           "7c1638a574b8e4aba57516c8660578706d9b9a87868af446095adf535f0e0bb9"
         ],
+        "NOTES": [
+          "d72f510e5f1644b3f72db3866b306953d6835b65c3fe2e5dd1038cc93a649b3b"
+        ],
         "TESTS": [
           "e7dd67457fcd165a85100342ba2db8b2f0264792ce1ad9bd5297b586393134e5"
         ],
@@ -6494,6 +6634,17 @@
         ],
         "TRIGGERS:silent-failure-hunter": [
           "bea8b01c2c4b163896492ddb190faa0cc96843548a47f2b6ec221d02c3170392"
+        ]
+      },
+      "masked": [
+        "085365aec29a1a783b8dad182a384192070fa470a70f69565a7a10242b584108"
+      ],
+      "maskedFiles": {
+        "harness-host-core.mjs": [
+          "d98acfd6294e9c3059cf76021c361e2bc6c84320adaf79f834eefa992cc0f299"
+        ],
+        "review-gate-core.mjs": [
+          "559ada2933bc8ed1ee12c96a44595027bfd306efd1ae644a78ccc56e97365d0c"
         ]
       }
     },
@@ -6508,6 +6659,9 @@
         "CRITICAL": [
           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         ],
+        "FIX_LINES": [
+          "d59eced1ded07f84c145592f65bdf854358e009c5cd705f5215bf18697fed103"
+        ],
         "GUARDS": [
           "46c4d098052e454d8bbcc6810dbf61f56cc1c04acd0f2f3e42caa7bc5ab8a4b4"
         ],
@@ -6519,6 +6673,9 @@
         ],
         "NON_PRODUCTION": [
           "7c1638a574b8e4aba57516c8660578706d9b9a87868af446095adf535f0e0bb9"
+        ],
+        "NOTES": [
+          "d72f510e5f1644b3f72db3866b306953d6835b65c3fe2e5dd1038cc93a649b3b"
         ],
         "TESTS": [
           "e7dd67457fcd165a85100342ba2db8b2f0264792ce1ad9bd5297b586393134e5"
@@ -6534,6 +6691,20 @@
         ],
         "TRIVIAL": [
           "58c6ee8dcce9f3acad7aaa184d89a50a4e1e192dee65382d762bb75aa11ae6ff"
+        ]
+      },
+      "masked": [
+        "5131cea46ca95690f4fa309c3b53cb891401cea18b48735437a7cd92e7540c91"
+      ],
+      "maskedFiles": {
+        "bindings.mjs": [
+          "9bcbd0fb867fd8b628c9df5acc16f52e2056bba758f9fcb14a0c83f0d89fc4e3"
+        ],
+        "harness-host-core.mjs": [
+          "82eee3ac9a8b604f4207a2316fc665b05716b2299d8129a401cd2a28c37bb128"
+        ],
+        "review-gate-core.mjs": [
+          "4ed38f5f3e40c9af1d6881fa2f30224d355a8f4eddfcb87907ceb63ea59afd98"
         ]
       }
     }

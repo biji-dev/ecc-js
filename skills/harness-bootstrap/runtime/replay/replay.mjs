@@ -16,9 +16,12 @@
  *   cells   the review-gate golden matrix (matrix.mjs) of the old core (HARNESS_BINDINGS=off) against the
  *           runtime's core with top's harness.json, each in a child process, every cell under the
  *           injected bindings (the logic); then `bindings`, each side's own bound lists (matrix.mjs
- *           boundLists), name by name as sets: one SAME, or a diff with old/new the sha8 of the sorted
+ *           boundLists: the arrays and the scalars FIX_LINES and NOTES of BOUND_NAMES, then each TRIGGERS
+ *           key), name by name as sets: one SAME, or a diff with old/new the sha8 of the sorted
  *           list joined by newlines (ABSENT for a name the new side does not export; a name only the
- *           new side exports is not compared).
+ *           new side exports, NOTES against a v12 core, is not compared). A scalar never shows in a
+ *           cell (the cells are relative to each side's own FIX_LINES and NOTES), so `bindings` is
+ *           where a bound FIX_LINES 999 against the old 40 is a DIFF.
  *           A cell half the old core cannot compute (matrix.mjs HALF_NEEDS: decide needs decide, TIERS,
  *           WRITERS and STAKES; landing needs landing and isLandingCritical) is skipped, that half only:
  *           one skipped entry, and no key of that half (its first word, decide or landing) is
@@ -31,18 +34,25 @@
  * argument points replay at another) feeds two rules (rules.mjs): template-default on a `bindings` diff,
  * and release-v<k> on a cells diff cellRule gives none. k is `release` (the --release flag, source flag),
  * else <oldDir>/.agents/harness-manifest.json's skillVersion (source manifest), else the best match of
- * the old cells (source best-match); the rule is in force only for k below newest - 1, and `release` in
- * the result is then { version: k, source }, else null. release-v<k> also needs the new cell's text to
- * be the template's stock outcome for its key, read from <runtimeDir>/templates/scripts/lib/
- * review-gate.golden.json only. A table that does not read is a skipped { half: 'releases', why } and
- * neither rule fires; a golden that does not read is one too, and release-v<k> is not in force.
+ * the old cells among the releases whose code it is (source best-match); the rule is in force only for k
+ * below newest - 1, and `release` in the result is then { version: k, source }, else null. release-v<k>
+ * also needs the new cell's text to be the template's stock outcome for its key, read from
+ * <runtimeDir>/templates/scripts/lib/review-gate.golden.json only, and the old core's code to be one
+ * release k shipped (F-19): the closure of <oldDir>/scripts/lib/review-gate-core.mjs (closure.mjs
+ * walkImports over its relative imports, files absent under oldDir left out) with its [B] regions masked
+ * (closure.mjs maskedClosure, keys relative to scripts/lib) must have a digest in versions[k].masked. A
+ * claimed k (flag or manifest) it fails is refused (rules.mjs releaseVersion names the files that differ,
+ * as scripts/lib/<key>): `release` is null and the refusal is a skipped { half: 'releases', why }. A
+ * table that does not read is a skipped { half: 'releases', why } and neither rule fires; a golden that
+ * does not read is one too, and release-v<k> is not in force.
  * A diff is { merge, field, old, new, intended, oldText?, newText? }; `same` counts the comparisons that
  * matched; `skipped` lists what was not compared: { half: 'releases', why } first for a table, then a
  * golden, that does not read, { half: 'gates' | 'cells', path } for a half whose old file is missing, then
  * { half: 'cells decide' | 'cells landing', missing: [name], core } for a cell half the old core lacks
  * exports for, `core` where the old core's bytes come from (DEC-50, rules.mjs coreProvenance:
  * 'shipped v<a>[..v<b>][, ...]' (every version whose cores hold them, as runs), 'differs' or
- * 'unchecked'; skipLine prints each shape). The temp dir goes in a finally; while
+ * 'unchecked'; skipLine prints each shape), then { half: 'releases', why } for a refused release claim
+ * (`release-v<k> <source> not in force: the old core's ...`). The temp dir goes in a finally; while
  * replay() runs, a SIGTERM, SIGINT or SIGHUP kills every live child's group (child.mjs killLive), removes
  * the temp dir and the handlers, and raises the signal again, so the exit status is the signal's.
  */
@@ -53,7 +63,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ALIASES, revive } from '../lib/bindings.mjs';
 import { killLive, replayEnv, runCaptured } from './child.mjs';
-import { ARRAY_NAMES, HALF_NEEDS } from './matrix.mjs';
+import { maskedClosure, walkImports } from './closure.mjs';
+import { BOUND_NAMES, HALF_NEEDS } from './matrix.mjs';
 import {
   ABSENT, bindingsRule, cellDigest, cellRule, coreProvenance, gateRewrite, lightPathsHold, listText, readGolden, releaseRule, releaseTable, releaseVersion, t7SelfTest, words,
 } from './rules.mjs';
@@ -356,16 +367,33 @@ function compareBound(t, field, ol, nl, table) {
 }
 
 function compareBindings(t, o, n, table) {
-  for (const name of ARRAY_NAMES) compareBound(t, name, o[name], n[name], table);
+  for (const name of BOUND_NAMES) compareBound(t, name, o[name], n[name], table);
   const ot = o.TRIGGERS && typeof o.TRIGGERS === 'object' ? o.TRIGGERS : {};
   const nt = n.TRIGGERS && typeof n.TRIGGERS === 'object' ? n.TRIGGERS : {};
   for (const key of Object.keys(ot).sort()) compareBound(t, `TRIGGERS:${key}`, ot[key], nt[key], table);
 }
 
-/** The release rule in force for the old side (rules.mjs releaseVersion), or null. */
-function releaseFor(cx, o) {
+// the old core and the directory its closure's keys are relative to, in the install layout
+const OLD_LIB = 'scripts/lib';
+const OLD_CORE_REL = `${OLD_LIB}/review-gate-core.mjs`;
+
+/** The old core's closure under oldDir with its [B] regions masked (closure.mjs maskedClosure), `at` the install directory of its keys. */
+async function oldClosureOf(oldDir) {
+  const files = await walkImports(OLD_CORE_REL, (p) => {
+    try {
+      return fs.readFileSync(path.join(oldDir, p));
+    } catch {
+      return null; // absent: the walk leaves it out
+    }
+  });
+  return { ...maskedClosure(files, OLD_LIB), at: OLD_LIB };
+}
+
+/** The release rule for the old side (rules.mjs releaseVersion): in force, { refused }, or null. */
+async function releaseFor(cx, o) {
   const oldDigests = Object.entries(o.cells).map(([key, cell]) => cellDigest(key, words(o.outcomes, cell)));
-  return releaseVersion({ flag: cx.releaseFlag, manifest: readOldManifest(cx.oldDir), oldDigests, table: cx.table, golden: cx.golden });
+  const oldClosure = await oldClosureOf(cx.oldDir);
+  return releaseVersion({ flag: cx.releaseFlag, manifest: readOldManifest(cx.oldDir), oldDigests, oldClosure, table: cx.table, golden: cx.golden });
 }
 
 /** The cells and bindings comparison; resolves to the release rule in force ({ version, source }) or null. */
@@ -382,7 +410,12 @@ async function compareCells(t, cx, oldCore, newCore, skipped) {
   if (o.error) t.diffs.push({ merge: 'cells', field: 'old', old: 'error', new: n.error ? 'error' : 'ok', intended: null, oldText: o.error });
   if (n.error) t.diffs.push({ merge: 'cells', field: 'new', old: o.error ? 'error' : 'ok', new: 'error', intended: null, newText: n.error });
   if (o.error || n.error) return null;
-  const release = releaseFor(cx, o);
+  let release = await releaseFor(cx, o);
+  // a claimed release the old core's code does not back: one skipped entry after the cells half ones, no rule
+  if (release && release.refused) {
+    skipped.push({ half: 'releases', why: release.refused });
+    release = null;
+  }
   const keys = [...new Set([...Object.keys(o.cells), ...Object.keys(n.cells)])].filter((k) => !off.has(k.split(' ')[0])).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   for (const key of keys) {
     const ov = o.cells[key] ?? ABSENT;

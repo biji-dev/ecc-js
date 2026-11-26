@@ -14,8 +14,9 @@
  *     outcomes: { <id>: <text> },
  *     bound: { <NAME>: [entry], TRIGGERS?: { <reviewer>: [entry] } },
  *     missing: { decide: [name], landing: [name] } }
- * `bound` is the core's own bound values (matrix.mjs boundLists), read after the import and before
- * goldenMatrix runs the cells under the injected ones. `missing` is goldenMatrix's: the exports each
+ * `bound` is the core's own bound values (matrix.mjs boundLists: each array of ARRAY_NAMES, each scalar
+ * of SCALAR_NAMES (FIX_LINES, NOTES) as a one-entry list, each TRIGGERS key), read after the import and
+ * before goldenMatrix runs the cells under the injected ones. `missing` is goldenMatrix's: the exports each
  * half needs and the core lacks (a half with a non-empty list has no cells here); it is not a failure.
  * A core that does not import, or a matrix that throws (a present landing or isLandingCritical that
  * throws), exits non-zero with the message on stderr.

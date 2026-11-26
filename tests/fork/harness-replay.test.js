@@ -13,7 +13,8 @@
  * with no main or origin/main) and its two rules (template-default on a synthetic table in
  * a copy of the skill, release-v<k> on the shipped v12 core, the static guard on the shipped v13 core,
  * a v12 core with one cell edited back to v11 that must stay a DIFF, a broken table that fires
- * neither), and the
+ * neither), the scalar bindings (FIX_LINES, NOTES) compared as bound values (F-18), release-v<k>
+ * refused when the old core's masked code is not one release k shipped (F-19, closure.mjs), and the
  * cleanup on a signal (no child and no temp dir outlives a SIGTERM). Temp repositories
  * only (a `shop` fixture); HOME, HARNESS_HOME and HARNESS_LEASE_DIR are temp dirs in every child's env;
  * every child runs in a process group of its own and is killed with it when done or on a timeout.
@@ -38,6 +39,7 @@ const MATRIX = path.join(SKILL, 'runtime', 'replay', 'matrix.mjs');
 const RULES = path.join(SKILL, 'runtime', 'replay', 'rules.mjs');
 const RELEASES = path.join(SKILL, 'runtime', 'replay', 'releases.json');
 const GEN = path.join(SKILL, 'runtime', 'replay', 'releases-gen.mjs');
+const CLOSURE = path.join(SKILL, 'runtime', 'replay', 'closure.mjs');
 const TEMPLATE = fs.readFileSync(path.join(SKILL, 'templates', 'run-gates.sh'), 'utf8');
 const LIB_REL = 'skills/harness-bootstrap/templates/scripts/lib/';
 const DIFFERS = "core differs from every shipped release: read migrate's localfix line";
@@ -213,8 +215,9 @@ async function main() {
   const DECIDE = Object.keys(golden.decide).length;
   const LANDING = Object.keys(golden.landing).length;
   const CELLS = DECIDE + LANDING;
-  // each side's own bindings: the 7 arrays of matrix.mjs ARRAY_NAMES and the 3 TRIGGERS keys, compared once each
-  const BOUND = 10;
+  // each side's own bindings: the 7 arrays of matrix.mjs ARRAY_NAMES, the 2 scalars of SCALAR_NAMES
+  // (FIX_LINES, NOTES) and the 3 TRIGGERS keys, compared once each
+  const BOUND = 12;
   const { GOLDEN_ABOUT } = await import(pathToFileURL(MATRIX).href);
 
   // the install: a mainline of four --no-ff merges, a product, a light, a docs and a records change
@@ -351,15 +354,17 @@ async function main() {
     assert.ok(lines(bad).includes(`REPLAY DIFF ${M.records} selftest old=RUN new=ABSENT`), bad.out);
   });
 
-  await test('an old core with another FIX_LINES baked in: plain DIFFs on the cells that depend on it, exit 1', async () => {
+  await test('an old core with another FIX_LINES baked in: plain DIFFs on the cells that depend on it and on bindings FIX_LINES, exit 1', async () => {
     bind(FAITHFUL);
     const r = await replay(['--old', oldCopy({ core: true, fixLines: 5 })], top);
     assert.strictEqual(r.status, 1, `${r.out}${r.err}`);
     const got = lines(r);
     assert.match(got[0], /^REPLAY SKIP gates \(.*\/scripts\/run-gates\.sh not found\)$/);
     const diffs = got.filter((l) => l.startsWith('REPLAY DIFF'));
-    assert.ok(diffs.length > 0, r.out);
-    for (const l of diffs) {
+    assert.ok(diffs.length > 1, r.out);
+    // the scalar binding itself: one bindings DIFF, the last line before REPLAY SAME
+    assert.strictEqual(diffs[diffs.length - 1], `REPLAY DIFF bindings FIX_LINES old=${sha8('5')} new=${sha8('40')}`);
+    for (const l of diffs.slice(0, -1)) {
       assert.match(l, /^REPLAY DIFF cells decide:\S+ old=\S+ new=\S+$/, l);
       assert.ok(!l.includes('INTENDED'), l);
     }
@@ -399,6 +404,30 @@ async function main() {
     const r = await replay(['--old', old], top);
     assert.strictEqual(r.status, 1, `${r.out}${r.err}`);
     assert.ok(lines(r).includes(`REPLAY DIFF bindings NON_PRODUCTION old=${b[0].old} new=${b[0].new}`), r.out);
+  });
+
+  await test('F-18: the scalar bindings are compared: FIX_LINES bound to 999 (old 40) is the one plain DIFF, bindings FIX_LINES, exit 1; bound to 40 it is SAME, exit 0; NOTES bound elsewhere is a plain bindings NOTES DIFF', async () => {
+    // the reviewer's shape: the old core's [B] CRITICAL default set in the file, harness.json binding the same CRITICAL
+    const old = oldCopy({ core: true, edits: [['Object.freeze([])', 'Object.freeze([/^src\\/core\\//])']] });
+    const plain = (r) => lines(r).filter((l) => l.startsWith('REPLAY DIFF') && !l.includes(' INTENDED '));
+    const bound = (extra) => bind(FAITHFUL, { bindings: { 'review-gate-core': { CRITICAL: [{ re: '^src/core/' }], ...extra } } });
+    bound({ FIX_LINES: 999 });
+    const r = await replay(['--old', old], top);
+    assert.strictEqual(r.status, 1, `${r.out}${r.err}`);
+    assert.deepStrictEqual(plain(r), [`REPLAY DIFF bindings FIX_LINES old=${sha8('40')} new=${sha8('999')}`], r.out);
+    const j = await replay(['--old', old, '--json'], top);
+    assert.strictEqual(j.status, 1, j.err);
+    const fix = JSON.parse(j.out).diffs.filter((d) => d.merge === 'bindings');
+    assert.deepStrictEqual(fix.map((d) => [d.field, d.intended, d.oldText, d.newText]), [['FIX_LINES', null, '40', '999']]);
+    bound({ FIX_LINES: 40 });
+    const same = await replay(['--old', old], top);
+    assert.strictEqual(same.status, 0, `${same.out}${same.err}`);
+    assert.deepStrictEqual(lines(same).filter((l) => l.startsWith('REPLAY DIFF bindings ')), [], same.out);
+    bound({ NOTES: 'docs/x.md' });
+    const notes = await replay(['--old', old, '--json'], top);
+    assert.strictEqual(notes.status, 1, notes.err);
+    const nd = JSON.parse(notes.out).diffs.filter((d) => !d.intended);
+    assert.deepStrictEqual(nd.map((d) => [d.merge, d.field, d.oldText, d.newText]), [['bindings', 'NOTES', '"docs/harness/upstream-notes.md"', '"docs/x.md"']]);
   });
 
   await test('guard-additions: an old core without v14\'s two GUARDS alternations is INTENDED, exit 0; a GUARDS bound narrower is a plain DIFF, exit 1', async () => {
@@ -671,6 +700,20 @@ async function main() {
     assert.deepStrictEqual(newest.cores, [sha256(fs.readFileSync(CORE))]);
     assert.strictEqual(newest.cells, undefined, 'the newest entry has no cells');
     assert.ok(Array.isArray(table.versions[String(table.newest - 1)].cells), 'the previous release has cells');
+    // the masked code: the working tree core's closure, each [B] region masked (closure.mjs)
+    const { maskedClosure, closureDigest } = await import(pathToFileURL(CLOSURE).href);
+    const { CORE_REL, worktreeCore } = await import(pathToFileURL(GEN).href);
+    const files = await worktreeCore(ROOT);
+    const base = path.posix.dirname(CORE_REL);
+    assert.deepStrictEqual(newest.masked, [closureDigest(files, base)]);
+    const mc = maskedClosure(files, base);
+    assert.deepStrictEqual(mc.unreadable, []);
+    assert.deepStrictEqual(newest.maskedFiles, Object.fromEntries(Object.entries(mc.shas).map(([k, s]) => [k, [s]])));
+    // v7 and v8 shipped the v6 closure unchanged: one masked digest the three share and no other version holds
+    const holders = (d) => Object.keys(table.versions).filter((v) => (table.versions[v].masked || []).includes(d));
+    const v6 = table.versions['6'].masked;
+    assert.strictEqual(v6.length, 1, v6.join(' '));
+    assert.deepStrictEqual(holders(v6[0]), ['6', '7', '8']);
   });
 
   await test('core provenance: every version whose cores hold the hash, as runs of the table\'s version list; skipLine prints exactly those shapes', async () => {
@@ -697,6 +740,56 @@ async function main() {
     for (const [v, e] of Object.entries(real.versions)) for (const h of e.cores) byHash.set(h, [...(byHash.get(h) || []), v]);
     const shared = [...byHash.entries()].filter(([, vs]) => vs.length > 1).map(([h]) => rules.coreProvenance(h, real));
     console.log(`    (real core hashes held by more than one version: ${shared.join('; ') || 'none'}; split runs: ${shared.filter((s) => s.includes(',')).length})`);
+  });
+
+  await test('F-19: releaseVersion puts release-v<k> in force only for an old core whose masked code is one v<k> shipped; a claim outside that is refused with the files that differ', async () => {
+    const files = (core, host) => ({ 'core.mjs': [core], 'host.mjs': [host] });
+    const table = {
+      newest: 14,
+      versions: {
+        10: { cells: ['c1'], masked: ['A'], maskedFiles: files('a1', 'h1') },
+        11: { cells: ['c1', 'c2'], masked: ['A'], maskedFiles: files('a1', 'h1') },
+        12: { cells: ['c1', 'c2', 'c3'], masked: ['B', 'B2'], maskedFiles: { 'core.mjs': ['a2', 'a3'], 'host.mjs': ['h1', 'h2'] } },
+        14: { masked: ['N'], maskedFiles: files('n1', 'n2') },
+      },
+    };
+    const golden = { outcomes: {}, decide: {}, landing: {} };
+    const at = 'scripts/lib';
+    const A = { digest: 'A', shas: { 'core.mjs': 'a1', 'host.mjs': 'h1' }, unreadable: [], at };
+    const rv = (o) => {
+      const r = rules.releaseVersion({ table, golden, ...o });
+      return r && r.cells ? { version: r.version, source: r.source, cells: [...r.cells].sort() } : r;
+    };
+    const not12 = (source, list, what) => ({ refused: `release-v12 ${source} not in force: the old core's code is not v12's: ${list}; ${what}` });
+    // a flag k in M is in force
+    assert.deepStrictEqual(rv({ flag: 11, oldClosure: A }), { version: 11, source: 'flag', cells: ['c1', 'c2'] });
+    // a claim outside M: refused, the runs of M named
+    assert.deepStrictEqual(rv({ flag: 12, oldClosure: A }), not12('flag', 'scripts/lib/core.mjs', 'it is shipped v10..v11'));
+    assert.deepStrictEqual(rv({ manifest: { skillVersion: 12 }, oldClosure: A }), not12('manifest', 'scripts/lib/core.mjs', 'it is shipped v10..v11'));
+    assert.deepStrictEqual(rv({ manifest: { skillVersion: '12' }, oldClosure: A }), not12('manifest', 'scripts/lib/core.mjs', 'it is shipped v10..v11'));
+    // the best match picks from M only: v12 holds more of the old cells but is not M's
+    assert.deepStrictEqual(rv({ oldDigests: ['c1', 'c2', 'c3'], oldClosure: A }), { version: 11, source: 'best-match', cells: ['c1', 'c2'] });
+    assert.deepStrictEqual(rv({ oldDigests: ['c3'], oldClosure: A }), null, 'no cell of M matches: none');
+    assert.deepStrictEqual(rv({ oldDigests: ['c1', 'c2', 'c3'], oldClosure: { ...A, digest: 'Z' } }), null, 'M empty: none');
+    // a changed key, a missing key, both, and every file shipped by v12 but by no one v12 commit together
+    const old = (shas, digest = 'X') => ({ digest, shas, unreadable: [], at });
+    assert.deepStrictEqual(rv({ flag: 12, oldClosure: old({ 'core.mjs': 'a2', 'host.mjs': 'zz' }) }), not12('flag', 'scripts/lib/host.mjs', 'it differs from every shipped release'));
+    assert.deepStrictEqual(rv({ flag: 12, oldClosure: old({ 'core.mjs': 'a2' }) }), not12('flag', 'scripts/lib/host.mjs missing', 'it differs from every shipped release'));
+    assert.deepStrictEqual(rv({ flag: 12, oldClosure: old({ 'core.mjs': 'zz', 'extra.mjs': 'e1' }) }), not12('flag', 'scripts/lib/core.mjs, scripts/lib/extra.mjs, scripts/lib/host.mjs missing', 'it differs from every shipped release'));
+    assert.deepStrictEqual(rv({ flag: 12, oldClosure: old({ 'core.mjs': 'a2', 'host.mjs': 'h2' }) }), not12('flag', 'scripts/lib/core.mjs, scripts/lib/host.mjs (no v12 commit shipped them together)', 'it differs from every shipped release'));
+    // v12's own closure: in force
+    assert.deepStrictEqual(rv({ manifest: { skillVersion: 12 }, oldClosure: old({ 'core.mjs': 'a2', 'host.mjs': 'h1' }, 'B2') }), { version: 12, source: 'manifest', cells: ['c1', 'c2', 'c3'] });
+    // a [B] block that holds more than values: no digest, refused with the files that hold it
+    const unread = { digest: null, shas: { 'core.mjs': 'a2', 'host.mjs': 'h1' }, unreadable: ['core.mjs'], at };
+    assert.deepStrictEqual(rv({ flag: 12, oldClosure: unread }), { refused: "release-v12 flag not in force: the old core's [B] block holds more than values: scripts/lib/core.mjs" });
+    // the rule's own bounds come first: k >= newest - 1 is none, never a refusal
+    assert.deepStrictEqual(rv({ flag: 13, oldClosure: A }), null);
+    assert.deepStrictEqual(rv({ manifest: { skillVersion: 14 }, oldClosure: A }), null);
+    // maskedProvenance: runs over `masked`, as coreProvenance's over `cores`
+    assert.strictEqual(rules.maskedProvenance('A', table), 'shipped v10..v11');
+    assert.strictEqual(rules.maskedProvenance('Q', table), 'differs');
+    const real = readTable();
+    assert.strictEqual(rules.maskedProvenance(real.versions['6'].masked[0], real), 'shipped v6..v8');
   });
 
   await test('runCaptured decodes UTF-8 across chunks: a character split between two writes is one character', async () => {
@@ -956,7 +1049,23 @@ async function main() {
       assert.ok(data.diffs.some((d) => d.intended === 'release-v12'));
     });
 
-    await test('DEC-48: a v12 core with one decide cell edited back to its v11 outcome, manifest 12: exactly that cell is a DIFF without INTENDED, exit 1, REPLAY RELEASE v12 manifest', async () => {
+    // the cells the shipped v12 core gives release-v12 (manifest 12), as `<merge> <field>`
+    let v12ReleaseCells = null;
+    const releaseCellsOfV12 = async () => {
+      if (v12ReleaseCells) return v12ReleaseCells;
+      if (!fs.existsSync(path.join(v12Old, 'scripts', 'lib', 'review-gate-core.mjs'))) await releaseCore('fd630910', v12Old);
+      manifest(v12Old, 12);
+      bind(FAITHFUL);
+      const base = JSON.parse((await replay(['--old', v12Old, '--json'], top)).out);
+      v12ReleaseCells = base.diffs.filter((d) => d.intended === 'release-v12').map((d) => `${d.merge} ${d.field}`).sort();
+      assert.strictEqual(v12ReleaseCells.length, 136);
+      return v12ReleaseCells;
+    };
+    const refused12 = (source, list, what = 'it differs from every shipped release') => `REPLAY SKIP releases (release-v12 ${source} not in force: the old core's code is not v12's: ${list}; ${what})`;
+    const releasesSkips = (r) => lines(r).filter((l) => l.startsWith('REPLAY SKIP releases'));
+
+    await test('F-19: a v12 core with one decide cell routed to its v11 outcome, manifest 12 or --release 12: release-v12 is refused (its code is not v12\'s), the edited cell and the 136 release-v12 cells are DIFFs without INTENDED, exit 1', async () => {
+      const want136 = await releaseCellsOfV12();
       bind(FAITHFUL);
       const old = tmp('replay-v12-edited-');
       const v12 = await cellsOf(await releaseCore('fd630910', old, 'v12'));
@@ -1004,23 +1113,137 @@ async function main() {
         '}',
         '',
       ].join('\n'));
-      manifest(old, 12);
-      const j = await replay(['--old', old, '--json'], top);
-      assert.strictEqual(j.status, 1, j.err);
-      const data = JSON.parse(j.out);
-      assert.deepStrictEqual(data.diffs.filter((d) => !d.intended).map((d) => [d.merge, d.field, d.oldText]), [['cells', key.split(' ').join(':'), v11Text]]);
-      assert.deepStrictEqual(data.release, { version: 12, source: 'manifest' });
-      const r = await replay(['--old', old], top);
-      assert.strictEqual(r.status, 1, r.err);
-      assert.deepStrictEqual(lines(r).slice(-2, -1), ['REPLAY RELEASE v12 manifest']);
+      // the wrapper and its v11 and v12 copies: none is a file v12 shipped at its path, and v12's host core is not there
+      const LIST = 'scripts/lib/harness-host-core.mjs missing, scripts/lib/review-gate-core.mjs, scripts/lib/v11/harness-host-core.mjs, scripts/lib/v11/review-gate-core.mjs, scripts/lib/v12/harness-host-core.mjs, scripts/lib/v12/review-gate-core.mjs';
+      const edited = `cells ${key.split(' ').join(':')}`;
+      const wantPlain = [...new Set([...want136, edited])].sort();
+      for (const [sv, extra, source] of [[12, [], 'manifest'], [14, ['--release', '12'], 'flag']]) {
+        manifest(old, sv);
+        const j = await replay(['--old', old, '--json', ...extra], top);
+        assert.strictEqual(j.status, 1, j.err);
+        const data = JSON.parse(j.out);
+        assert.strictEqual(data.release, null, source);
+        const plain = data.diffs.filter((d) => !d.intended);
+        assert.deepStrictEqual(plain.find((d) => `${d.merge} ${d.field}` === edited)?.oldText, v11Text);
+        assert.deepStrictEqual(plain.map((d) => `${d.merge} ${d.field}`).sort(), wantPlain, source);
+        assert.deepStrictEqual(data.diffs.filter((d) => d.intended === 'release-v12'), [], source);
+        const r = await replay(['--old', old, ...extra], top);
+        assert.strictEqual(r.status, 1, r.err);
+        assert.deepStrictEqual(releasesSkips(r), [refused12(source, LIST)], source);
+        assert.deepStrictEqual(lines(r).filter((l) => l.startsWith('REPLAY RELEASE') || l.endsWith(' INTENDED release-v12')), [], source);
+      }
+      console.log(`    (the edited cell: ${key}; ${wantPlain.length} plain cells: the 136 release-v12 ones and the edited one)`);
+    });
+
+    // the reviewer's F-19 shape: a wrapper over the template core whose one decide cell takes v12's outcome
+    await test('F-19: a template core with one decide cell routed to its v12 outcome: manifest 12, or manifest 14 and --release 12, is refused and the cell a plain DIFF, exit 1; manifest 14 alone or none gives the plain DIFF and no releases skip', async () => {
+      bind(FAITHFUL);
+      const old = tmp('replay-spoof-');
+      const v12 = await cellsOf(await releaseCore('fd630910', old, 'v12'));
+      for (const f of ['bindings.mjs', 'harness-host-core.mjs']) write(old, `scripts/lib/${f}`, fs.readFileSync(path.join(LIB, f)));
+      write(old, 'scripts/lib/stock.mjs', fs.readFileSync(CORE));
+      const now = await cellsOf(path.join(old, 'scripts', 'lib', 'stock.mjs'));
+      const PATHS = { cold: ['src/ui/panel.tsx'], 'critical-money': ['src/core/payment.ts'], docs: ['docs/a.md'], instruction: ['.claude/rules/x.md'], guard: ['.githooks/pre-commit'], harness: ['scripts/retro.mjs'], 'cold-and-critical': ['src/ui/panel.tsx', 'src/core/engine.ts'] };
+      const key = Object.keys(v12.cells).sort().find((k) => {
+        const p = k.split(' ');
+        return p.length === 6 && p[2] !== 'fix' && PATHS[p[5]] && now.cells[k] && v12.cells[k] !== now.cells[k] && rules.cellRule(k, v12, now) === null;
+      });
+      assert.ok(key, 'no decide cell where the v12 outcome differs from the template one with no v14 rule');
+      const [, tier, kind, writer, stakes, arch] = key.split(' ');
+      const { ARRAY_NAMES } = await import(pathToFileURL(MATRIX).href);
+      write(old, 'scripts/lib/review-gate-core.mjs', [
+        "import * as prior from './v12/review-gate-core.mjs';",
+        "import * as stock from './stock.mjs';",
+        "export * from './stock.mjs';",
+        `const AT = ${JSON.stringify({ tier, kind, writer, stakes, paths: PATHS[arch] })};`,
+        `const ARRAYS = ${JSON.stringify(ARRAY_NAMES)};`,
+        'export function decide(o) {',
+        '  const hit = o.tier === AT.tier && o.kind === AT.kind && o.writer === AT.writer && o.stakes === AT.stakes && JSON.stringify(o.files.map((f) => f.path)) === JSON.stringify(AT.paths);',
+        '  if (!hit) return stock.decide(o);',
+        '  for (const n of ARRAYS) if (Array.isArray(prior[n]) && Array.isArray(stock[n])) prior[n].splice(0, prior[n].length, ...stock[n]);',
+        '  if (prior.TRIGGERS && stock.TRIGGERS) {',
+        '    for (const k of Object.keys(prior.TRIGGERS)) delete prior.TRIGGERS[k];',
+        '    Object.assign(prior.TRIGGERS, stock.TRIGGERS);',
+        '  }',
+        '  return prior.decide(o);',
+        '}',
+        '',
+      ].join('\n'));
+      const edited = `REPLAY DIFF cells ${key.split(' ').join(':')} old=`;
+      const LIST = 'scripts/lib/bindings.mjs, scripts/lib/harness-host-core.mjs, scripts/lib/review-gate-core.mjs, scripts/lib/stock.mjs, scripts/lib/v12/harness-host-core.mjs, scripts/lib/v12/review-gate-core.mjs';
+      for (const [sv, extra, skip] of [[12, [], [refused12('manifest', LIST)]], [14, ['--release', '12'], [refused12('flag', LIST)]], [14, [], []], [null, [], []]]) {
+        fs.rmSync(path.join(old, '.agents'), { recursive: true, force: true });
+        if (sv !== null) manifest(old, sv);
+        const r = await replay(['--old', old, ...extra], top);
+        const label = `manifest ${sv} ${extra.join(' ')}`;
+        assert.strictEqual(r.status, 1, `${label}: ${r.out}${r.err}`);
+        const plain = lines(r).filter((l) => l.startsWith('REPLAY DIFF') && !l.includes(' INTENDED '));
+        assert.strictEqual(plain.length, 1, `${label}: ${plain.join(' | ')}`);
+        assert.ok(plain[0].startsWith(edited), `${label}: ${plain[0]}`);
+        assert.deepStrictEqual(releasesSkips(r), skip, label);
+        assert.deepStrictEqual(lines(r).filter((l) => l.startsWith('REPLAY RELEASE')), [], label);
+      }
       console.log(`    (the edited cell: ${key})`);
     });
 
-    // E1: release-v<k> also holds on the new side. FIX_LINES is a scalar binding the `bindings` comparison
-    // does not cover; at 5 the cold-and-critical P1 fix cells (6 production lines) cross it on the new side
-    // only, fix-round-cap no longer fits them, and their old outcome is a shipped v12 one
+    await test('control: the shipped v12 core with its [B] CRITICAL default set in the file (a pre-v14 inline binding) and harness.json binding the same, manifest 12: REPLAY RELEASE v12 manifest, 136 release-v12 cells, no plain DIFF, exit 0', async () => {
+      const want136 = await releaseCellsOfV12();
+      const old = tmp('replay-v12-inline-');
+      const core = await releaseCore('fd630910', old);
+      fs.writeFileSync(core, onceIn(fs.readFileSync(core, 'utf8'), 'export const CRITICAL = [];', 'export const CRITICAL = [/^src\\/core\\//];'));
+      manifest(old, 12);
+      bind(FAITHFUL, { bindings: { 'review-gate-core': { CRITICAL: [{ re: '^src/core/' }] } } });
+      const j = await replay(['--old', old, '--json'], top);
+      assert.strictEqual(j.status, 0, `${j.out.slice(0, 2000)}${j.err}`);
+      const data = JSON.parse(j.out);
+      assert.deepStrictEqual(data.release, { version: 12, source: 'manifest' });
+      assert.deepStrictEqual(data.diffs.filter((d) => !d.intended), []);
+      assert.deepStrictEqual(data.diffs.filter((d) => d.intended === 'release-v12').map((d) => `${d.merge} ${d.field}`).sort(), want136);
+      const r = await replay(['--old', old], top);
+      assert.deepStrictEqual([r.status, lines(r).slice(-2, -1)], [0, ['REPLAY RELEASE v12 manifest']]);
+    });
+
+    await test('control: the shipped v12 core with one byte changed in harness-host-core.mjs outside its [B] block, manifest 12: refused, naming that file, exit 1', async () => {
+      await releaseCellsOfV12();
+      bind(FAITHFUL);
+      const old = tmp('replay-v12-host-');
+      await releaseCore('fd630910', old);
+      const host = path.join(old, 'scripts', 'lib', 'harness-host-core.mjs');
+      const text = fs.readFileSync(host, 'utf8');
+      assert.ok(text.startsWith('// '), 'the v12 host core opens with a comment');
+      const at = text.indexOf('\n') - 1;
+      fs.writeFileSync(host, `${text.slice(0, at)}${text[at] === 'x' ? 'y' : 'x'}${text.slice(at + 1)}`);
+      manifest(old, 12);
+      const r = await replay(['--old', old], top);
+      assert.strictEqual(r.status, 1, r.out);
+      assert.deepStrictEqual(releasesSkips(r), [refused12('manifest', 'scripts/lib/harness-host-core.mjs')]);
+      assert.deepStrictEqual(lines(r).filter((l) => l.startsWith('REPLAY RELEASE')), []);
+    });
+
+    await test('the shipped v12 core with a `let x = 1;` inside its [B] block, manifest 12: refused, its [B] block holds more than values, exit 1', async () => {
+      await releaseCellsOfV12();
+      bind(FAITHFUL);
+      const old = tmp('replay-v12-let-');
+      const core = await releaseCore('fd630910', old);
+      const START = '// ---- [B] project bindings';
+      const text = fs.readFileSync(core, 'utf8');
+      const i = text.indexOf(START);
+      assert.ok(i >= 0 && text.indexOf(START, i + 1) < 0, 'the v12 core opens its [B] block once');
+      const eol = text.indexOf('\n', i);
+      fs.writeFileSync(core, `${text.slice(0, eol + 1)}let x = 1;\n${text.slice(eol + 1)}`);
+      manifest(old, 12);
+      const r = await replay(['--old', old], top);
+      assert.strictEqual(r.status, 1, r.out);
+      assert.deepStrictEqual(releasesSkips(r), ["REPLAY SKIP releases (release-v12 manifest not in force: the old core's [B] block holds more than values: scripts/lib/review-gate-core.mjs)"]);
+      assert.deepStrictEqual(lines(r).filter((l) => l.startsWith('REPLAY RELEASE')), []);
+    });
+
+    // E1: release-v<k> also holds on the new side. A FIX_LINES 5 binding is a plain `bindings FIX_LINES`
+    // DIFF; apart from that, the cold-and-critical P1 fix cells (6 production lines) cross it on the new side
+    // only, fix-round-cap no longer fits them, and their old outcome is a shipped v12 one: the new side's
+    // stock check keeps them plain DIFFs too, a second guard
     const HIDDEN = 'cells decide:small:fix:claude:none:cold-and-critical:P1';
-    await test('release-v12 holds on the new side too: under a FIX_LINES 5 binding the v12 cold-and-critical P1 fix cells are DIFFs without INTENDED, exit 1; the 136 release-v12 cells keep it', async () => {
+    await test('release-v12 holds on the new side too: under a FIX_LINES 5 binding the v12 cold-and-critical P1 fix cells and bindings FIX_LINES are DIFFs without INTENDED, exit 1; the 136 release-v12 cells keep it', async () => {
       if (!fs.existsSync(path.join(v12Old, 'scripts', 'lib', 'review-gate-core.mjs'))) await releaseCore('fd630910', v12Old);
       manifest(v12Old, 12);
       bind(FAITHFUL);
@@ -1036,8 +1259,10 @@ async function main() {
       assert.strictEqual(cell.intended, null, `${HIDDEN}: ${cell.intended}`);
       assert.notStrictEqual(cell.newText, base.diffs.find((d) => `${d.merge} ${d.field}` === HIDDEN)?.newText ?? null);
       const plain = data.diffs.filter((d) => !d.intended).map((d) => `${d.merge} ${d.field}`);
-      assert.ok(plain.every((f) => f.startsWith('cells decide:') && f.endsWith(':P1')), plain.join(', '));
-      assert.strictEqual(plain.length, 21, plain.join(', '));
+      assert.strictEqual(plain[plain.length - 1], 'bindings FIX_LINES', plain.join(', '));
+      const plainCells = plain.slice(0, -1);
+      assert.ok(plainCells.every((f) => f.startsWith('cells decide:') && f.endsWith(':P1')), plain.join(', '));
+      assert.strictEqual(plainCells.length, 21, plain.join(', '));
       const kept = data.diffs.filter((d) => d.intended === 'release-v12').map((d) => `${d.merge} ${d.field}`).sort();
       assert.deepStrictEqual(kept, baseRelease);
       assert.deepStrictEqual(data.release, { version: 12, source: 'manifest' });

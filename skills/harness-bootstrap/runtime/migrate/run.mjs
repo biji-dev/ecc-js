@@ -44,7 +44,10 @@ const SAME_RE = /^REPLAY SAME (\d+)$/;
 const SKIP_RE = /^REPLAY SKIP (.+)$/;
 const RELEASE_RE = /^REPLAY RELEASE (v\d+) (manifest|best-match|flag)$/;
 
-/** `harness replay --old <dir>` (C6, Amendment A): DIFF, SKIP when nothing was compared, else OK. */
+/**
+ * `harness replay --old <dir>` (C6, Amendment A): DIFF, SKIP when nothing was compared, FAIL when nothing was
+ * compared and no skip was named (a replay gone silent blocks), else OK.
+ */
 export function replaySummary(code, out, errLast) {
   const same = lastMatch(out, SAME_RE);
   if (!same) return failOf(`no REPLAY SAME line (exit ${code})`, errLast);
@@ -70,7 +73,8 @@ export function replaySummary(code, out, errLast) {
     const reason = SKIP_RE.exec(skips[0])[1];
     return { status: 'SKIP', lines: [`MIGRATE replay SKIP ${reason}${tail}`, ...detailsOf(skips.slice(1), intended, others)] };
   }
-  const s = skips.length ? ` SKIP ${skips.length}` : '';
+  if (n === 0 && m === 0) return failOf('compared nothing and named no skip', errLast);
+  const s =skips.length ? ` SKIP ${skips.length}` : '';
   return { status: 'OK', lines: [`MIGRATE replay OK SAME ${n} INTENDED ${m}${s}${tail}`, ...detailsOf(skips, intended, others)] };
 }
 

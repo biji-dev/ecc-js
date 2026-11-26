@@ -105,6 +105,8 @@ if (mode === 'ok') {
   out(0, ['REPLAY SKIP cells decide (old core has no decide)', 'REPLAY DIFF m2 gates old=a new=b INTENDED template-default', 'REPLAY SAME 7']);
 } else if (mode === 'replay-skip') {
   out(0, ['REPLAY SKIP gates (scripts/run-gates.sh not found)', 'REPLAY SKIP cells (scripts/lib/review-gate-core.mjs not found)', 'REPLAY SAME 0']);
+} else if (mode === 'replay-silent') {
+  out(0, ['REPLAY RELEASE v12 manifest', 'REPLAY SAME 0']);
 } else if (mode === 'replay-order') {
   out(1, [
     'REPLAY DIFF m1 gates old=a new=b INTENDED r1',
@@ -329,6 +331,15 @@ async function main() {
       assert.deepStrictEqual(await childCheck(fromTable(CHECKS, 'replay', 'replay-nosame', dir), base), {
         status: 'FAIL',
         lines: ['no REPLAY SAME line (exit 0)', 'oops'],
+      });
+    });
+  });
+
+  await test('replay: SAME 0 with nothing intended and no SKIP line is a FAIL: it compared nothing and named no skip', async () => {
+    await withRuntime('silent', async ({ base, dir }) => {
+      assert.deepStrictEqual(await childCheck(fromTable(CHECKS, 'replay', 'replay-silent', dir), base), {
+        status: 'FAIL',
+        lines: ['compared nothing and named no skip'],
       });
     });
   });

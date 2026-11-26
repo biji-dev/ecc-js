@@ -515,6 +515,8 @@ test('foundation stage (js.13): a gitignored test file is not the first test; a 
 
 // v10: the merge block's standing grant, the policy block's production field
 const GRANT_TEXT = 'Grant: merge when green · push after merge · recommendation on reversible cards';
+// DEC-16: the v14 standing grant, four parts (runtime/migrate/files-plan.mjs V14_GRANT)
+const GRANT_TEXT_V14 = ['Grant: merge when green', 'push after merge', 'recommendation on reversible cards', 'Gate 1 on its recommendation'].join(` ${String.fromCodePoint(0xb7)} `);
 function grantRepo({ v = 10, policy = ['Stakes: account data · one owner · production: none', 'Never-auto policy: REVIEWED'], merge = [GRANT_TEXT, 'Push deploys: no'], gates, files = {}, track = true } = {}) {
   const lines = ['# Agents', '', '<!-- harness:begin policy -->', ...policy, '<!-- harness:end policy -->', ''];
   if (merge) lines.push('<!-- harness:begin merge -->', ...merge, '<!-- harness:end merge -->', '');
@@ -2487,6 +2489,205 @@ test('mutant (js.8): a template state that ignores the hash reads every template
   fs.writeFileSync(path.join(clone, 'skills', 'harness-bootstrap', 'scripts', 'mutant.js'), src.replace(from, () => "'current'"));
   const mutant = path.join(clone, 'skills', 'harness-bootstrap', 'scripts', 'mutant.js');
   assert.strictEqual(report(repo, mutant).entries.find(e => e.path === 'scripts/demo.mjs').template, 'current');
+});
+
+// -- v14: a migrated repository (.agents/harness.json, the git stubs, the host runtime) --
+
+console.log('\nharness-status: v14');
+
+const V14_STUBS = ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push'];
+const v14Stub = name => `#!/bin/sh\n# harness v14 git stub: ${name}. harness migrate writes it; put your own hook in .githooks/${name}.local\nMAINLINE='main'\n`;
+const V14_BINDINGS = {
+  schema: 1,
+  project: 'shop',
+  home: 'mac',
+  runtime: 'current',
+  mainline: 'main',
+  registry: '.claude/registry.md',
+  gates: [{ name: 'test', mode: 'always', cmd: 'node --test', counted: '^COUNTED' }],
+  bindings: {},
+};
+const V14_AGENTS = [
+  '# Agents', '',
+  '<!-- harness:begin policy -->', 'Stakes: account data \u00b7 one owner \u00b7 production: none', 'Never-auto policy: REVIEWED', '<!-- harness:end policy -->', '',
+  '<!-- harness:begin merge -->', GRANT_TEXT_V14, 'Push deploys: no', '<!-- harness:end merge -->', '',
+  '<!-- harness:begin pointer -->', 'The harness runs from the host runtime: harness help.', '<!-- harness:end pointer -->', '',
+].join('\n');
+
+/** A migrated repository and a temp HARNESS_HOME with runtime/<version>/INSTALLED.json (installed: false, none). */
+function v14Fixture({ bindings = V14_BINDINGS, raw, installed = { skillVersion: 14, pluginVersion: '2.2.3-js.18', at: daysAgo(1) }, version = 'current', core, files = {}, stubs = V14_STUBS } = {}) {
+  const repo = mk({
+    'AGENTS.md': V14_AGENTS,
+    '.agents/harness.json': raw !== undefined ? raw : `${JSON.stringify(bindings, null, 2)}\n`,
+    '.claude/registry.md': REGISTRY,
+    'src/a.test.js': 'x\n',
+    ...Object.fromEntries(stubs.map(n => [`.githooks/${n}`, v14Stub(n)])),
+    ...files,
+  });
+  git(repo, ['config', 'core.hooksPath', path.join(repo, '.githooks')]);
+  git(repo, ['add', '-A']);
+  const home = tmp('harness-status-v14-home-');
+  const dir = path.join(home, 'runtime', version);
+  fs.mkdirSync(dir, { recursive: true });
+  if (installed) fs.writeFileSync(path.join(dir, 'INSTALLED.json'), JSON.stringify({ sha: 'x', from: 'test', node: process.version, ...installed }));
+  if (core !== undefined) write(dir, 'templates/scripts/lib/harness-due-core.mjs', core);
+  return { repo, home };
+}
+const v14Report = ({ repo, home }) => reportEnv(repo, { HARNESS_HOME: home });
+const V14_IDS = ['bindings-invalid', 'runtime-missing', 'stub-missing', 'stub-foreign'];
+// the core's REPORTS as the v14 template writes it: wrapped in b() (templates/scripts/lib/harness-due-core.mjs)
+function dueCoreB(over = {}) {
+  const lines = DEFAULT_REPORT_LINES.filter(l => !Object.keys(over).some(k => l.startsWith(`${k}:`)));
+  return ["import { b } from './bindings.mjs';", "export const REPORTS = b('harness-due-core', 'REPORTS', {", ...lines.map(l => `  ${l}`), ...Object.values(over).map(l => `  ${l}`), '});', DEFAULT_PHASE_LINE, ''].join('\n');
+}
+
+test('v14: a migrated repository reads as v14, with its runtime, stubs and the migrate --check proposal, and no template or legacy hazard', () => {
+  const fx = v14Fixture();
+  const rep = v14Report(fx);
+  assert.deepStrictEqual(rep.hazards, [], JSON.stringify(rep.hazards));
+  assert.deepStrictEqual(rep.lineage, { plan: [], change: [], verdict: 'v14', source: 'harness.json' });
+  assert.strictEqual(rep.manifest, null);
+  assert.deepStrictEqual(rep.entries, []);
+  assert.strictEqual(rep.notInstalled, null);
+  assert.strictEqual(rep.v14.bindings.problem, null);
+  assert.strictEqual(rep.v14.bindings.data.project, 'shop');
+  assert.deepStrictEqual([rep.v14.runtime.installed.skillVersion, rep.v14.runtime.installed.pluginVersion], [14, '2.2.3-js.18']);
+  assert.strictEqual(rep.v14.runtime.dir, path.join(fx.home, 'runtime', 'current'));
+  assert.deepStrictEqual(rep.v14.stubs, { 'pre-commit': 'ok', 'pre-merge-commit': 'ok', 'reference-transaction': 'ok', 'pre-push': 'ok' });
+  assert.deepStrictEqual(rep.proposals.map(p => [p.id, p.path]), [['migrate-check', '.agents/harness.json']]);
+  assert.match(rep.proposals[0].detail, /^run harness migrate --check/);
+  const text = spawnSync(process.execPath, [SCRIPT, fx.repo, '--text'], { encoding: 'utf8', env: { ...ENV, HARNESS_HOME: fx.home } });
+  assert.strictEqual(text.status, 0, text.stderr);
+  assert.match(text.stdout, /^v14: \.agents\/harness\.json \(\d+ lines\); stubs: pre-commit ok, pre-merge-commit ok, reference-transaction ok, pre-push ok$/m);
+  assert.match(text.stdout, /^runtime: skillVersion 14, plugin 2\.2\.3-js\.18 \(/m);
+  assert.match(text.stdout, /^lineage: v14 \(from \.agents\/harness\.json\)$/m);
+  assert.match(text.stdout, /- migrate-check \.agents\/harness\.json -- run harness migrate --check/);
+  // the same repository without the variable reads <HOME>/.agents/harness, here the suite's empty HOME
+  assert.ok(ids(report(fx.repo)).includes('runtime-missing'));
+});
+
+test('v14: no INSTALLED.json is runtime-missing; a pinned runtime reads runtime/<v>', () => {
+  const rep = v14Report(v14Fixture({ installed: false }));
+  const h = hazardsOf(rep, 'runtime-missing');
+  assert.strictEqual(h.length, 1, ids(rep).join());
+  assert.strictEqual(h[0].detail, 'no harness runtime on this host: harness install');
+  assert.strictEqual(rep.v14.runtime.installed, null);
+  assert.strictEqual(rep.lineage.verdict, 'v14');
+  const unreadable = v14Fixture({ installed: false });
+  fs.writeFileSync(path.join(unreadable.home, 'runtime', 'current', 'INSTALLED.json'), '{ not json');
+  assert.strictEqual(hazardsOf(v14Report(unreadable), 'runtime-missing').length, 1, 'an unreadable INSTALLED.json is no runtime');
+  // harness.json pins 14.1.0: only runtime/14.1.0 counts
+  const pinned = v14Fixture({ bindings: { ...V14_BINDINGS, runtime: '14.1.0' }, version: '14.1.0', installed: { skillVersion: 15, pluginVersion: '2.2.3-js.19', at: daysAgo(1) } });
+  const pr = v14Report(pinned);
+  assert.deepStrictEqual(hazardsOf(pr, 'runtime-missing'), []);
+  assert.deepStrictEqual([pr.v14.runtime.version, pr.v14.runtime.installed.skillVersion], ['14.1.0', 15]);
+  const wrong = v14Fixture({ bindings: { ...V14_BINDINGS, runtime: '14.1.0' } });
+  assert.strictEqual(hazardsOf(v14Report(wrong), 'runtime-missing').length, 1, 'runtime/current is not the pinned version');
+});
+
+test('v14: a removed stub is stub-missing, a hook of another kind stub-foreign, each with its path', () => {
+  const fx = v14Fixture({ stubs: ['pre-commit', 'pre-merge-commit', 'reference-transaction'] });
+  write(fx.repo, '.githooks/pre-commit', PRE_COMMIT);
+  const rep = v14Report(fx);
+  assert.deepStrictEqual(hazardsOf(rep, 'stub-missing').map(h => h.path), ['.githooks/pre-push']);
+  assert.deepStrictEqual(hazardsOf(rep, 'stub-foreign').map(h => h.path), ['.githooks/pre-commit']);
+  assert.deepStrictEqual([rep.v14.stubs['pre-push'], rep.v14.stubs['pre-commit'], rep.v14.stubs['pre-merge-commit']], ['missing', 'foreign', 'ok']);
+  assert.ok(!ids(rep).includes('merge-unguarded') && !ids(rep).includes('ref-unguarded'), 'the v14 stubs are not read as a legacy guard');
+});
+
+test('v14: bindings-invalid for schema 2, not JSON, not an object, or over 150 lines', () => {
+  const schema2 = v14Report(v14Fixture({ bindings: { ...V14_BINDINGS, schema: 2 } }));
+  const h = hazardsOf(schema2, 'bindings-invalid');
+  assert.strictEqual(h.length, 1, ids(schema2).join());
+  assert.deepStrictEqual([h[0].path, h[0].detail], ['.agents/harness.json', 'unknown schema 2']);
+  assert.strictEqual(schema2.lineage.verdict, 'v14');
+  assert.match(hazardsOf(v14Report(v14Fixture({ raw: '{ "schema": 1, ' })), 'bindings-invalid')[0].detail, /^invalid JSON/);
+  assert.strictEqual(hazardsOf(v14Report(v14Fixture({ raw: '[1]\n' })), 'bindings-invalid')[0].detail, 'not a JSON object');
+  const long = { ...V14_BINDINGS, bindings: { m: Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`K${i}`, i])) } };
+  assert.match(hazardsOf(v14Report(v14Fixture({ bindings: long })), 'bindings-invalid')[0].detail, /lines, over the 150-line budget$/);
+  assert.deepStrictEqual(hazardsOf(v14Report(v14Fixture()), 'bindings-invalid'), []);
+});
+
+test('v14: harness.json and the manifest both here: the manifest path as before, plus the migrate --apply proposal', () => {
+  const repo = mk({
+    '.agents/harness.json': `${JSON.stringify(V14_BINDINGS)}\n`,
+    '.agents/harness-manifest.json': JSON.stringify({ schema: 1, skill: 'harness-bootstrap', skillVersion: 13, generated: daysAgo(1), modes: ['plan'], entries: [] }),
+  });
+  const home = tmp('harness-status-v14-home-');
+  const rep = reportEnv(repo, { HARNESS_HOME: home });
+  assert.strictEqual(rep.v14, null);
+  assert.notStrictEqual(rep.lineage.verdict, 'v14');
+  assert.strictEqual(rep.lineage.source, 'manifest');
+  assert.ok(!ids(rep).some(id => V14_IDS.includes(id)), ids(rep).join());
+  const apply = rep.proposals.filter(p => p.id === 'migrate-apply');
+  assert.strictEqual(apply.length, 1, JSON.stringify(rep.proposals));
+  assert.strictEqual(apply[0].path, '.agents/harness-manifest.json');
+  assert.match(apply[0].detail, /run harness migrate --apply/);
+  assert.ok(!rep.proposals.some(p => p.id === 'migrate-check'));
+  // no harness.json: no proposal of either kind
+  const plain = report(mk({ '.agents/harness-manifest.json': JSON.stringify({ schema: 1, skill: 'harness-bootstrap', skillVersion: 13, generated: daysAgo(1), modes: ['plan'], entries: [] }) }));
+  assert.ok(!plain.proposals.some(p => p.id.startsWith('migrate-')));
+});
+
+test('grant (v14): the four-part grant raises no grant hazard at skillVersion 10 nor in a v14 repository', () => {
+  const tests_ = { 'src/a.test.js': 'x\n' };
+  assert.deepStrictEqual(grantHazards(report(grantRepo({ merge: [GRANT_TEXT_V14, 'Push deploys: no'], gates: COUNTED_GATES, files: tests_ }))), []);
+  assert.deepStrictEqual(grantHazards(v14Report(v14Fixture())), []);
+});
+
+test('grant (v14): the counted gates come from harness.json gates, run-gates.sh being gone; an always gate with no count is none', () => {
+  const gap = fx => hazardsOf(v14Report(fx), 'grant-without-machine-gates');
+  const uncounted = gap(v14Fixture({ bindings: { ...V14_BINDINGS, gates: [{ name: 'test', mode: 'always', cmd: 'node --test' }] } }));
+  assert.strictEqual(uncounted.length, 1);
+  assert.match(uncounted[0].detail, /\.agents\/harness\.json binds no counted gate/);
+  assert.doesNotMatch(uncounted[0].detail, /run-gates\.sh/);
+  const none = { ...V14_BINDINGS };
+  delete none.gates;
+  assert.match(gap(v14Fixture({ bindings: none }))[0].detail, /\.agents\/harness\.json binds no gates/);
+  assert.deepStrictEqual(gap(v14Fixture({ bindings: { ...V14_BINDINGS, gates: [{ name: 't', mode: 'paths', cmd: 'x', counted: { re: '^C', flags: 'm' } }] } })), [], 'a {re, flags} count counts');
+  // the skillVersion is the runtime's: below 10 the same gap is a proposal
+  const old = v14Report(v14Fixture({ installed: { skillVersion: 9, pluginVersion: 'x', at: daysAgo(1) }, bindings: { ...V14_BINDINGS, gates: [] } }));
+  assert.deepStrictEqual(hazardsOf(old, 'grant-without-machine-gates'), []);
+  assert.ok(old.proposals.some(p => p.id === 'grant-without-machine-gates'));
+});
+
+test('v14 dueBindings: harness.json REPORTS come first: retro bound null is never due, a bound sweep place is read', () => {
+  const sweepSkill = { '.claude/skills/workstream-sweep/SKILL.md': '# workstream-sweep\n' };
+  const at = daysAgo(30);
+  const due = reports => ({ ...V14_BINDINGS, bindings: { 'harness-due-core': { REPORTS: reports } } });
+  const sweepHome = v14Fixture({ bindings: due({ retro: null, sweep: 'ops/sweep-<date>.md' }), installed: { skillVersion: 14, pluginVersion: 'x', at }, files: { ...sweepSkill, [`ops/sweep-${daysAgo(1)}.md`]: '# s\n' } });
+  const rep = v14Report(sweepHome);
+  assert.deepStrictEqual(hazardsOf(rep, 'sweep-overdue'), [], 'the sweep report at the bound place');
+  assert.deepStrictEqual(hazardsOf(rep, 'retro-overdue'), [], 'retro: null');
+  assert.strictEqual(hazardsOf(rep, 'hygiene-overdue').length, 1, 'harness-due runs from the runtime: a 30-day-old install with no hygiene report');
+  fs.rmSync(path.join(sweepHome.repo, 'ops'), { recursive: true });
+  write(sweepHome.repo, `docs/harness/reports/sweep-${daysAgo(1)}.md`, '# s\n');
+  assert.match(hazardsOf(v14Report(sweepHome), 'sweep-overdue')[0].detail, /^no sweep report at ops\/sweep-<date>\.md$/, 'the default place does not count');
+  // retro bound to a place is due there; a kind harness.json does not name keeps the runtime core's or the default
+  const retro = v14Report(v14Fixture({ bindings: due({ retro: 'ops/retro-<week>.md' }), installed: { skillVersion: 14, pluginVersion: 'x', at } }));
+  assert.match(hazardsOf(retro, 'retro-overdue')[0].detail, /^no retro report at ops\/retro-<week>\.md$/);
+  assert.deepStrictEqual(hazardsOf(v14Report(v14Fixture({ installed: { skillVersion: 14, pluginVersion: 'x', at } })), 'retro-overdue'), [], 'DEC-28: no binding, no retro due in v14');
+  // PHASE_OF as a regex source, or {re, flags}
+  const phased = p => v14Report(v14Fixture({ bindings: { ...V14_BINDINGS, bindings: { 'harness-due-core': { PHASE_OF: p } } }, files: { ...PREFLIGHT_SKILL, 'docs/harness/log.md': dueLog(['DATA-12']) } }));
+  assert.match(hazardsOf(phased('^([A-Z]+)-\\d'), 'preflight-missing')[0].detail, /^phase DATA is under way/);
+  assert.strictEqual(hazardsOf(phased({ re: '^([a-z]+)-\\d', flags: 'i' }), 'preflight-missing').length, 1);
+  assert.deepStrictEqual(hazardsOf(phased('(['), 'preflight-missing'), [], 'a source that does not compile names no phase');
+});
+
+test('dueBindings: the b()-form REPORTS of a core is read, in a repository and in the v14 runtime', () => {
+  const base = { ...PREFLIGHT_SKILL, 'docs/harness/log.md': dueLog(['P2-01']) };
+  const moved = { preflight: "preflight: 'docs/x/preflight-<phase>.md'," };
+  const legacy = mk({ ...base, [CORE]: dueCoreB(moved) });
+  assert.match(hazardsOf(report(legacy), 'preflight-missing')[0].detail, /has no preflight report at docs\/x\/preflight-P2\.md$/);
+  write(legacy, 'docs/x/preflight-P2.md', '# P2\n');
+  assert.deepStrictEqual(hazardsOf(report(legacy), 'preflight-missing'), []);
+  assert.deepStrictEqual(hazardsOf(report(mk({ ...base, [CORE]: dueCoreB({ preflight: 'preflight: null,' }) })), 'preflight-missing'), [], 'a kind bound null in the b() form');
+  // v14: the runtime's copy of the core; a repository copy is not read
+  const fx = v14Fixture({ core: dueCoreB(moved), files: { ...base, [CORE]: dueCore({ preflight: "preflight: 'docs/y/pf-<phase>.md'," }), 'docs/y/pf-P2.md': '# P2\n' } });
+  assert.match(hazardsOf(v14Report(fx), 'preflight-missing')[0].detail, /has no preflight report at docs\/x\/preflight-P2\.md$/);
+  // harness.json comes before the runtime core
+  const first = v14Fixture({ core: dueCoreB(moved), bindings: { ...V14_BINDINGS, bindings: { 'harness-due-core': { REPORTS: { preflight: 'docs/z/pf-<phase>.md' } } } }, files: { ...base, 'docs/z/pf-P2.md': '# P2\n' } });
+  assert.deepStrictEqual(hazardsOf(v14Report(first), 'preflight-missing'), []);
 });
 
 // ── mutation ─────────────────────────────────────────────────────────────────

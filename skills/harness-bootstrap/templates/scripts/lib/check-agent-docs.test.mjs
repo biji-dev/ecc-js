@@ -43,7 +43,7 @@ const HARD_LINE = `hardLimits: { 'AGENTS.md': ${HARD_LIMIT} },`;
 // The task runner's process file: the policy blocks moved out of AGENTS.md.
 const PROCESS = '.agents/skills/task-runner/process.md';
 // The rest is the shipped default, which the fixtures below are written against.
-const CONFIG_BLOCK = `export const CONFIG = {
+const CONFIG_BLOCK = `export const CONFIG = b('check-agent-docs', 'CONFIG', {
   ${BUDGETS_LINE}
   ${HARD_LINE}
   rulesDir: '.claude/rules',
@@ -57,7 +57,7 @@ const CONFIG_BLOCK = `export const CONFIG = {
   citeFiles: ['**/*.{ts,tsx,js,jsx,mjs,cjs}'],
   citeExempt: ['scripts/check-agent-docs.mjs', 'scripts/lib/check-agent-docs.test.mjs'],
   processFile: '${PROCESS}',
-};`;
+});`;
 
 // Hermetic: no developer HOME, global or system git config reaches a fixture.
 const ENV = {
@@ -68,12 +68,20 @@ const ENV = {
 };
 for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX']) delete ENV[k];
 
+// The bindings loader the script imports as ./lib/bindings.mjs: every copy of the script gets it beside it.
+const LOADER = join(dirname(fileURLToPath(import.meta.url)), 'bindings.mjs');
+const withLoader = (dir) => {
+  mkdirSync(join(dir, 'lib'), { recursive: true });
+  copyFileSync(LOADER, join(dir, 'lib', 'bindings.mjs'));
+  return dir;
+};
+
 // The script under test: the shipped one with its CONFIG block replaced by CONFIG_BLOCK (removed after the file).
-const SCRIPT_DIR = realpathSync(mkdtempSync(join(tmpdir(), 'check-agent-docs-script-')));
+const SCRIPT_DIR = withLoader(realpathSync(mkdtempSync(join(tmpdir(), 'check-agent-docs-script-'))));
 const SCRIPT = join(SCRIPT_DIR, 'check-agent-docs.mjs');
 {
   const text = readFileSync(SHIPPED, 'utf8');
-  const block = /^export const CONFIG = \{\n[\s\S]*?\n\};$/m;
+  const block = /^export const CONFIG = b\('check-agent-docs', 'CONFIG', \{\n[\s\S]*?\n\}\);$/m;
   assert.ok(block.test(text), 'the CONFIG block was not found in the script');
   writeFileSync(SCRIPT, text.replace(block, () => CONFIG_BLOCK));
 }
@@ -157,7 +165,7 @@ function expectOk(overrides = {}, after = null) {
 function withConfig(from, to) {
   const text = readFileSync(SCRIPT, 'utf8');
   assert.ok(text.includes(from), `CONFIG line not found: ${from}`);
-  const dir = track(realpathSync(mkdtempSync(join(tmpdir(), 'check-agent-docs-copy-'))));
+  const dir = withLoader(track(realpathSync(mkdtempSync(join(tmpdir(), 'check-agent-docs-copy-')))));
   const file = join(dir, 'check-agent-docs.mjs');
   writeFileSync(file, text.replace(from, to));
   return file;
@@ -170,7 +178,7 @@ function withConfigs(pairs) {
     assert.ok(text.includes(from), `CONFIG line not found: ${from}`);
     text = text.replace(from, to);
   }
-  const dir = track(realpathSync(mkdtempSync(join(tmpdir(), 'check-agent-docs-copy-'))));
+  const dir = withLoader(track(realpathSync(mkdtempSync(join(tmpdir(), 'check-agent-docs-copy-')))));
   const file = join(dir, 'check-agent-docs.mjs');
   writeFileSync(file, text);
   return file;
@@ -1174,7 +1182,7 @@ test('runs from the repo root even when started in a subdirectory', () => {
 });
 
 test('outside a git repository: fails the check, but --rules-for just prints nothing', () => {
-  const dir = track(realpathSync(mkdtempSync(join(tmpdir(), 'check-agent-docs-nogit-'))));
+  const dir = withLoader(track(realpathSync(mkdtempSync(join(tmpdir(), 'check-agent-docs-nogit-')))));
   const copy = join(dir, 'check-agent-docs.mjs');
   copyFileSync(SCRIPT, copy);
   const env = { ...ENV, GIT_CEILING_DIRECTORIES: dirname(dir) };
@@ -1188,7 +1196,7 @@ test('outside a git repository: fails the check, but --rules-for just prints not
 
 // arguments: --help prints the usage; an unknown flag is a usage error, never a lint run
 test('--help and -h print the usage on stdout and exit 0, even outside a git repository', () => {
-  const dir = track(realpathSync(mkdtempSync(join(tmpdir(), 'check-agent-docs-help-'))));
+  const dir = withLoader(track(realpathSync(mkdtempSync(join(tmpdir(), 'check-agent-docs-help-')))));
   const copy = join(dir, 'check-agent-docs.mjs');
   copyFileSync(SCRIPT, copy);
   const env = { ...ENV, GIT_CEILING_DIRECTORIES: dirname(dir) };

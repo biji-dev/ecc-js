@@ -13,19 +13,20 @@
  * config.toml), and a Codex run started from a Claude Code shell still carried CLAUDECODE, so a
  * check of that one variable names the wrong host.
  */
+import { b } from './bindings.mjs';
 
 // ---- [B] project bindings
 // [B] The models file Phase C generates for the hosts the project runs (harness-bootstrap's
 // reference/gate-design.md › Model and effort).
-export const MODELS_FILE = '.agents/harness-models.json';
+export const MODELS_FILE = b('harness-host-core', 'MODELS_FILE', '.agents/harness-models.json');
 // [B] Each family's login check. `codex login status` exits 0 when logged in; `claude auth
 // status` prints JSON with `loggedIn`.
-export const LOGIN = {
+export const LOGIN = b('harness-host-core', 'LOGIN', {
   codex: { command: 'codex', args: ['login', 'status'] },
   claude: { command: 'claude', args: ['auth', 'status'] },
-};
+});
 // [B] The wrapper each family runs through, relative to the repository.
-export const WRAPPERS = { codex: 'scripts/codex-run.mjs', claude: 'scripts/claude-run.mjs' };
+export const WRAPPERS = b('harness-host-core', 'WRAPPERS', { codex: 'scripts/codex-run.mjs', claude: 'scripts/claude-run.mjs' });
 // ---- end [B]
 
 export const HOSTS = ['claude', 'codex', 'zcode', 'kimi'];
@@ -105,6 +106,24 @@ export function parseModels(text) {
   return { schema: 1, hosts };
 }
 
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * `hosts` with a repository's model choices laid over it (harness.json `models`, the shape of `hosts`):
+ * per agent host and per role key, a key the overlay holds replaces that whole value. Returns a new
+ * object; throws on an overlay (or an overlay host entry) that is not an object.
+ */
+export function overlayModels(hosts, overlay) {
+  if (!isObject(overlay)) throw new Error('the models overlay is not an object');
+  const out = {};
+  for (const [host, entry] of Object.entries(isObject(hosts) ? hosts : {})) out[host] = isObject(entry) ? { ...entry } : entry;
+  for (const [host, entry] of Object.entries(overlay)) {
+    if (!isObject(entry)) throw new Error(`the models overlay for ${host} is not an object`);
+    out[host] = { ...(isObject(out[host]) ? out[host] : {}), ...entry };
+  }
+  return out;
+}
+
 /** A TOML key's string value above the first table header, or null. */
 export function tomlTopLevel(text, key) {
   const re = new RegExp(`^\\s*${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`);
@@ -180,8 +199,13 @@ export function familyHazards(host, entry, states) {
 
 const show = (r) => (r.effort ? `${r.model} ${r.effort}` : r.model);
 
-/** The report: the role line for the switch line, the host's models and every hazard. */
-export function hostReport({ host, by, models, modelsError = null, hazards = [] }) {
+// Where the models came from: the repository's MODELS_FILE, the host's host.json (with the repository's
+// harness.json `models` over it), or the runtime's templates/harness-models.json (the same overlay).
+export const MODELS_SOURCES = ['repo', 'host.json', 'runtime default'];
+const SOURCE_FILE = { 'host.json': 'host.json', 'runtime default': "the runtime's harness-models.json" };
+
+/** The report: the role line for the switch line, the host's models, where they came from and every hazard. */
+export function hostReport({ host, by, models, modelsError = null, modelsSource = null, hazards = [] }) {
   if (host === 'unknown') {
     return {
       host,
@@ -189,26 +213,30 @@ export function hostReport({ host, by, models, modelsError = null, hazards = [] 
       known: false,
       entry: null,
       line: `host unknown · no host variable is set: set HARNESS_HOST to ${HOSTS.join(', ')}`,
+      modelsSource,
       hazards,
     };
   }
   const entry = models?.hosts?.[host] ?? null;
   const own = [];
   if (!entry) {
-    const where = !models ? `${MODELS_FILE} ${modelsError === 'missing' ? 'is missing' : `is unreadable (${modelsError})`}` : `${MODELS_FILE} has no ${host} entry`;
+    const file = SOURCE_FILE[modelsSource] ?? MODELS_FILE;
+    const where = !models ? `${file} ${modelsError === 'missing' ? 'is missing' : `is unreadable (${modelsError})`}` : `${file} has no ${host} entry`;
     own.push({ id: 'host-models-missing', detail: `${where}: the roles have no models on this host (harness-bootstrap's reference/gate-design.md › Model and effort)` });
   }
   const line = entry
     ? `host ${host} · main ${show(entry.main)} · second family ${entry.second ?? 'none'}`
     : `host ${host} · main ? · second family ?`;
-  return { host, by, known: Boolean(entry), entry, line, hazards: [...own, ...hazards] };
+  return { host, by, known: Boolean(entry), entry, line, modelsSource, hazards: [...own, ...hazards] };
 }
 
 export function formatHost(r) {
   if (r.host === 'unknown') return [r.line, 'harness-host: the host is unknown'].join('\n');
+  // the repository's own file (the pre-v14 place) goes unnamed; any other source is named
+  const from = r.modelsSource && r.modelsSource !== 'repo' ? ` \u00b7 models from ${r.modelsSource}` : '';
   const detail = r.entry
-    ? `  bounded ${show(r.entry.bounded)}${r.entry.fallback ? ` · fallback ${r.entry.fallback}` : ''} · detected by ${r.by}`
-    : `  detected by ${r.by}`;
+    ? `  bounded ${show(r.entry.bounded)}${r.entry.fallback ? ` · fallback ${r.entry.fallback}` : ''} · detected by ${r.by}${from}`
+    : `  detected by ${r.by}${from}`;
   const n = r.hazards.length;
   return [
     r.line,

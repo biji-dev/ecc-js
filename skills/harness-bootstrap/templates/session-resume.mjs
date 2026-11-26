@@ -28,11 +28,12 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { b } from './scripts/lib/bindings.mjs';
 
-export const REGISTRY = '.claude/registry.md'; // [B] the lock file, relative to the main checkout (the guard's REGISTRY)
-export const STATE_DIR = 'docs/plans'; // [B] where <unit>.state.md sits in the unit's checkout (unit-step-core.mjs's STEPS_DIR)
-export const MAX_BYTES = 4000; // [B] the cap on the text put into the context
-export const MAIN = 'main'; // [B] the mainline branch, whose head the since-last-turn line follows
+export const REGISTRY = b('session-resume', 'REGISTRY', '.claude/registry.md'); // [B] the lock file, relative to the main checkout (the guard's REGISTRY)
+export const STATE_DIR = b('session-resume', 'STATE_DIR', 'docs/plans'); // [B] where <unit>.state.md sits in the unit's checkout (unit-step-core.mjs's STEPS_DIR)
+export const MAX_BYTES = b('session-resume', 'MAX_BYTES', 4000); // [B] the cap on the text put into the context
+export const MAIN = b('session-resume', 'MAIN', 'main'); // [B] the mainline branch, whose head the since-last-turn line follows
 
 const SOURCES = ['startup', 'resume', 'clear', 'compact'];
 const NEXT_LINES = 3; // the first non-empty lines of `## Next` that are quoted
@@ -425,10 +426,12 @@ function writeSeen(file, seen) {
   }
 }
 
-async function main() {
+export async function main(raw) {
   try {
-    let raw = '';
-    for await (const chunk of process.stdin) raw += chunk;
+    if (raw === undefined) {
+      raw = '';
+      for await (const chunk of process.stdin) raw += chunk;
+    }
     const input = JSON.parse(raw || '{}');
     const event = input.hook_event_name;
     if (event !== 'SessionStart' && event !== 'UserPromptSubmit') return;

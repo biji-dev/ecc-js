@@ -1,0 +1,1082 @@
+/**
+ * Tests for skills/harness-bootstrap/runtime/migrate (biji-dev/ecc-js): the manifest reader (manifest.mjs),
+ * the bindings plan (bindings-plan.mjs) and the dry-run report (report.mjs). Each case builds a small
+ * install in a temp dir from the v12 templates (`git show fd630910:...`, read-only), with a manifest whose
+ * templateSha256 is each template text's sha256. Values bound here are far from any template default.
+ */
+
+const assert = require('assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const { pathToFileURL } = require('url');
+const { test, after } = require('node:test');
+
+const ROOT = path.join(__dirname, '..', '..');
+const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
+const MIGRATE = path.join(SKILL, 'runtime', 'migrate');
+const COMMIT = 'fd630910';
+
+const load = (name) => import(pathToFileURL(path.join(MIGRATE, name)).href);
+const sha256 = (text) => crypto.createHash('sha256').update(String(text).replace(/\r\n/g, '\n')).digest('hex');
+
+// Where each template sits in the install.
+const DEST = {
+  'templates/session-resume.mjs': '.claude/hooks/session-resume.mjs',
+  'templates/harness-guard.sh': '.githooks/pre-commit',
+  'templates/run-gates.sh': 'scripts/run-gates.sh',
+  'templates/scripts/lib/unit-step-core.mjs': 'scripts/lib/unit-step-core.mjs',
+};
+// Not in the base install; a case adds it as an extra copy.
+const CMD_GUARD = 'templates/command-guard.mjs';
+const DUE = 'templates/scripts/lib/harness-due-core.mjs';
+const STACK = 'templates/unit-stack.sh';
+const MODELS = 'templates/harness-models.json';
+const ID_DEFAULT ="ID_PATTERN='[A-Z][A-Z0-9]*(-[A-Z][A-Z0-9]*)*-[0-9]+[A-Za-z]?'";
+
+// DEC-12, the loader's aliases.
+const LEDGER = { 'run-sources': 'dirs.codexLedger', 'codex-run': 'dirs.codexLedger', 'codex-run-core': 'dirs.codexLedger', 'claude-run': 'dirs.claudeLedger', 'claude-run-core': 'dirs.claudeLedger' };
+const ALIAS = {
+  MAIN: 'mainline', MAINLINE: 'mainline', REGISTRY: 'registry', ID_PATTERN: 'idPattern',
+  STATE_DIR: 'dirs.state', STEPS_DIR: 'dirs.steps', PLANS_DIR: 'dirs.plans',
+  LOG: 'log.file', FOLLOW_UPS: 'log.followUps', NOTES: 'log.notes',
+  CRITICAL: 'paths.critical', RECORDS: 'paths.records', PRODUCT_PATHS: 'paths.product', SCOPED_PATHS: 'paths.scoped',
+};
+const aliasOf = (module, name) => (name === 'LEDGER_DIR' ? LEDGER[module] || null : ALIAS[name] || null);
+
+function cleanEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
+  return env;
+}
+
+function git(...args) {
+  const r = spawnSync('git', ['-C', ROOT, ...args], { env: cleanEnv(), encoding: 'utf8' });
+  return r.status === 0 ? r.stdout : null;
+}
+
+// The four template texts at COMMIT, or null after one skip line (a shallow clone, or the commit missing).
+let cached;
+function templates() {
+  if (cached !== undefined) return cached;
+  if (git('rev-parse', '--is-shallow-repository')?.trim() !== 'false') {
+    console.log('    (skipped: shallow clone)');
+    cached = null;
+    return cached;
+  }
+  if (git('cat-file', '-e', `${COMMIT}^{commit}`) === null) {
+    console.log(`    (skipped: ${COMMIT} is not in this clone)`);
+    cached = null;
+    return cached;
+  }
+  cached = {};
+  for (const t of [...Object.keys(DEST), CMD_GUARD, DUE, STACK]) cached[t] = git('show', `${COMMIT}:skills/harness-bootstrap/${t}`);
+  return cached;
+}
+
+/** Replace `from` with `to`, refusing unless `from` occurs exactly once. */
+function once(text, from, to) {
+  assert.strictEqual(text.split(from).length - 1, 1, `one occurrence of ${from}`);
+  return text.replace(from, () => to);
+}
+
+const dirs = [];
+after(() => { for (const d of dirs) fs.rmSync(d, { recursive: true, force: true }); });
+
+/**
+ * An install in a new temp dir: each template at its DEST, edited by `edit[template]`, plus `extra` copies
+ * ({path, template, edit}) and `files` ({path, template, text, sha256?}). `templateSha[template]` overrides
+ * the manifest's templateSha256. Returns the install's top.
+ */
+function makeInstall(tpl, { edit = {}, extra = [], files = [], templateSha = {} } = {}) {
+  const top = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-'));
+  dirs.push(top);
+  const entries = [];
+  const put = (p, text) => {
+    fs.mkdirSync(path.dirname(path.join(top, p)), { recursive: true });
+    fs.writeFileSync(path.join(top, p), text);
+  };
+  const stamp = (t) => t.replace(/generated YYYY-MM-DD/, 'generated 2026-11-08');
+  const copies = [
+    ...Object.keys(DEST).map((t) => ({ path: DEST[t], template: t, edit: edit[t] })),
+    ...extra,
+  ];
+  for (const c of copies) {
+    const text = (c.edit || ((x) => x))(stamp(tpl[c.template]));
+    put(c.path, text);
+    entries.push({ path: c.path, kind: 'generated', template: c.template, templateSha256: templateSha[c.template] || sha256(tpl[c.template]), sha256: sha256(text) });
+  }
+  for (const f of files) {
+    put(f.path, f.text);
+    entries.push({ path: f.path, kind: 'generated', template: f.template, templateSha256: sha256(f.text), sha256: f.sha256 || sha256(f.text) });
+  }
+  entries.push({ path: 'AGENTS.md', block: 'policy', kind: 'reviewed' });
+  put('AGENTS.md', '# shop\n\n<!-- harness:begin policy -->\nStakes: none.\n<!-- harness:end policy -->\n');
+  const manifest = { schema: 1, skill: 'harness-bootstrap', skillVersion: 12, generated: '2026-11-08', entries };
+  put('.agents/harness-manifest.json', `${JSON.stringify(manifest, null, 2)}\n`);
+  return top;
+}
+
+async function plan(top, opts = {}) {
+  const { planBindings } = await load('bindings-plan.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const { loadHistory } = await load('history.mjs');
+  return planBindings({
+    top, manifest: readManifest(top).manifest, history: opts.history || loadHistory(), runtimeDir: SKILL, aliasOf,
+    host: 'mac', project: 'shop', ...opts,
+  });
+}
+
+const find = (list, module, name) => list.find((x) => x.module === module && x.name === name);
+
+// A copy of history.json with `fn(entry)` applied to `template`'s entry for the COMMIT text.
+async function historyWith(tpl, template, fn) {
+  const { loadHistory } = await load('history.mjs');
+  const h = JSON.parse(JSON.stringify(loadHistory()));
+  const entry = h.templates[template] && h.templates[template][sha256(tpl[template])];
+  assert.ok(entry, `history.json holds ${template} at ${COMMIT}`);
+  fn(entry);
+  return h;
+}
+
+test('manifest.mjs: readManifest, fileEntries sorted by path, moduleOf', async () => {
+  const { readManifest, fileEntries, moduleOf } = await load('manifest.mjs');
+  const top = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-'));
+  dirs.push(top);
+  assert.strictEqual(readManifest(top), null);
+  fs.mkdirSync(path.join(top, '.agents'));
+  fs.writeFileSync(path.join(top, '.agents', 'harness-manifest.json'), '{ not json');
+  assert.throws(() => readManifest(top), (e) => e.message.includes(path.join(top, '.agents', 'harness-manifest.json')));
+  const m = { entries: [
+    { path: 'z.sh', template: 'templates/run-gates.sh' }, { path: 'AGENTS.md', block: 'rules', template: 'templates/agents-rules.md' },
+    { path: 'a.mjs', template: 'templates/a.mjs' }, { path: 'b.md', kind: 'scaffold' },
+  ] };
+  fs.writeFileSync(path.join(top, '.agents', 'harness-manifest.json'), JSON.stringify(m));
+  assert.deepStrictEqual(readManifest(top).manifest, m);
+  assert.deepStrictEqual(fileEntries(m).map((e) => e.path), ['a.mjs', 'z.sh']);
+  assert.strictEqual(moduleOf('templates/scripts/lib/unit-step-core.mjs'), 'unit-step-core');
+  assert.strictEqual(moduleOf('templates/harness-guard.sh'), 'harness-guard');
+  assert.strictEqual(moduleOf('templates/workflows/review.workflow.js'), 'review.workflow');
+});
+
+test('a changed binding is carried, with its alias field', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const top = makeInstall(tpl, { edit: {
+    'templates/harness-guard.sh': (t) => once(t, ID_DEFAULT, "ID_PATTERN='QZX-[0-9][0-9][0-9]'"),
+    'templates/scripts/lib/unit-step-core.mjs': (t) => once(t, "export const STEPS_DIR = 'docs/plans';", "export const STEPS_DIR = 'qzx/unit-steps';"),
+  } });
+  const p = await plan(top);
+  const id = find(p.carried, 'harness-guard', 'ID_PATTERN');
+  assert.deepStrictEqual([id.value, id.field, id.path], ['QZX-[0-9][0-9][0-9]', 'idPattern', '.githooks/pre-commit']);
+  assert.ok(fs.readFileSync(path.join(top, id.path), 'utf8').split('\n')[id.line - 1].startsWith('ID_PATTERN='));
+  const steps = find(p.carried, 'unit-step-core', 'STEPS_DIR');
+  assert.deepStrictEqual([steps.value, steps.field], ['qzx/unit-steps', 'dirs.steps']);
+  assert.strictEqual(p.carried.length, 2, JSON.stringify(p.carried));
+  assert.deepStrictEqual(p.harnessJson, { schema: 1, project: 'shop', home: 'mac', runtime: 'current', idPattern: 'QZX-[0-9][0-9][0-9]', dirs: { steps: 'qzx/unit-steps' } });
+  assert.deepStrictEqual(p.blocked, []);
+  assert.deepStrictEqual(p.localFixes, [], 'the generation date and a [B] edit are no local fix');
+});
+
+test('an untouched value is a default; an untouched install carries nothing', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const p = await plan(makeInstall(tpl));
+  const reg = find(p.defaults, 'session-resume', 'REGISTRY');
+  assert.deepStrictEqual([reg.value, reg.reason], ['.claude/registry.md', 'install-time default']);
+  assert.deepStrictEqual(p.carried, []);
+  assert.deepStrictEqual(p.harnessJson, { schema: 1, project: 'shop', home: 'mac', runtime: 'current' });
+  for (const k of ['functions', 'localFixes', 'unparsed', 'stray', 'conflicts', 'unknownTemplates', 'retired', 'retiredNames', 'edited', 'missing', 'keptExisting', 'blocked']) {
+    assert.deepStrictEqual(p[k], [], k);
+  }
+});
+
+test('a value equal to the runtime default is not carried', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { extractBindings } = await load('extract.mjs');
+  const now = extractBindings(fs.readFileSync(path.join(SKILL, 'templates', 'harness-guard.sh'), 'utf8'), { kind: 'sh', module: 'harness-guard' });
+  const runtimeScope = now.values.SCOPE;
+  assert.strictEqual(typeof runtimeScope, 'string');
+  assert.match(runtimeScope, /^[a-z]+$/);
+  // the install-time default reads as something else, so only the runtime default can match
+  const history = await historyWith(tpl, 'templates/harness-guard.sh', (e) => { e.defaults.SCOPE = 'qzx-never-a-default'; });
+  const top = makeInstall(tpl, { edit: { 'templates/harness-guard.sh': (t) => once(t, 'SCOPE="repo"', `SCOPE="${runtimeScope}"`) } });
+  const p = await plan(top, { history });
+  const scope = find(p.defaults, 'harness-guard', 'SCOPE');
+  assert.deepStrictEqual([scope.value, scope.reason], [runtimeScope, 'equals the runtime default']);
+  assert.strictEqual(find(p.carried, 'harness-guard', 'SCOPE'), undefined);
+});
+
+test('a mechanism line edit is a local fix', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const top = makeInstall(tpl, { edit: { 'templates/scripts/lib/unit-step-core.mjs': (t) => once(t, 'export const MAX_ROUND = 99;', 'export const MAX_ROUND = 98; // a local fix') } });
+  const p = await plan(top);
+  assert.deepStrictEqual(p.localFixes, [{ path: 'scripts/lib/unit-step-core.mjs', template: 'templates/scripts/lib/unit-step-core.mjs' }]);
+  assert.deepStrictEqual(p.carried, []);
+  assert.deepStrictEqual(p.blocked, []);
+});
+
+test('an unparsed value blocks; accept or existing resolves it', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const top = makeInstall(tpl, { edit: { 'templates/session-resume.mjs': (t) => once(t, "export const REGISTRY = '.claude/registry.md';", 'export const REGISTRY = process.cwd();') } });
+  const p = await plan(top);
+  assert.deepStrictEqual(p.unparsed.map((u) => [u.module, u.name, u.path, u.resolved]), [['session-resume', 'REGISTRY', '.claude/hooks/session-resume.mjs', null]]);
+  assert.strictEqual(p.blocked.length, 1);
+  assert.match(p.blocked[0], /^unparsed session-resume\.REGISTRY at \.claude\/hooks\/session-resume\.mjs:\d+: /);
+  const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.strictEqual(r.ready, false);
+  assert.strictEqual(r.lines[r.lines.length - 2], `MIGRATE bindings FAIL ${p.blocked[0]}`);
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${p.blocked[0]}`);
+
+  const byAccept = await plan(top, { accept: ['session-resume.REGISTRY'] });
+  assert.deepStrictEqual(byAccept.blocked, []);
+  assert.strictEqual(byAccept.unparsed[0].resolved, 'accept');
+  const byExisting = await plan(top, { existing: { registry: 'qzx/registry.md' } });
+  assert.deepStrictEqual(byExisting.blocked, []);
+  assert.strictEqual(byExisting.unparsed[0].resolved, 'existing');
+  assert.strictEqual(byExisting.harnessJson.registry, 'qzx/registry.md');
+  const ok = formatPlan({ manifest: readManifest(top), bindings: byExisting, files: null });
+  assert.ok(ok.lines.includes(`MIGRATE bindings DIFF session-resume.REGISTRY unparsed at .claude/hooks/session-resume.mjs:${p.unparsed[0].line}, resolved by existing`), ok.lines.join('\n'));
+  assert.strictEqual(ok.lines[ok.lines.length - 1], 'MIGRATE READY');
+});
+
+test('a function binding with a changed body is listed in functions, never carried', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const history = await historyWith(tpl, 'templates/session-resume.mjs', (e) => { e.functions.MAX_BYTES = sha256('() => 4000'); });
+  const asFunction = (body) => ({ 'templates/session-resume.mjs': (t) => once(t, 'export const MAX_BYTES = 4000;', `export const MAX_BYTES = ${body};`) });
+  const same = await plan(makeInstall(tpl, { edit: asFunction('() => 4000') }), { history });
+  assert.deepStrictEqual(same.functions, []);
+  assert.strictEqual(find(same.defaults, 'session-resume', 'MAX_BYTES').reason, 'install-time default');
+  const changed = await plan(makeInstall(tpl, { edit: asFunction('() => 987654') }), { history });
+  assert.deepStrictEqual(changed.functions.map((f) => [f.module, f.name, f.path]), [['session-resume', 'MAX_BYTES', '.claude/hooks/session-resume.mjs']]);
+  assert.strictEqual(find(changed.carried, 'session-resume', 'MAX_BYTES'), undefined);
+  assert.deepStrictEqual(changed.blocked, []);
+  const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: changed, files: null });
+  assert.ok(r.lines.includes('MIGRATE bindings DIFF session-resume.MAX_BYTES function'), r.lines.join('\n'));
+});
+
+test('two copies of one template with different values are a conflict; equal copies give one item', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const guard = 'templates/harness-guard.sh';
+  const id = (v) => (t) => once(t, ID_DEFAULT, `ID_PATTERN='${v}'`);
+  const top = makeInstall(tpl, {
+    edit: { [guard]: id('QZX-[0-9]+') },
+    extra: [{ path: '.githooks/pre-merge-commit', template: guard, edit: id('QZY-[0-9]+') }],
+  });
+  const p = await plan(top);
+  const c = find(p.conflicts, 'harness-guard', 'ID_PATTERN');
+  assert.deepStrictEqual(c.values.map((v) => [v.path, v.value]), [['.githooks/pre-commit', 'QZX-[0-9]+'], ['.githooks/pre-merge-commit', 'QZY-[0-9]+']]);
+  assert.strictEqual(c.resolved, null);
+  assert.strictEqual(find(p.carried, 'harness-guard', 'ID_PATTERN'), undefined);
+  assert.ok(p.blocked.some((b) => b.startsWith('conflict harness-guard.ID_PATTERN: 2 values')), p.blocked.join('\n'));
+  const resolved = await plan(top, { existing: { idPattern: 'QZW-[0-9]+' } });
+  assert.deepStrictEqual(resolved.blocked, []);
+  assert.strictEqual(resolved.harnessJson.idPattern, 'QZW-[0-9]+');
+
+  const equal = await plan(makeInstall(tpl, {
+    edit: { [guard]: id('QZX-[0-9]+') },
+    extra: [{ path: '.githooks/pre-merge-commit', template: guard, edit: id('QZX-[0-9]+') }],
+  }));
+  assert.deepStrictEqual(equal.conflicts, []);
+  const item = find(equal.carried, 'harness-guard', 'ID_PATTERN');
+  assert.deepStrictEqual(item.paths, ['.githooks/pre-commit', '.githooks/pre-merge-commit']);
+  assert.strictEqual(equal.carried.filter((x) => x.name === 'ID_PATTERN').length, 1);
+});
+
+test('an unknown templateSha256 falls back to the runtime default without losing the changed value', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const guard = 'templates/harness-guard.sh';
+  const top = makeInstall(tpl, {
+    edit: { [guard]: (t) => once(once(t, ID_DEFAULT, "ID_PATTERN='QZX-[0-9]+'"), 'LABEL="harness guard"', 'LABEL="harness guard (qzx)"') },
+    templateSha: { [guard]: '0'.repeat(64) },
+  });
+  const p = await plan(top);
+  assert.deepStrictEqual(p.unknownTemplates.map((u) => [u.path, u.template]), [['.githooks/pre-commit', guard]]);
+  assert.strictEqual(find(p.carried, 'harness-guard', 'ID_PATTERN').value, 'QZX-[0-9]+');
+  assert.deepStrictEqual(p.localFixes, [], 'no install-time text to tell a local fix by');
+  assert.deepStrictEqual(p.blocked, []);
+
+  // the same text with only a wrong templateSha256: one masked match at most identifies the template
+  const { loadHistory, matchMasked } = await load('history.mjs');
+  const { maskedSha } = await load('extract.mjs');
+  const matches = matchMasked(loadHistory(), guard, maskedSha(tpl[guard], 'sh'));
+  const byMask = await plan(makeInstall(tpl, { edit: { [guard]: (t) => once(t, ID_DEFAULT, "ID_PATTERN='QZX-[0-9]+'") }, templateSha: { [guard]: '0'.repeat(64) } }));
+  const item = find(byMask.carried, 'harness-guard', 'ID_PATTERN');
+  assert.strictEqual(item.value, 'QZX-[0-9]+');
+  if (matches.length === 1) {
+    assert.strictEqual(item.note, 'matched by masked text');
+    assert.deepStrictEqual(byMask.unknownTemplates, []);
+  } else {
+    assert.strictEqual(byMask.unknownTemplates.length, 1);
+  }
+});
+
+test('one alias field fed by modules with different values: the most frequent value takes it', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const main = {
+    'templates/harness-guard.sh': (v) => (t) => once(t, 'MAINLINE="main"', `MAINLINE="${v}"`),
+    'templates/session-resume.mjs': (v) => (t) => once(t, "export const MAIN = 'main';", `export const MAIN = '${v}';`),
+    'templates/run-gates.sh': (v) => (t) => once(t, "\nMAINLINE='main'\n", `\nMAINLINE='${v}'\n`),
+  };
+  const p = await plan(makeInstall(tpl, { edit: {
+    'templates/harness-guard.sh': main['templates/harness-guard.sh']('qzx-trunk'),
+    'templates/session-resume.mjs': main['templates/session-resume.mjs']('qzx-trunk'),
+    'templates/run-gates.sh': main['templates/run-gates.sh']('qzx-other'),
+  } }));
+  assert.strictEqual(p.harnessJson.mainline, 'qzx-trunk');
+  assert.deepStrictEqual(p.harnessJson.bindings, { 'run-gates': { MAINLINE: 'qzx-other' } });
+  const split = find(p.carried, 'run-gates', 'MAINLINE');
+  assert.deepStrictEqual([split.field, split.aliasSplit], ['bindings.run-gates.MAINLINE', { field: 'mainline', value: 'qzx-trunk' }]);
+  assert.strictEqual(find(p.carried, 'harness-guard', 'MAINLINE').field, 'mainline');
+  const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: p, files: null });
+  assert.ok(r.lines.some((l) => l.startsWith('MIGRATE bindings DIFF run-gates.MAINLINE alias split: mainline takes "qzx-trunk"')), r.lines.join('\n'));
+  assert.ok(r.lines.includes('MIGRATE bindings OK carry run-gates.MAINLINE -> bindings.run-gates.MAINLINE'));
+
+  // a tie goes to the first module in byte order
+  const tie = await plan(makeInstall(tpl, { edit: {
+    'templates/run-gates.sh': main['templates/run-gates.sh']('qzx-b'),
+    'templates/harness-guard.sh': main['templates/harness-guard.sh']('qzx-a'),
+  } }));
+  assert.strictEqual(tie.harnessJson.mainline, 'qzx-a');
+  assert.deepStrictEqual(tie.harnessJson.bindings, { 'run-gates': { MAINLINE: 'qzx-b' } });
+});
+
+test('mainline: a one-string array counts as that string; a longer array still splits', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const install = (arr) => makeInstall(tpl, {
+    // two string modules, so the string wins over a longer array (a 1:1 tie would go to command-guard)
+    edit: {
+      'templates/harness-guard.sh': (t) => once(t, 'MAINLINE="main"', 'MAINLINE="qzx-trunk"'),
+      'templates/session-resume.mjs': (t) => once(t, "export const MAIN = 'main';", "export const MAIN = 'qzx-trunk';"),
+    },
+    extra: [{ path: '.claude/hooks/command-guard.mjs', template: CMD_GUARD,
+      edit: (t) => once(t, "export const MAINLINE = ['main', 'master'];", `export const MAINLINE = ${JSON.stringify(arr).replace(/"/g, "'")};`) }],
+  });
+  const one = await plan(install(['qzx-trunk']));
+  assert.strictEqual(one.harnessJson.mainline, 'qzx-trunk');
+  assert.strictEqual(one.harnessJson.bindings, undefined, JSON.stringify(one.harnessJson));
+  const cg = find(one.carried, 'command-guard', 'MAINLINE');
+  assert.deepStrictEqual([cg.value, cg.field, cg.aliasSplit], [['qzx-trunk'], 'mainline', undefined]);
+  const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: one, files: null });
+  assert.ok(!r.lines.some((l) => l.includes('alias split')), r.lines.join('\n'));
+  const kept = await plan(install(['qzx-trunk']), { existing: { mainline: 'qzx-trunk' } });
+  assert.deepStrictEqual(kept.keptExisting, [], 'the string and its one-string array are one value');
+
+  const two = await plan(install(['qzx-trunk', 'main']));
+  assert.strictEqual(two.harnessJson.mainline, 'qzx-trunk');
+  assert.deepStrictEqual(two.harnessJson.bindings, { 'command-guard': { MAINLINE: ['qzx-trunk', 'main'] } });
+  assert.deepStrictEqual(find(two.carried, 'command-guard', 'MAINLINE').aliasSplit, { field: 'mainline', value: 'qzx-trunk' });
+});
+
+test('mainline: a command-guard MAINLINE of two branches stays a module binding, its first a mainline carry (F-13)', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { validateBindings } = await loader();
+  const install = (arr) => makeInstall(tpl, {
+    extra: [{ path: '.claude/hooks/command-guard.mjs', template: CMD_GUARD,
+      edit: (t) => once(t, "export const MAINLINE = ['main', 'master'];", `export const MAINLINE = ${JSON.stringify(arr).replace(/"/g, "'")};`) }],
+  });
+  const release = await plan(install(['main', 'release']), { validate: validateBindings });
+  assert.deepStrictEqual(release.blocked, []);
+  assert.deepStrictEqual(release.harnessJson.bindings, { 'command-guard': { MAINLINE: ['main', 'release'] } });
+  assert.strictEqual(release.harnessJson.mainline, undefined, JSON.stringify(release.harnessJson));
+  assert.deepStrictEqual(validateBindings(release.harnessJson), []);
+  const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: release, files: null });
+  assert.ok(r.lines.includes('MIGRATE bindings OK carry command-guard.MAINLINE -> bindings.command-guard.MAINLINE'), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+
+  const trunk = await plan(install(['trunk', 'release']), { validate: validateBindings });
+  assert.deepStrictEqual(trunk.blocked, []);
+  assert.strictEqual(trunk.harnessJson.mainline, 'trunk');
+  assert.deepStrictEqual(trunk.harnessJson.bindings, { 'command-guard': { MAINLINE: ['trunk', 'release'] } });
+  assert.deepStrictEqual(validateBindings(trunk.harnessJson), []);
+  const t = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: trunk, files: null });
+  for (const l of ['MIGRATE bindings OK carry command-guard.MAINLINE -> bindings.command-guard.MAINLINE', 'MIGRATE bindings OK carry command-guard.MAINLINE -> mainline']) {
+    assert.ok(t.lines.includes(l), `${l}\n${t.lines.join('\n')}`);
+  }
+});
+
+test('planGates: a provided runtime script in a gate becomes harness run; any other deleted file in a gate blocks (F-2)', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const provided = ['scripts/lib/run-counted-core.mjs', 'scripts/qzx-old.mjs', 'scripts/run-counted.mjs', 'scripts/unit-stack.sh'];
+  const counted = '^COUNTED node [1-9][0-9]* passed';
+  const gates = [
+    { name: 'test', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind node -- node --test test/sum.test.mjs', counted },
+    { name: 'dot', mode: 'always', cmd: 'node ./scripts/run-counted.mjs --kind bun -- bun test' },
+    { name: 'branch', mode: 'full', cmd: 'if [ -n "$CI" ]; then node scripts/run-counted.mjs --kind bun -- bun test; else node scripts/run-counted.mjs --kind bun -- bun test --bail; fi' },
+    { name: 'stack', mode: 'always', cmd: 'bash scripts/unit-stack.sh up' },
+    { name: 'old', mode: 'always', cmd: 'node scripts/qzx-old.mjs --all' },
+    { name: 'core', mode: 'always', cmd: 'node scripts/lib/run-counted-core.mjs' },
+    { name: 'own', mode: 'always', cmd: 'node scripts/own.mjs' },
+  ];
+  const before = JSON.stringify(gates);
+  const g = planGates(gates, provided, SKILL);
+  assert.strictEqual(JSON.stringify(gates), before, 'the input is not changed');
+  assert.deepStrictEqual(g.gates, [
+    { name: 'test', mode: 'full', cmd: 'harness run run-counted --kind node -- node --test test/sum.test.mjs', counted },
+    { name: 'dot', mode: 'always', cmd: 'harness run run-counted --kind bun -- bun test' },
+    { name: 'branch', mode: 'full', cmd: 'if [ -n "$CI" ]; then harness run run-counted --kind bun -- bun test; else harness run run-counted --kind bun -- bun test --bail; fi' },
+    gates[3], gates[4], gates[5], gates[6],
+  ]);
+  assert.deepStrictEqual(g.rewrites, [
+    { gate: 'test', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' },
+    { gate: 'dot', from: 'node ./scripts/run-counted.mjs', to: 'harness run run-counted' },
+    { gate: 'branch', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' },
+  ]);
+  assert.deepStrictEqual(g.blocked, [
+    `gate stack runs scripts/unit-stack.sh, a harness file migrate deletes${DROP_FIX}`,
+    `gate old runs scripts/qzx-old.mjs, a harness file migrate deletes${DROP_FIX}`,
+    `gate core runs scripts/lib/run-counted-core.mjs, a harness file migrate deletes${DROP_FIX}`,
+  ]);
+  // nothing provided: nothing rewritten, nothing blocked
+  assert.deepStrictEqual(planGates(gates, [], SKILL), { gates, rewrites: [], blocked: [], drops: [] });
+});
+
+test('planGates: only a simple command that starts with node scripts/<x>.mjs is rewritten; data, options and absolute paths block (F-2, F-16)', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-gates-')));
+  dirs.push(real);
+  const link = path.join(real, 'link');
+  fs.mkdirSync(path.join(real, 'top'));
+  fs.symlinkSync(path.join(real, 'top'), link);
+  const gates = [
+    { name: 'echo', mode: 'always', cmd: 'echo node scripts/run-counted.mjs' },
+    { name: 'data', mode: 'always', cmd: 'printf "%s\\n" "prefix node scripts/run-counted.mjs suffix"' },
+    { name: 'loader', mode: 'always', cmd: 'node --require ./scripts/owner-loader.cjs scripts/run-counted.mjs' },
+    { name: 'abs', mode: 'always', cmd: `node "${path.join(real, 'top')}/scripts/run-counted.mjs" --kind bun -- bun test` },
+    { name: 'link', mode: 'always', cmd: `node ${link}/scripts/run-counted.mjs --kind bun -- bun test` },
+    { name: 'env', mode: 'always', cmd: 'CI=1 node scripts/run-counted.mjs --kind bun -- bun test' },
+    { name: 'sub', mode: 'always', cmd: '(node ./scripts/run-counted.mjs --kind bun -- bun test)' },
+  ];
+  const g = planGates(gates, ['scripts/run-counted.mjs'], SKILL, link);
+  assert.deepStrictEqual(g.gates.map((x) => x.cmd), [
+    gates[0].cmd, gates[1].cmd, gates[2].cmd, gates[3].cmd, gates[4].cmd,
+    'CI=1 harness run run-counted --kind bun -- bun test',
+    '(harness run run-counted --kind bun -- bun test)',
+  ]);
+  assert.deepStrictEqual(g.rewrites, [
+    { gate: 'env', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' },
+    { gate: 'sub', from: 'node ./scripts/run-counted.mjs', to: 'harness run run-counted' },
+  ]);
+  assert.deepStrictEqual(g.blocked, ['echo', 'data', 'loader', 'abs', 'link'].map((n) => `gate ${n} runs scripts/run-counted.mjs, a harness file migrate deletes${RUN_FIX('run-counted')}`));
+
+  // F-2 round 3: a redirection attached to the path neither hides the file from the rewrite nor from the block
+  const r = planGates([
+    { name: 'out', mode: 'always', cmd: 'node scripts/run-counted.mjs>owner-gate.log' },
+    { name: 'in', mode: 'always', cmd: 'wc -l <scripts/run-counted.mjs' },
+    { name: 'old', mode: 'always', cmd: 'node scripts/qzx-old.mjs>>owner-gate.log' },
+  ], ['scripts/qzx-old.mjs', 'scripts/run-counted.mjs'], SKILL, link);
+  assert.deepStrictEqual(r.gates.map((x) => x.cmd), ['harness run run-counted>owner-gate.log', 'wc -l <scripts/run-counted.mjs', 'node scripts/qzx-old.mjs>>owner-gate.log']);
+  assert.deepStrictEqual(r.rewrites, [{ gate: 'out', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' }]);
+  assert.deepStrictEqual(r.blocked, [
+    `gate in runs scripts/run-counted.mjs, a harness file migrate deletes${RUN_FIX('run-counted')}`,
+    `gate old runs scripts/qzx-old.mjs, a harness file migrate deletes${DROP_FIX}`,
+  ]);
+});
+
+const PRODUCT_GATE = 'move those to a product gate with a recounted --min, then run harness migrate again (T7)';
+// DEC-39: every block names the fix the install's own session applies
+const RUN_FIX = (x) => `: rewrite it on harness run ${x} or drop it, then run harness migrate again`;
+const DROP_FIX = ': drop it or rewrite it on a harness command, then run harness migrate again';
+// DEC-41: a gate that names a harness self-test drops only in the one plain form; any other form blocks
+const NOT_PLAIN = (n, names) => `gate ${n} names harness self-tests (${names}) outside the one form migrate drops (node --test <self-tests>, alone or after node scripts/run-counted.mjs --kind node --min <n> --): rewrite it to that form or move the self-tests out of it, then run harness migrate again (T7)`;
+
+test('planGates (DEC-37, DEC-41): a gate that runs only harness self-tests in the plain form is dropped; a mixed one or another form blocks', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-t7-')));
+  dirs.push(top);
+  const provided = ['scripts/lib/run-counted-core.mjs', 'scripts/lib/run-counted-core.test.mjs', 'scripts/lib/unit-step-core.test.mjs', 'scripts/run-counted.mjs'];
+  for (const p of provided) {
+    fs.mkdirSync(path.join(top, path.dirname(p)), { recursive: true });
+    fs.writeFileSync(path.join(top, p), '// copy\n');
+  }
+  const counted = '^COUNTED node [1-9][0-9]* passed';
+  const gates = [
+    { name: 'harness', mode: 'paths', cmd: 'node scripts/run-counted.mjs --kind node --min 9 -- node --test --test-reporter=tap scripts/lib/*.test.mjs', counted },
+    { name: 'core_test', mode: 'full', cmd: "node scripts/run-counted.mjs --kind node --min 3 -- node --test --test-reporter=tap './scripts/lib/run-counted-core.test.mjs'", counted },
+    { name: 'teed', mode: 'full', cmd: 'node --test scripts/lib/unit-step-core.test.mjs | tee .review-work/self.log' },
+    { name: 'mixed', mode: 'always', cmd: 'npm test && node --test scripts/lib/unit-step-core.test.mjs' },
+    { name: 'mixed_rc', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind vitest --min 5 -- npx vitest run && node scripts/run-counted.mjs --kind node -- node --test scripts/lib/*.test.mjs', counted: '^COUNTED vitest [1-9][0-9]* passed' },
+    { name: 'semi', mode: 'always', cmd: 'npm test; node --test scripts/lib/unit-step-core.test.mjs' },
+    { name: 'one', mode: 'always', cmd: 'node --test test/sum.test.mjs scripts/lib/unit-step-core.test.mjs' },
+    { name: 'setup', mode: 'always', cmd: 'CI=1 && cd . && node --test scripts/lib/unit-step-core.test.mjs' },
+    { name: 'product', mode: 'always', cmd: 'node --test test/sum.test.mjs' },
+  ];
+  const before = JSON.stringify(gates);
+  const g = planGates(gates, provided, SKILL, top);
+  assert.strictEqual(JSON.stringify(gates), before, 'the input is not changed');
+  assert.deepStrictEqual(g.drops, [
+    { gate: 'harness', part: null, files: 2, tests: 9 },
+    { gate: 'core_test', part: null, files: 1, tests: 3 },
+  ]);
+  // DEC-41: a pipe, an && list, a ; list and shell setup are not the plain form: blocked, never split
+  assert.deepStrictEqual(g.gates, gates.slice(2));
+  assert.deepStrictEqual(g.rewrites, []);
+  const unit = 'scripts/lib/unit-step-core.test.mjs';
+  assert.deepStrictEqual(g.blocked, [
+    NOT_PLAIN('teed', unit),
+    NOT_PLAIN('mixed', unit),
+    NOT_PLAIN('mixed_rc', 'scripts/lib/*.test.mjs'),
+    NOT_PLAIN('semi', unit),
+    `gate one runs harness self-tests and test files the manifest does not list in one command (test/sum.test.mjs): ${PRODUCT_GATE}`,
+    NOT_PLAIN('setup', unit),
+  ]);
+
+  // a glob that also matches files the manifest does not list runs both, and a glob does not split: blocked, those files named
+  for (const f of ['a', 'b', 'c', 'own-guard']) fs.writeFileSync(path.join(top, `scripts/lib/${f}.test.mjs`), '// the project\'s own test\n');
+  const k = planGates([gates[0], gates[8]], provided, SKILL, top);
+  assert.deepStrictEqual(k.drops, []);
+  assert.deepStrictEqual(k.blocked, [`gate harness runs harness self-tests and test files the manifest does not list through one glob scripts/lib/*.test.mjs (scripts/lib/a.test.mjs, scripts/lib/b.test.mjs, scripts/lib/c.test.mjs, scripts/lib/own-guard.test.mjs): ${PRODUCT_GATE}`]);
+  assert.deepStrictEqual(k.gates, [gates[0], gates[8]]);
+  // a glob that matches no provided copy is the product's own: kept as it is
+  const own = { name: 'own', mode: 'always', cmd: 'node --test scripts/lib/own-*.test.mjs' };
+  assert.deepStrictEqual(planGates([own], provided, SKILL, top), { gates: [own], rewrites: [], blocked: [], drops: [] });
+  // nothing provided: nothing dropped
+  assert.deepStrictEqual(planGates(gates, [], SKILL, top).drops, []);
+});
+
+test('planGates (DEC-38): a test file the manifest lists is a harness self-test too; DROP gives the files and the --min it ran', async () => {
+  const { planGates, dropLine } = await load('files-plan.mjs');
+  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-t7b-')));
+  dirs.push(top);
+  const provided = ['scripts/lib/run-counted-core.test.mjs', 'scripts/run-counted.mjs'];
+  const selfTests = ['scripts/lib/command-guard.test.mjs', 'scripts/lib/run-counted-core.test.mjs'];
+  for (const p of [...provided, 'scripts/lib/command-guard.test.mjs', 'scripts/lib/node-pins.test.mjs']) {
+    fs.mkdirSync(path.join(top, path.dirname(p)), { recursive: true });
+    fs.writeFileSync(path.join(top, p), '// a file\n');
+  }
+  const gates = [
+    { name: 'cg', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind node --min 1036 -- node --test --test-reporter=tap scripts/lib/command-guard.test.mjs' },
+    { name: 'pair', mode: 'full', cmd: 'node --test scripts/lib/command-guard.test.mjs ./scripts/lib/run-counted-core.test.mjs' },
+    { name: 'glob', mode: 'paths', cmd: 'node scripts/run-counted.mjs --kind node --min 900 -- node --test scripts/lib/*.test.mjs' },
+    { name: 'readers', mode: 'full', cmd: 'node --test scripts/lib/node-pins.test.mjs scripts/lib/command-guard.test.mjs' },
+    { name: 'mixed', mode: 'always', cmd: 'npm test && node scripts/run-counted.mjs --kind node --min=7 -- node --test scripts/lib/command-guard.test.mjs' },
+  ];
+  const g = planGates(gates, provided, SKILL, top, selfTests);
+  assert.deepStrictEqual(g.drops, [
+    { gate: 'cg', part: null, files: 1, tests: 1036 },
+    { gate: 'pair', part: null, files: 2, tests: null },
+  ]);
+  assert.deepStrictEqual(g.drops.map(dropLine), [
+    'MIGRATE gates DROP cg (harness self-test, T7): 1 test file, 1036 tests',
+    'MIGRATE gates DROP pair (harness self-test, T7): 2 test files, tests not counted',
+  ]);
+  assert.deepStrictEqual(g.gates, [gates[2], gates[3], gates[4]]);
+  assert.deepStrictEqual(g.blocked, [
+    `gate glob runs harness self-tests and test files the manifest does not list through one glob scripts/lib/*.test.mjs (scripts/lib/node-pins.test.mjs): ${PRODUCT_GATE}`,
+    `gate readers runs harness self-tests and test files the manifest does not list in one command (scripts/lib/node-pins.test.mjs): ${PRODUCT_GATE}`,
+    NOT_PLAIN('mixed', 'scripts/lib/command-guard.test.mjs'),
+  ]);
+  // a part drop from a plan made before DEC-41 still reads
+  assert.strictEqual(dropLine({ gate: 'm', part: 'node --test x.test.mjs', files: 1, tests: 7 }), 'MIGRATE gates DROP m part node --test x.test.mjs (harness self-test, T7): 1 test file, 7 tests');
+  // the unlisted file gone, the glob runs self-tests only
+  fs.rmSync(path.join(top, 'scripts/lib/node-pins.test.mjs'));
+  assert.deepStrictEqual(planGates([gates[2]], provided, SKILL, top, selfTests).drops, [{ gate: 'glob', part: null, files: 2, tests: 900 }]);
+  // without the listed tests only the provided copies count: the command-guard suite is the product's
+  const p = planGates([gates[0]], provided, SKILL, top);
+  assert.deepStrictEqual([p.drops, p.gates.map((x) => x.cmd)], [[], ['harness run run-counted --kind node --min 1036 -- node --test --test-reporter=tap scripts/lib/command-guard.test.mjs']]);
+  // a drop from a plan made before the counts reads as before
+  assert.strictEqual(dropLine({ gate: 'x', part: null }), 'MIGRATE gates DROP x (harness self-test, T7)');
+});
+
+test('planGates (DEC-38 round 1, DEC-41): a pipe, sh -c, a variable and a cd block; an extension glob and a directory are named; a quoted --min counts (F-22, F-23, F-24, F-30)', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-r1-')));
+  dirs.push(top);
+  const selfTests = ['scripts/lib/self.test.mjs'];
+  for (const p of ['scripts/lib/self.test.mjs', 'test/sum.test.mjs', 'product-runner.mjs', 'packages/app/scripts/lib/self.test.mjs', 'packages/app/scripts/lib/other.test.mjs', 'packages/app/extra.test.mjs']) {
+    fs.mkdirSync(path.join(top, path.dirname(p)), { recursive: true });
+    fs.writeFileSync(path.join(top, p), '// a file\n');
+  }
+  const S = 'node --test scripts/lib/self.test.mjs';
+  const gates = [
+    { name: 'pipe_product', mode: 'always', cmd: `node product-runner.mjs | ${S}` },
+    { name: 'pipe_filter', mode: 'always', cmd: `${S} 2>&1 | tail -5` },
+    { name: 'wrap_mixed', mode: 'always', cmd: `sh -c 'node product-runner.mjs; ${S}'` },
+    { name: 'wrap_self', mode: 'always', cmd: `bash -c '${S}'` },
+    { name: 'ext_glob', mode: 'always', cmd: `${S} test/*.test.*` },
+    { name: 'dir', mode: 'always', cmd: `${S} test/` },
+    { name: 'var', mode: 'always', cmd: `${S} "$EXTRA"` },
+    { name: 'cd_app', mode: 'always', cmd: 'cd packages/app && node --test scripts/lib/*.test.mjs && node --test extra.test.mjs' },
+    { name: 'cd_back', mode: 'always', cmd: 'cd packages/app && node --test ../../scripts/lib/self.test.mjs && pnpm test' },
+    { name: 'cd_var', mode: 'always', cmd: `cd "$APP" && ${S}` },
+    { name: 'quoted_min', mode: 'always', cmd: `node scripts/run-counted.mjs --kind node --min "3" -- ${S}` },
+    { name: 'own_ext_glob', mode: 'always', cmd: 'node --test scripts/lib/*.test.*' },
+  ];
+  const g = planGates(gates, [], null, top, selfTests);
+  assert.deepStrictEqual(g.drops, [
+    { gate: 'quoted_min', part: null, files: 1, tests: 3 },
+    { gate: 'own_ext_glob', part: null, files: 1, tests: null },
+  ]);
+  const one = (n, what) => `gate ${n} runs harness self-tests and test files the manifest does not list in one command (${what}): ${PRODUCT_GATE}`;
+  const self = 'scripts/lib/self.test.mjs';
+  assert.deepStrictEqual(g.blocked, [
+    NOT_PLAIN('pipe_product', self),
+    NOT_PLAIN('pipe_filter', self),
+    NOT_PLAIN('wrap_mixed', self),
+    NOT_PLAIN('wrap_self', self),
+    one('ext_glob', 'test/*.test.*'),
+    one('dir', 'test/'),
+    NOT_PLAIN('var', self),
+    NOT_PLAIN('cd_app', 'scripts/lib/*.test.mjs'),
+    NOT_PLAIN('cd_back', '../../scripts/lib/self.test.mjs'),
+    NOT_PLAIN('cd_var', self),
+  ]);
+  const by = Object.fromEntries(gates.map((x) => [x.name, x]));
+  assert.deepStrictEqual(g.gates, gates.filter((x) => x.name !== 'quoted_min' && x.name !== 'own_ext_glob'));
+  assert.strictEqual(by.dir.cmd, `${S} test/`);
+  // an unlisted file the extension glob also matches blocks it
+  fs.writeFileSync(path.join(top, 'scripts/lib/own.test.ts'), '// the project\'s own test\n');
+  assert.deepStrictEqual(planGates([by.own_ext_glob], [], null, top, selfTests).blocked, [
+    `gate own_ext_glob runs harness self-tests and test files the manifest does not list through one glob scripts/lib/*.test.* (scripts/lib/own.test.ts): ${PRODUCT_GATE}`,
+  ]);
+});
+
+test('planGates (DEC-41): only the plain form drops; a cd through a symlink, a directory operand, a product script, env -C, a loader, a symlinked operand and a brace block (F-24, F-35, F-36, F-37)', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-dec41-')));
+  dirs.push(top);
+  const selfTests = ['scripts/lib/self.test.mjs', 'scripts/lib/two.test.mjs'];
+  for (const p of [...selfTests, 'scripts/run-counted.mjs', 'product-runner.mjs', 'setup.mjs', 'test/self.test.mjs', 'test/a.test.mjs', 'packages/app/scripts/lib/self.test.mjs']) {
+    fs.mkdirSync(path.join(top, path.dirname(p)), { recursive: true });
+    fs.writeFileSync(path.join(top, p), '// a file\n');
+  }
+  fs.symlinkSync('packages/app', path.join(top, 'app'));
+  fs.mkdirSync(path.join(top, 'links'));
+  fs.symlinkSync('../scripts/lib/self.test.mjs', path.join(top, 'links/self.test.mjs'));
+  const S = 'scripts/lib/self.test.mjs';
+  const gates = [
+    { name: 'env_plain', mode: 'full', cmd: `CI=1 TZ=UTC node --test --test-reporter=tap --test-concurrency 1 ${S} ./scripts/lib/two.test.mjs` },
+    { name: 'rc_eq', mode: 'full', cmd: "node ./scripts/run-counted.mjs --kind=node --min=12 -- node --test 'scripts/lib/*.test.mjs'" },
+    { name: 'symlink_cd', mode: 'full', cmd: 'cd app && node --test ../scripts/lib/self.test.mjs' },
+    { name: 'dir_arg', mode: 'full', cmd: `node --test ${S} test` },
+    { name: 'product_script', mode: 'full', cmd: `node product-runner.mjs ${S}` },
+    { name: 'env_c', mode: 'full', cmd: `env -C packages/app node --test ${S}` },
+    { name: 'loader', mode: 'full', cmd: `node --import ./setup.mjs --test ${S}` },
+    { name: 'rc_bun', mode: 'full', cmd: `node scripts/run-counted.mjs --kind bun --min 3 -- bun test ${S}` },
+    { name: 'dir_glob', mode: 'full', cmd: 'node --test scripts/*/self.test.mjs' },
+    { name: 'link_operand', mode: 'full', cmd: 'node --test links/self.test.mjs' },
+    { name: 'brace', mode: 'full', cmd: 'node --test scripts/lib/{self,two}.test.mjs' },
+    { name: 'same_name', mode: 'full', cmd: 'node --test test/self.test.mjs test/a.test.mjs' },
+    { name: 'lint', mode: 'full', cmd: 'eslint scripts && npm test' },
+  ];
+  const g = planGates(gates, [], null, top, selfTests);
+  assert.deepStrictEqual(g.drops, [
+    { gate: 'env_plain', part: null, files: 2, tests: null },
+    { gate: 'rc_eq', part: null, files: 2, tests: 12 },
+  ]);
+  assert.deepStrictEqual(g.blocked, [
+    NOT_PLAIN('symlink_cd', '../scripts/lib/self.test.mjs'),
+    `gate dir_arg runs harness self-tests and test files the manifest does not list in one command (test): ${PRODUCT_GATE}`,
+    NOT_PLAIN('product_script', S),
+    NOT_PLAIN('env_c', S),
+    NOT_PLAIN('loader', S),
+    NOT_PLAIN('rc_bun', S),
+    NOT_PLAIN('dir_glob', 'scripts/*/self.test.mjs'),
+    NOT_PLAIN('link_operand', 'links/self.test.mjs'),
+    NOT_PLAIN('brace', 'scripts/lib/{self,two}.test.mjs'),
+  ]);
+  // a test file of the same name elsewhere, and a gate that names no self-test, stay as they are
+  assert.deepStrictEqual(g.gates, gates.slice(2));
+});
+
+test('planGates (DEC-41 round 3): env assignments of the fixed names only; every file a glob matches is no symlink (F-40, F-41)', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-r3-')));
+  dirs.push(top);
+  const selfTests = ['scripts/lib/self.test.mjs', 'scripts/lib/two.test.mjs'];
+  for (const p of ['scripts/lib/self.test.mjs', 'product-setup.mjs', 'shared/suite.test.mjs']) {
+    fs.mkdirSync(path.join(top, path.dirname(p)), { recursive: true });
+    fs.writeFileSync(path.join(top, p), '// a file\n');
+  }
+  // a listed self-test replaced by a link to a product suite (F-41)
+  fs.symlinkSync('../../shared/suite.test.mjs', path.join(top, 'scripts/lib/two.test.mjs'));
+  const S = 'scripts/lib/self.test.mjs';
+  const gates = [
+    { name: 'safe_env', mode: 'full', cmd: `NO_COLOR=1 FORCE_COLOR=0 CI=true TZ=UTC LANG=C LC_ALL=C TERM=dumb node --test ${S}` },
+    { name: 'node_options', mode: 'full', cmd: `NODE_OPTIONS=--import=./product-setup.mjs node scripts/run-counted.mjs --kind node --min 2 -- node --test --test-reporter=tap ${S}` },
+    { name: 'node_path', mode: 'full', cmd: `NODE_PATH=shared node --test ${S}` },
+    { name: 'path', mode: 'full', cmd: `PATH=./bin:/usr/bin node --test ${S}` },
+    { name: 'other_env', mode: 'full', cmd: `DATABASE_URL=x node --test ${S}` },
+    { name: 'linked_match', mode: 'full', cmd: 'node --test scripts/lib/*.test.mjs' },
+  ];
+  const g = planGates(gates, [], null, top, selfTests);
+  assert.deepStrictEqual(g.drops, [{ gate: 'safe_env', part: null, files: 1, tests: null }]);
+  assert.deepStrictEqual(g.blocked, [
+    NOT_PLAIN('node_options', S),
+    NOT_PLAIN('node_path', S),
+    NOT_PLAIN('path', S),
+    NOT_PLAIN('other_env', S),
+    NOT_PLAIN('linked_match', 'scripts/lib/*.test.mjs'),
+  ]);
+  assert.deepStrictEqual(g.gates, gates.slice(1));
+  // the link gone, the glob drops again
+  fs.rmSync(path.join(top, 'scripts/lib/two.test.mjs'));
+  fs.writeFileSync(path.join(top, 'scripts/lib/two.test.mjs'), '// a file\n');
+  assert.deepStrictEqual(planGates([gates[5]], [], null, top, selfTests).drops, [{ gate: 'linked_match', part: null, files: 2, tests: null }]);
+});
+
+test('planGates (DEC-39): an env prefix with a quoted value or a variable still takes the harness run rewrite; a command substitution blocks', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const provided = ['scripts/run-counted.mjs'];
+  const gates = [
+    { name: 'test', mode: 'full', cmd: 'test -n "$X" || { echo "X is not set" >&2; exit 1; }; A="$X" B=1 node scripts/run-counted.mjs --kind vitest --min 603 -- pnpm -s test' },
+    { name: 'single', mode: 'full', cmd: "A='x y' B=${Y} C=$Z node scripts/run-counted.mjs --kind node -- npm test" },
+    { name: 'subst', mode: 'full', cmd: 'A="$(date)" node scripts/run-counted.mjs --kind node -- npm test' },
+    { name: 'tick', mode: 'full', cmd: 'A=`date` node scripts/run-counted.mjs --kind node -- npm test' },
+  ];
+  const g = planGates(gates, provided, SKILL, null);
+  assert.deepStrictEqual(g.gates.map((x) => x.cmd), [
+    'test -n "$X" || { echo "X is not set" >&2; exit 1; }; A="$X" B=1 harness run run-counted --kind vitest --min 603 -- pnpm -s test',
+    "A='x y' B=${Y} C=$Z harness run run-counted --kind node -- npm test",
+    gates[2].cmd,
+    gates[3].cmd,
+  ]);
+  assert.deepStrictEqual(g.rewrites, [
+    { gate: 'test', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' },
+    { gate: 'single', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' },
+  ]);
+  assert.deepStrictEqual(g.blocked, [
+    `gate subst runs scripts/run-counted.mjs, a harness file migrate deletes${RUN_FIX('run-counted')}`,
+    `gate tick runs scripts/run-counted.mjs, a harness file migrate deletes${RUN_FIX('run-counted')}`,
+  ]);
+});
+
+// DEC-28: an install's REPORTS copy of harness-due-core, its retro and sweep lines bound as given.
+const DROP_LINE = 'MIGRATE bindings OK harness-due-core.REPORTS.retro dropped (DEC-28: retro digests are not committed)';
+function dueInstall(tpl, { retro, sweep }) {
+  return makeInstall(tpl, { extra: [{ path: 'scripts/lib/harness-due-core.mjs', template: DUE, edit: (t) => {
+    let out = t;
+    if (retro) out = once(out, "  retro: 'docs/harness/reports/retro-<week>.md',", `  retro: '${retro}',`);
+    if (sweep) out = once(out, "  sweep: 'docs/harness/reports/sweep-<date>.md',", `  sweep: '${sweep}',`);
+    return out;
+  } }] });
+}
+async function runtimeReports() {
+  const { extractBindings } = await load('extract.mjs');
+  const text = fs.readFileSync(path.join(SKILL, DUE), 'utf8');
+  const r = extractBindings(text, { kind: 'js', module: 'harness-due-core' }).values.REPORTS;
+  assert.ok(r && typeof r === 'object' && 'retro' in r, 'the runtime REPORTS has a retro key');
+  return JSON.parse(JSON.stringify(r));
+}
+
+test('DEC-28: a carried REPORTS drops its retro path and keeps the custom sweep', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const { extractBindings } = await load('extract.mjs');
+  const old = extractBindings(tpl[DUE], { kind: 'js' }).values.REPORTS;
+  const top = dueInstall(tpl, { retro: 'qzx/retro-<week>.md', sweep: 'qzx/sweep-<date>.md' });
+  const p = await plan(top);
+  assert.deepStrictEqual(p.dropped, [{ module: 'harness-due-core', name: 'REPORTS', key: 'retro', was: 'qzx/retro-<week>.md' }]);
+  assert.deepStrictEqual(p.harnessJson.bindings['harness-due-core'].REPORTS, { ...old, sweep: 'qzx/sweep-<date>.md', retro: null });
+  assert.strictEqual(find(p.carried, 'harness-due-core', 'REPORTS').value.retro, null);
+  const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.ok(r.lines.includes(DROP_LINE), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => l.includes('DIFF') && l.includes('REPORTS')), r.lines.join('\n'));
+  assert.strictEqual(r.ready, true);
+});
+
+test('DEC-28: a REPORTS that differs only in retro is the runtime default after the drop, or carried with retro null', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const runtime = await runtimeReports();
+  const top = dueInstall(tpl, { retro: 'qzx/retro-<week>.md' });
+  const p = await plan(top);
+  assert.deepStrictEqual(p.dropped.map((d) => [d.module, d.name, d.key, d.was]), [['harness-due-core', 'REPORTS', 'retro', 'qzx/retro-<week>.md']]);
+  const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.ok(r.lines.includes(DROP_LINE), r.lines.join('\n'));
+  const expected = { ...runtime, retro: null };
+  const inJson = p.harnessJson.bindings && p.harnessJson.bindings['harness-due-core'] && p.harnessJson.bindings['harness-due-core'].REPORTS;
+  if (JSON.stringify(expected) === JSON.stringify(runtime)) {
+    assert.strictEqual(inJson, undefined, JSON.stringify(p.harnessJson));
+    assert.strictEqual(find(p.defaults, 'harness-due-core', 'REPORTS').reason, 'equals the runtime default after DEC-28');
+  } else {
+    assert.deepStrictEqual(inJson, expected);
+  }
+});
+
+test('the gates are carried whole when one gate line changed', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const a = { name: 'qzxlint', mode: 'always', cmd: 'qzx-lint --all' };
+  const b = { name: 'qzxtest', mode: 'full', cmd: 'qzx-test --all', counted: '^COUNTED qzx [1-9][0-9]* passed' };
+  const history = await historyWith(tpl, 'templates/run-gates.sh', (e) => { e.gates = [a, b]; });
+  const withGates = (cmdB) => ({ 'templates/run-gates.sh': (t) => once(t, '\n# <<< harness:gates\n',
+    `\ngate qzxlint always 'qzx-lint --all'\ngate_counted qzxtest full '${b.counted}' '${cmdB}'\n# <<< harness:gates\n`) });
+  const same = await plan(makeInstall(tpl, { edit: withGates('qzx-test --all') }), { history });
+  assert.strictEqual(find(same.defaults, 'run-gates', 'gates').reason, 'install-time default');
+  assert.strictEqual(same.harnessJson.gates, undefined);
+  const changed = await plan(makeInstall(tpl, { edit: withGates('qzx-test --all --bail') }), { history });
+  const g = find(changed.carried, 'run-gates', 'gates');
+  assert.strictEqual(g.field, 'gates');
+  assert.deepStrictEqual(changed.harnessJson.gates, [a, { ...b, cmd: 'qzx-test --all --bail' }]);
+  assert.deepStrictEqual(Object.keys(changed.harnessJson), ['schema', 'project', 'home', 'runtime', 'gates']);
+});
+
+test('existing wins field by field; a different carried value is listed', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const top = makeInstall(tpl, { edit: {
+    'templates/harness-guard.sh': (t) => once(t, ID_DEFAULT, "ID_PATTERN='QZX-[0-9]+'"),
+    'templates/scripts/lib/unit-step-core.mjs': (t) => once(t, "export const STEPS_DIR = 'docs/plans';", "export const STEPS_DIR = 'qzx/unit-steps';"),
+  } });
+  const existing = { schema: 1, project: 'shop', home: 'server', runtime: 'current', idPattern: 'QZE-[0-9]+', dirs: { plans: 'qze/plans' }, bindings: { 'context-budget': { WARN: 123457 } } };
+  const p = await plan(top, { existing });
+  assert.deepStrictEqual(p.keptExisting, [{ module: 'harness-guard', name: 'ID_PATTERN', field: 'idPattern', value: 'QZX-[0-9]+', existing: 'QZE-[0-9]+' }]);
+  assert.deepStrictEqual(p.harnessJson, {
+    schema: 1, project: 'shop', home: 'server', runtime: 'current', idPattern: 'QZE-[0-9]+',
+    dirs: { steps: 'qzx/unit-steps', plans: 'qze/plans' }, bindings: { 'context-budget': { WARN: 123457 } },
+  });
+  const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: p, files: null });
+  assert.ok(r.lines.includes('MIGRATE bindings DIFF harness-guard.ID_PATTERN kept existing idPattern "QZE-[0-9]+", the old install had "QZX-[0-9]+"'), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => l.includes('carry harness-guard.ID_PATTERN')));
+  assert.ok(r.lines.includes('MIGRATE bindings OK carry unit-step-core.STEPS_DIR -> dirs.steps'));
+});
+
+test('harness.json over 150 lines pretty-printed blocks; validate errors block', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const many = Array.from({ length: 40 }, (_, i) => `gate qzx${i} always 'qzx-check ${i}'`).join('\n');
+  const p = await plan(makeInstall(tpl, { edit: { 'templates/run-gates.sh': (t) => once(t, '\n# <<< harness:gates\n', `\n${many}\n# <<< harness:gates\n`) } }));
+  assert.strictEqual(p.harnessJson.gates.length, 40);
+  assert.ok(JSON.stringify(p.harnessJson, null, 2).split('\n').length > 150);
+  assert.ok(p.blocked.some((b) => /^bindings-size \d+ lines; largest: gates \d+ lines, /.test(b)), p.blocked.join('\n'));
+  const small = await plan(makeInstall(tpl), { validate: (obj) => (obj.schema === 1 ? ['qzx: rejected'] : []) });
+  assert.deepStrictEqual(small.blocked, ['harness.json: qzx: rejected']);
+});
+
+test('a json template file edited after install, and a missing file, are listed', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const top = makeInstall(tpl, {
+    files: [{ path: '.agents/harness-models.json', template: 'templates/harness-models.json', text: '{"hosts": {}, "qzx": 1}\n', sha256: sha256('{"hosts": {}, "qzx": 0}\n') }],
+    extra: [{ path: '.githooks/pre-merge-commit', template: 'templates/harness-guard.sh' }],
+  });
+  fs.rmSync(path.join(top, '.githooks', 'pre-merge-commit'));
+  const p = await plan(top);
+  assert.deepStrictEqual(p.edited, [{ path: '.agents/harness-models.json', template: 'templates/harness-models.json' }]);
+  assert.deepStrictEqual(p.missing, [{ path: '.githooks/pre-merge-commit', template: 'templates/harness-guard.sh' }]);
+  assert.deepStrictEqual(p.blocked, []);
+});
+
+test('formatPlan: files null, a 05b-shaped files plan, and no manifest', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const top = makeInstall(tpl, { edit: { 'templates/harness-guard.sh': (t) => once(t, ID_DEFAULT, "ID_PATTERN='QZX-[0-9]+'") } });
+  const p = await plan(top);
+  const man = readManifest(top);
+  const head = ['MIGRATE manifest OK 5 entries skill 12', 'MIGRATE bindings OK carry harness-guard.ID_PATTERN -> idPattern'];
+  const plain = formatPlan({ manifest: man, bindings: p, files: null });
+  assert.deepStrictEqual(plain, { lines: [...head, 'MIGRATE files SKIP not built', 'MIGRATE READY'], ready: true, reason: null });
+
+  const files = {
+    hooksPath: '.githooks',
+    provided: ['.githooks/pre-commit', 'scripts/run-gates.sh', 'scripts/lib/unit-step-core.mjs'],
+    missing: ['scripts/lib/qzx-core.mjs'],
+    kept: ['AGENTS.md', 'docs/units/QZX-1.state.md'],
+    ownHooks: [{ name: 'commit-msg', path: '.githooks/commit-msg', stubPath: true, movesTo: '.githooks/commit-msg.local',
+      fullSuite: [{ line: 20, cmd: 'bun test --bail' }], guardCalls: [{ line: 5, cmd: 'sh .githooks/harness-guard.sh' }] },
+    { name: 'qzx-tool', path: '.githooks/qzx-tool', stubPath: false, movesTo: null, fullSuite: [], guardCalls: [] }],
+    settings: { remove: [{ file: '.claude/settings.json', event: 'PreToolUse', command: 'a' }, { file: '.claude/settings.json', event: 'Stop', command: 'b' }], keep: [{ file: '.claude/settings.json', event: 'PostToolUse', command: 'c' }] },
+    grants: [{ file: 'docs/units/QZX-1.state.md', line: 14, text: 'Grant: merge when green', action: 'REWRITE' }, { file: 'docs/units/QZX-2.state.md', line: 9, text: 'Grant: the owner merges', action: 'KEEP' }],
+    heldRows: [{ unit: 'QZX-1', branch: 'task/qzx-1', stateFile: 'docs/units/QZX-1.state.md', grant: 'Grant: merge when green' }],
+    gitignore: { file: '.gitignore', hasDaily: false },
+    blocked: ['held row QZX-3 has no state file'],
+  };
+  const r = formatPlan({ manifest: man, bindings: p, files });
+  assert.deepStrictEqual(r.lines, [
+    ...head,
+    'MIGRATE files DIFF scripts/lib/qzx-core.mjs missing',
+    'MIGRATE hooks DIFF commit-msg guard call at line 5: sh .githooks/harness-guard.sh',
+    'MIGRATE files OK delete 3 keep 2',
+    'MIGRATE hooks OK commit-msg moves .githooks/commit-msg -> .githooks/commit-msg.local',
+    'MIGRATE hooks OK commit-msg full suite at line 20: bun test --bail',
+    'MIGRATE hooks OK qzx-tool stays at .githooks/qzx-tool',
+    'MIGRATE settings OK remove 2 keep 1',
+    'MIGRATE grants REWRITE docs/units/QZX-1.state.md:14',
+    'MIGRATE grants KEEP docs/units/QZX-2.state.md:9',
+    'MIGRATE gitignore OK add .agents/harness/daily/',
+    'MIGRATE files FAIL held row QZX-3 has no state file',
+    'MIGRATE BLOCKED held row QZX-3 has no state file',
+  ]);
+  assert.strictEqual(r.ready, false);
+  assert.strictEqual(r.reason, 'held row QZX-3 has no state file');
+  const ok = formatPlan({ manifest: man, bindings: p, files: { ...files, blocked: [], gitignore: { file: '.gitignore', hasDaily: true } } });
+  assert.strictEqual(ok.lines[ok.lines.length - 2], 'MIGRATE gitignore OK present');
+  assert.strictEqual(ok.lines[ok.lines.length - 1], 'MIGRATE READY');
+  assert.doesNotThrow(() => JSON.parse(JSON.stringify({ lines: r.lines, ready: r.ready, plan: p })), 'plain data');
+
+  assert.deepStrictEqual(formatPlan({ manifest: null, bindings: null, files: null, harnessJson: { schema: 1 } }), { lines: ['MIGRATE READY nothing to do'], ready: true, reason: null });
+  assert.deepStrictEqual(formatPlan({ manifest: null, bindings: null, files: null }), { lines: ['MIGRATE BLOCKED no harness install found'], ready: false, reason: 'no harness install found' });
+});
+
+test('planBindings and formatPlan write nothing', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const top = makeInstall(tpl, { edit: {
+    'templates/harness-guard.sh': (t) => once(t, ID_DEFAULT, "ID_PATTERN='QZX-[0-9]+'"),
+    'templates/session-resume.mjs': (t) => once(t, "export const REGISTRY = '.claude/registry.md';", 'export const REGISTRY = process.cwd();'),
+  } });
+  const snapshot = (dir) => {
+    const out = [];
+    const walk = (d) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+        const f = path.join(d, e.name);
+        const st = fs.statSync(f);
+        out.push([path.relative(dir, f), e.isDirectory() ? 'dir' : sha256(fs.readFileSync(f)), st.mtimeMs, st.mode]);
+        if (e.isDirectory()) walk(f);
+      }
+    };
+    walk(dir);
+    return out;
+  };
+  const before = snapshot(top);
+  const skillBefore = snapshot(path.join(SKILL, 'runtime', 'migrate'));
+  const p = await plan(top, { existing: { registry: 'qzx/registry.md' } });
+  formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.deepStrictEqual(snapshot(top), before);
+  assert.deepStrictEqual(snapshot(path.join(SKILL, 'runtime', 'migrate')).filter(([f]) => !/files-plan|harness-migrate-files/.test(f)),
+    skillBefore.filter(([f]) => !/files-plan|harness-migrate-files/.test(f)));
+});
+
+// Fix round 3: the models file, unit-stack's function names, the size block.
+const modelsInstall = (tpl, text) => makeInstall(tpl, { files: [{ path: '.agents/harness-models.json', template: MODELS, text }] });
+const runtimeModels = () => JSON.parse(fs.readFileSync(path.join(SKILL, MODELS), 'utf8')).hosts;
+const loader = () => import(pathToFileURL(path.join(SKILL, 'templates', 'scripts', 'lib', 'bindings.mjs')).href);
+
+test('models: a file equal to the runtime hosts carries nothing', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const top = modelsInstall(tpl, fs.readFileSync(path.join(SKILL, MODELS), 'utf8'));
+  const p = await plan(top);
+  assert.deepStrictEqual([p.models, p.modelsRetired, p.unparsed, p.blocked, p.edited], [[], [], [], [], []]);
+  assert.strictEqual(p.harnessJson.models, undefined);
+  const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.ok(!r.lines.some((l) => l.includes('models')), r.lines.join('\n'));
+  assert.strictEqual(r.ready, true);
+});
+
+test('models: a changed choice is carried, an old key is retired, a missing host gives no line', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const { validateBindings } = await loader();
+  const main = { model: 'claude-opus-5-5', effort: 'high' };
+  const runtime = runtimeModels();
+  assert.notDeepStrictEqual(runtime.claude.main, main, 'the runtime claude.main differs');
+  const top = modelsInstall(tpl, `${JSON.stringify({ schema: 1, hosts: { claude: { main, second_model: 'qzx-second' } } }, null, 2)}\n`);
+  const p = await plan(top, { validate: validateBindings });
+  assert.deepStrictEqual(p.harnessJson.models, { claude: { main } });
+  assert.deepStrictEqual(p.models, [{ host: 'claude', key: 'main', value: main, runtime: runtime.claude.main }]);
+  assert.deepStrictEqual(p.modelsRetired, [{ host: 'claude', key: 'second_model', value: 'qzx-second' }]);
+  assert.deepStrictEqual(p.blocked, []);
+  const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.deepStrictEqual(r.lines.filter((l) => l.includes('models')), [
+    `MIGRATE bindings DIFF models.claude.main ${JSON.stringify(main)} -> carried to harness.json (host.json default ${JSON.stringify(runtime.claude.main)})`,
+    'MIGRATE bindings DIFF models.claude.second_model retired, not carried: "qzx-second"',
+  ]);
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+  assert.deepStrictEqual(Object.keys(p.harnessJson), ['schema', 'project', 'home', 'runtime', 'models']);
+});
+
+test('models: an unparsable file blocks with an unparsed line; accept resolves it', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const top = modelsInstall(tpl, '{ not json\n');
+  const p = await plan(top);
+  assert.deepStrictEqual(p.unparsed.map((u) => [u.path, u.resolved]), [['.agents/harness-models.json', null]]);
+  assert.strictEqual(p.blocked.length, 1);
+  assert.match(p.blocked[0], /^unparsed harness-models\.hosts at \.agents\/harness-models\.json: /);
+  const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.ok(r.lines.includes(`MIGRATE bindings FAIL ${p.blocked[0]}`), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${p.blocked[0]}`);
+  assert.deepStrictEqual((await plan(top, { accept: ['harness-models.hosts'] })).blocked, []);
+  const noHosts = await plan(modelsInstall(tpl, '{"schema": 1}\n'));
+  assert.match(noHosts.blocked[0], /^unparsed harness-models\.hosts at \.agents\/harness-models\.json: no hosts object$/);
+});
+
+test('unit-stack: a stack_* body is bound as UPPER_SNAKE and the loader takes it', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const { validateBindings } = await loader();
+  const body = '  qzx-stack up --slot "$UNIT_SLOT"';
+  const top = makeInstall(tpl, { extra: [{ path: 'scripts/unit-stack.sh', template: STACK, edit: (t) => once(t,
+    '  echo "unit-stack: stack_up is not bound - edit the [B] block of scripts/unit-stack.sh" >&2\n  return 1\n}\n# Remove',
+    `${body}\n}\n# Remove`) }] });
+  const p = await plan(top, { validate: validateBindings });
+  assert.deepStrictEqual(p.harnessJson.bindings, { 'unit-stack': { STACK_UP: body } });
+  assert.deepStrictEqual(validateBindings(p.harnessJson), []);
+  assert.deepStrictEqual(p.blocked, []);
+  const keys = [];
+  const walk = (v) => { if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { keys.push(k); walk(x); } };
+  walk(p.harnessJson);
+  assert.ok(!keys.some((k) => /^(slot_vars|stack_up|stack_down|stack_healthy|slot_env|stack_serves)$/.test(k)), keys.join(' '));
+  const up = find(p.carried, 'unit-stack', 'STACK_UP');
+  assert.deepStrictEqual([up.field, up.value], ['bindings.unit-stack.STACK_UP', body]);
+  assert.ok(fs.readFileSync(path.join(top, up.path), 'utf8').split('\n')[up.line - 1].startsWith('stack_up()'));
+  assert.ok(find(p.defaults, 'unit-stack', 'STACK_DOWN'));
+  assert.ok(!p.defaults.some((d) => d.module === 'unit-stack' && /^[a-z]/.test(d.name)), JSON.stringify(p.defaults));
+  const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.ok(r.lines.includes('MIGRATE bindings OK carry unit-stack.STACK_UP -> bindings.unit-stack.STACK_UP'), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+});
+
+test('over budget: bindings-size names the largest items and nothing is trimmed', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const many = Array.from({ length: 40 }, (_, i) => `gate qzx${i} always 'qzx-check ${i}'`).join('\n');
+  const top = makeInstall(tpl, {
+    edit: {
+      'templates/run-gates.sh': (t) => once(t, '\n# <<< harness:gates\n', `\n${many}\n# <<< harness:gates\n`),
+      'templates/harness-guard.sh': (t) => once(t, ID_DEFAULT, "ID_PATTERN='QZX-[0-9]+'"),
+    },
+    extra: [{ path: 'scripts/lib/harness-due-core.mjs', template: DUE,
+      edit: (t) => once(t, "  sweep: 'docs/harness/reports/sweep-<date>.md',", "  sweep: 'qzx/sweep-<date>.md',") }],
+  });
+  const p = await plan(top);
+  const lines = (v) => JSON.stringify(v, null, 2).split('\n').length;
+  const n = lines(p.harnessJson);
+  assert.ok(n > 150);
+  assert.strictEqual(p.harnessJson.gates.length, 40, 'not trimmed');
+  assert.strictEqual(p.harnessJson.idPattern, 'QZX-[0-9]+');
+  const reports = p.harnessJson.bindings['harness-due-core'].REPORTS;
+  const want = `bindings-size ${n} lines; largest: gates ${lines(p.harnessJson.gates)} lines, bindings.harness-due-core.REPORTS ${lines(reports)} lines, home 1 lines`;
+  assert.deepStrictEqual(p.blocked, [want]);
+  const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${want}`);
+  assert.strictEqual(r.reason, want);
+});

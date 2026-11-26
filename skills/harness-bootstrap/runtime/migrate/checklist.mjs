@@ -1,0 +1,119 @@
+// harness-bootstrap migrate: the judgment-half checklist (DEC-3) `harness migrate --apply` prints after a
+// clean apply. Each line is `MIGRATE checklist <item>`: what the session itself still has to read, fold or
+// shrink by hand. It only reads files under top.
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { OWN_AGENTS } from '../install/copy.mjs';
+
+export const PAGE = '.agents/skills/task-runner/SKILL.md';
+export const PROCESS = '.agents/skills/task-runner/process.md';
+export const PAGE_MAX_LINES = 80;
+const RUNNER_REF = '$HARNESS_HOME/runtime/current/reference/runner.md';
+const BEGIN = /<!--\s*harness:begin\s+(\S+)\s*-->/;
+// The AGENTS.md blocks v14 keeps (R1); every other `harness:begin` block gives way to the pointer block.
+export const AGENTS_KEEP = ['rules', 'policy', 'risk-map', 'merge', 'pointer', 'earned'];
+// The pointer block (R2, PROPOSED): its markers, and the paths the text between them names.
+export const POINTER_BLOCK = {
+  id: 'pointer',
+  begin: '<!-- harness:begin pointer -->',
+  end: '<!-- harness:end pointer -->',
+  names: [PAGE, 'reference/runner.md'],
+};
+
+const one = (s) => String(s).replace(/\r?\n/g, '\\n');
+const list = (v) => (Array.isArray(v) ? v : []);
+const at = (path, line) => (line ? `${path}:${line}` : path);
+
+function readText(file) {
+  try {
+    return readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+  } catch {
+    return null;
+  }
+}
+
+function isFile(file) {
+  try {
+    return lstatSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** The number of lines of a text: a final newline ends the last line, it does not start one. */
+export const lineCount = (text) => (text === '' ? 0 : text.replace(/\n$/, '').split('\n').length);
+
+/**
+ * The checklist lines for the session's judgment half, in DEC-3's order. `plan` is the apply plan
+ * ({bindings, files, ...}), `snapshotDir` the snapshot (holding `old/`), `runtimeDir` the runtime copy.
+ */
+export function checklist({ plan, top, snapshotDir, runtimeDir } = {}) {
+  const b = (plan && plan.bindings) || {};
+  const lines = [];
+  const item = (text) => lines.push(`MIGRATE checklist ${one(text)}`);
+  const old = (path) => join(snapshotDir, 'old', ...String(path).split('/'));
+
+  // the project page (DEC-26)
+  const page = readText(join(top, PAGE));
+  const content = `the plan file, the ids, the product rules and one pointer to ${RUNNER_REF}`;
+  if (page === null) item(`page ${PAGE} missing: write it, at most ${PAGE_MAX_LINES} lines: ${content}`);
+  else item(`page ${PAGE} ${lineCount(page)} lines: shrink it in place to at most ${PAGE_MAX_LINES} lines: ${content}`);
+
+  if (isFile(join(top, PROCESS))) item(`${PROCESS}: fold it into the page`);
+
+  const agents = readText(join(top, 'AGENTS.md'));
+  let pointer = false;
+  if (agents !== null) {
+    agents.split('\n').forEach((l, i) => {
+      const m = BEGIN.exec(l);
+      if (!m) return;
+      if (m[1] === POINTER_BLOCK.id) pointer = true;
+      if (!AGENTS_KEEP.includes(m[1])) item(`AGENTS.md:${i + 1} harness:begin ${m[1]}: replace the harness blocks with the one pointer block`);
+    });
+  }
+  if (!pointer) item(`AGENTS.md: add the pointer block ${POINTER_BLOCK.begin} naming ${PAGE} and ${RUNNER_REF}`);
+
+  // an own hook outside a stub path keeps its text, so a line in it that ran a deleted harness file is the owner's
+  for (const h of list(plan && plan.files && plan.files.ownHooks)) {
+    if (h.stubPath) continue;
+    for (const g of list(h.guardCalls)) {
+      item(`${h.path}:${g.line} runs ${g.cmd}, a harness file migrate deleted: drop the line; the stubs run the guard now`);
+    }
+  }
+
+  for (const x of list(b.localFixes)) {
+    item(`localfix diff ${old(x.path)} ${join(runtimeDir, ...String(x.template).split('/'))}`);
+  }
+
+  for (const x of list(b.functions)) {
+    item(`function ${x.module}.${x.name} at ${at(x.path, x.line)}: not carried; its old body is in ${old(x.path)}`);
+  }
+  for (const u of list(b.unparsed)) {
+    if (u.resolved !== 'accept') continue;
+    item(`unparsed ${u.key || `${u.module}.${u.name}`} at ${at(u.path, u.line)} accepted: not carried; the old copy is ${old(u.path)}`);
+  }
+  for (const x of list(b.edited)) {
+    item(`edited ${x.path}: its edit after install is gone with the copy; the old copy is ${old(x.path)}`);
+  }
+  for (const x of list(b.retiredNames)) {
+    item(`retired ${x.module}.${x.name} from ${x.template}: not carried: ${JSON.stringify(x.value)}`);
+  }
+  for (const x of list(b.retired)) {
+    const names = [...Object.keys(x.values || {}), ...list(x.functions)];
+    item(`retired ${x.path} template ${x.template}: nothing carried${names.length ? `: ${names.join(', ')}` : ''}`);
+  }
+
+  if (existsSync(join(top, '.zcode', 'config.json'))) {
+    item('.zcode/config.json: its hooks are now user-level; keep only the project\'s own entries');
+  }
+
+  for (const name of OWN_AGENTS) {
+    const rel = `.claude/agents/${name}.md`;
+    if (isFile(join(top, '.claude', 'agents', `${name}.md`))) {
+      item(`${rel}: a per-repo copy of an own agent, a plugin agent now (DEC-5): delete it once its project facts are in the page`);
+    }
+  }
+
+  item('run harness migrate --check');
+  return lines;
+}

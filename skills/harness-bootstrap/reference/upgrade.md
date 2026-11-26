@@ -920,7 +920,15 @@ pointer block and no harness copy is left, the four stubs are current and
 `core.hooksPath` is `.githooks` (or husky's, each hook husky runs calling its stub
 first), and ends `MIGRATE READY`; `harness bindings
 --check` prints `BINDINGS OK <source>`. The change lands on its own `harness/<slug>`
-branch, and the owner reads it in the weekly digest.
+branch, and the owner reads it in the weekly review.
+
+`[M]` **Land it next, with the owner key.** From `--apply` on, the repository's hooks
+are the stubs, and every worktree of it shares them, so the migration lands before
+any other unit. Until it lands, the landing check runs the review gate the mainline
+still commits. An older gate with no `--landing` option (the v6 layout's) refuses
+every landing with `review-gate: unknown option --landing`. That is the check failing
+closed, not a fault: the migration lands with the owner key, and the runtime's gate
+takes over once the old copy is gone from the mainline.
 
 `[M]` **Later releases.** A release is a host update: `harness install` from the new
 skill, then `harness doctor`. A repository that pins `runtime` to a version keeps it

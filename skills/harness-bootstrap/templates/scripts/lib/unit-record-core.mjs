@@ -314,7 +314,8 @@ export function parseDuration(text) {
 
 /** The last gate summary line in a run-gates log or output, or null when none was printed. */
 export function lastSummary(text) {
-  const all = [...text.matchAll(SUMMARY_LINE)];
+  // its own global copy: a bound SUMMARY_LINE comes without g (DEC-51), and matchAll throws on one
+  const all = [...text.matchAll(new RegExp(SUMMARY_LINE.source, `${SUMMARY_LINE.flags.replace(/[gy]/g, '')}g`))];
   return all.length ? all[all.length - 1][0].trim() : null;
 }
 

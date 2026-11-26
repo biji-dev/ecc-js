@@ -103,9 +103,21 @@ test('the shipped harness-due suite passes with the pinned test count', () => {
 // across cores: each suite builds its own fixtures from the core it tests.
 const INSTALL_BINDINGS = path.join(__dirname, 'fixtures', 'harness-install-bindings.json');
 
+/** A bound value as the loader builds it: every {re, flags} without g and y (DEC-51), and no flags key when none is left. */
+function stateless(v) {
+  if (Array.isArray(v)) return v.map(stateless);
+  if (!v || typeof v !== 'object') return v;
+  const keys = Object.keys(v);
+  if (typeof v.re === 'string' && keys.every((k) => k === 're' || k === 'flags')) {
+    const flags = String(v.flags ?? '').replace(/[gy]/g, '');
+    return flags ? { re: v.re, flags } : { re: v.re };
+  }
+  return Object.fromEntries(keys.map((k) => [k, stateless(v[k])]));
+}
+
 /** Each [module, NAME, value] a bindings object binds: its bindings[module], and FOLLOW_UPS through log.followUps. */
 function boundNames(data) {
-  const own = Object.entries(data.bindings ?? {}).flatMap(([m, names]) => Object.entries(names).map(([n, v]) => [m, n, v]));
+  const own = Object.entries(data.bindings ?? {}).flatMap(([m, names]) => Object.entries(names).map(([n, v]) => [m, n, stateless(v)]));
   const followUps = data.log?.followUps;
   return followUps === undefined ? own : [...own, ['retro-core', 'FOLLOW_UPS', followUps], ['harness-due-core', 'FOLLOW_UPS', followUps]];
 }

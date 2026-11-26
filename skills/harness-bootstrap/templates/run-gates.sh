@@ -187,8 +187,8 @@
 #   `NOT ADMITTED <reason>` line (a refusal at a --wait bound: an install's own in ADMIT, or the
 #   re-check below) requeues in-process: the slot is released, "run-gates: requeued (<reason>)" goes
 #   to stderr (<reason> up to `; free:`) and admission runs again, until admitted; 97 is not used.
-#   A requeue waits RUN_GATES_REQUEUE_SECS seconds (default 30; 0 = no pause; not a number: 30)
-#   before admission runs again.
+#   A requeue (this one, and the in-lock re-check's below) waits RUN_GATES_REQUEUE_SECS seconds
+#   (default 30; 0 = no pause; not a number: 30) before admission runs again.
 #   Exit 130 or 143 (the CLI's 128 + SIGINT or SIGTERM: interrupted) ends the run as INT does: exit
 #   130, the EXIT trap releasing the lock, the lease and the snapshot. Any other non-zero exit (a
 #   broken ADMIT: usage 2, a missing script) prints "run-gates: the admission command failed (exit
@@ -197,7 +197,8 @@
 #   again, as after a lock wait. A cache hit never runs it. After a lock wait that is not a cache
 #   hit, a FULL run runs it once more, given `--wait 0 --holder <pid> --top <repo top>`, while it holds the
 #   lock: the machine may have gone short meanwhile; a refusal releases the lock and the slot, prints
-#   the requeued line, runs admission again (with no bound of its own: it waits in the host queue)
+#   the requeued line, waits RUN_GATES_REQUEUE_SECS as above, runs admission again (with no bound of
+#   its own: it waits in the host queue)
 #   and goes back to the lock and these checks; it never waits for the machine holding the lock. So
 #   an ADMIT override must not fix its own --wait (the CLI refuses a repeated flag: usage exit 2, so
 #   run-gates exits 99).
@@ -249,8 +250,8 @@
 #   the new mode's lock (waiting as usual), then makes these checks again. A lock whose pid is dead
 #   is taken over (only while it still names that pid); a lock is removed only by its owner;
 #   after the wait limit the run goes ahead without the lock.
-# Exit status = number of FAIL lines (capped at 98; KNOWN lines do not count); 97 is not used (a refused
-#   admission requeues in-process); 99 = usage error (including no gates bound, a refused --snapshot,
+# Exit status = number of FAIL lines, 98 for 97 or more (KNOWN lines do not count); 97 is not used (a
+#   refused admission requeues in-process); 99 = usage error (including no gates bound, a refused --snapshot,
 #   a snapshot that could not be built, a failed admission command and a FULL run under
 #   HARNESS_ROLE=executor, a promoted one included); 130 = INT, or an admission ended by a signal.
 # Known limits: a gate's child that starts its own session (setsid, a daemon) outlives the gate:
@@ -376,8 +377,9 @@ KEY_EXTRA=''
 SNAPSHOT_COPY='node_modules .env*'
 # [B] admission: the command run before a FULL run's gates (see Admission above), given --top <repo
 # top>; a refusal requeues the run (see Admission above). Its floors are the [B] block of scripts/lib/admission-core.mjs.
-# The default is the admission.mjs beside this script (see HERE above), else node scripts/lib/admission.mjs.
-ADMIT=$ADMIT_DEFAULT
+# This value means the admission.mjs beside this script (see HERE above) when there is one, else the
+# repository's scripts/lib/admission.mjs; any other value runs as it is; empty = no admission.
+ADMIT='node scripts/lib/admission.mjs'
 # [B] seconds a gate may run before its process group is stopped (see Timeout above); 0 = no limit.
 GATE_TIMEOUT=3600
 # [B] the mainline branch whose clean FULL run records the known-red baseline (see Known reds above); empty = off.
@@ -466,6 +468,8 @@ if [ "$BIND_READ" -eq 1 ]; then
   fi
   eval "$BOUND"
 fi
+# The [B] ADMIT literal (inline or bound) is the admission.mjs beside this script; any other value runs as it is.
+[ "$ADMIT" != 'node scripts/lib/admission.mjs' ] || ADMIT=$ADMIT_DEFAULT
 
 [ "${#GATE_NAMES[@]}" -gt 0 ] || usage "no gates bound - edit the [B] block between the harness:gates markers"
 [ "$SNAPSHOT" -eq 0 ] || [ -z "$SINCE" ] || usage "--snapshot is a FULL run on the commit; it does not take --since"
@@ -1148,19 +1152,23 @@ try_reuse() {
 # own --wait bound in ADMIT) releases the slot, prints the requeued line and runs admission again, until
 # admitted. After a machine wait or a requeue the tree may have changed and may be a hit, as after a
 # lock wait.
+# The pause after each requeued line: a refusal that comes back at once must not spin on a short host.
+# REQUEUE_S seconds (0 = no pause) in 1 s steps, so INT or TERM acts within a second.
+requeue_pause() {
+  local n=0
+  while [ "$n" -lt "$REQUEUE_S" ]; do
+    sleep 1
+    n=$((n + 1))
+  done
+}
 admit_full() {
-  local waited=0 n
+  local waited=0
   [ -n "$ADMIT_CMD" ] && [ "$MODE" = full ] || return 0
   until run_admission; do
     release_lease
     echo "run-gates: requeued ($ADMIT_REASON)" >&2
     waited=1
-    # a refusal that comes back at once must not spin on a short host; 1 s steps, so INT or TERM acts within a second
-    n=0
-    while [ "$n" -lt "$REQUEUE_S" ]; do
-      sleep 1
-      n=$((n + 1))
-    done
+    requeue_pause
   done
   printf '%s\n' "$ADMIT_TEXT" | grep -q '^MACHINE WAIT ' && waited=1
   [ "$waited" -eq 1 ] || return 0
@@ -1263,6 +1271,7 @@ if [ "$CACHE_ON" -eq 1 ]; then
         release_lock
         release_lease
         echo "run-gates: requeued ($ADMIT_REASON)" >&2
+        requeue_pause
         admit_full
         continue
       fi
@@ -1340,8 +1349,9 @@ if [ "$CACHE_ON" -eq 1 ] && [ -n "$MAINLINE_B" ] && git check-ref-format --branc
   # HEAD at the mainline's tip, on the branch or detached at it (a worktree cannot check the branch out twice)
   if [ "$MODE" = full ] && BASE_HEAD=$(git rev-parse -q --verify HEAD 2>/dev/null) &&
     [ "$BASE_HEAD" = "$(git rev-parse -q --verify "refs/heads/$MAINLINE_B" 2>/dev/null)" ] && tree_clean; then
-    # a light run there (its merge brought only light paths) runs too few gates to record them
-    [ "$LIGHT" -eq 1 ] || BASE_REC=1
+    # a light run there (its merge brought only light paths), or one whose paths gates skip
+    # (PATHS_DECISION=skip), runs too few gates to record them
+    [ "$LIGHT" -eq 1 ] || [ "$PATHS_DECISION" = skip ] || BASE_REC=1
   elif KNOWN_MB=$(git merge-base "refs/heads/$MAINLINE_B" HEAD 2>/dev/null) &&
     d1=$(git diff --name-only -z --no-renames "$KNOWN_MB" -- 2>/dev/null | tr '\000' '\n'; exit "${PIPESTATUS[0]}") &&
     d2=$(git ls-files -z --others --exclude-standard 2>/dev/null | tr '\000' '\n'; exit "${PIPESTATUS[0]}"); then
@@ -1729,6 +1739,8 @@ run_parallel() {
 }
 
 compute_paths
+# the decision the gates run by: a run it now finds light or skipping its paths gates records no baseline (see above)
+[ "$LIGHT" -eq 0 ] && [ "$PATHS_DECISION" != skip ] || BASE_REC=0
 RUN_START=$SECONDS
 if [ "$JOBS" -gt 1 ]; then
   run_parallel
@@ -1803,5 +1815,6 @@ if [ "$RECORD" -eq 1 ]; then
   fi
 fi
 
-[ "$failed" -gt 98 ] && failed=98
+# 97 is never an exit (see Exit status above)
+[ "$failed" -gt 96 ] && failed=98
 exit "$failed"

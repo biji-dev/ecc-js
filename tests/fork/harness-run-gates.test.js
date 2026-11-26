@@ -131,7 +131,7 @@ function neverBailGates(markerFile) {
 console.log('\nrun-gates.sh: template');
 
 test('template parses with bash -n', () => {
-  const r = spawnSync('bash', ['-n', TEMPLATE], { encoding: 'utf8' });
+  const r = spawnSync('bash', ['-n', TEMPLATE], { encoding: 'utf8', env: gitEnv() });
   assert.strictEqual(r.status, 0, r.stderr);
 });
 
@@ -515,6 +515,16 @@ test('99 or more failing gates cap the exit status at 98', () => {
   const r = run(repo, []);
   assert.strictEqual(r.status, 98, r.stdout + r.stderr);
   assert.strictEqual(r.lines[r.lines.length - 1], 'SUMMARY 0 passed, 100 failed, 0 skipped (full)');
+});
+
+test('97 failing gates exit 98, never 97; 96 failing gates exit 96', () => {
+  for (const [n, status] of [[97, 98], [96, 96]]) {
+    const gates = [];
+    for (let k = 0; k < n; k += 1) gates.push(`gate f${k} always 'false'`);
+    const r = run(makeRepo(withGates(SOURCE, gates)), []);
+    assert.strictEqual(r.status, status, `${n} failing gates: ${r.stderr}`);
+    assert.strictEqual(r.lines[r.lines.length - 1], `SUMMARY 0 passed, ${n} failed, 0 skipped (full)`);
+  }
 });
 
 // ── counted gates ────────────────────────────────────────────────────────────
@@ -1855,6 +1865,32 @@ atest('light: the clean mainline tip (no merge) runs FULL and records the baseli
   assert.deepStrictEqual(fs.readdirSync(baseline), [], 'a light run recorded the baseline');
 });
 
+atest('baseline: a mainline merge whose paths gate skipped records no known-red baseline; the same merge with the paths gate run records it', async () => {
+  const red = "gate red always 'echo \"run-counted: FAILED tests/a.test.mjs :: one\"; exit 1'";
+  const env = { RUN_GATES_PRODUCT_PATHS: '^src/', RUN_GATES_RETRY_FLAKY: '0' };
+  // a branch changing src/a.js (and `extra`, outside PRODUCT_PATHS, when given), merged --no-ff onto main; the run on main
+  const merged = async extra => {
+    const repo = makeRepo(withGates(SOURCE, [red, "gate p paths 'true'"]));
+    git(repo, 'checkout', '-q', '-b', 'unit');
+    commitFile(repo, 'src/a.js', 'a\n');
+    if (extra) commitFile(repo, extra, 'x\n');
+    git(repo, 'checkout', '-q', 'main');
+    git(repo, 'merge', '-q', '--no-ff', '-m', 'merge unit', 'unit');
+    const r = await runG(repo, [], { cache: true, env });
+    const dir = path.join(repo, '.git', 'run-gates-cache', 'baseline');
+    return { r, files: fs.existsSync(dir) ? fs.readdirSync(dir) : [] };
+  };
+  const skip = await merged();
+  assert.strictEqual(skip.r.status, 1, skip.r.stdout + skip.r.stderr);
+  assert.ok(skip.r.lines.some(l => /^SKIP p \(no path outside PRODUCT_PATHS changed since [0-9a-f]{12}\)$/.test(l)), skip.r.stdout);
+  assert.strictEqual(last(skip.r), 'SUMMARY 0 passed, 1 failed, 1 skipped (full)');
+  assert.deepStrictEqual(skip.files, [], 'a run whose paths gate skipped recorded the baseline');
+  const ran = await merged('notes.txt');
+  assert.strictEqual(ran.r.status, 1, ran.r.stdout + ran.r.stderr);
+  assert.strictEqual(last(ran.r), 'SUMMARY 1 passed, 1 failed, 0 skipped (full)', ran.r.stdout);
+  assert.strictEqual(ran.files.length, 1, 'the run that ran every gate recorded no baseline');
+});
+
 /**
  * Runs on branch `unit` after `prepare`, merges it --no-ff onto main (moved first by `move`), runs
  * on the mainline: returns both runs and how many gates each ran.
@@ -1929,6 +1965,133 @@ atest('admission: a refusal requeues in-process (the requeued line, then the gat
   const m = await runG(makeRepo(withGates(SOURCE.replace(from, '    exit 97\n'), gates)), [], { env });
   assert.strictEqual(m.status, 97, m.stdout + m.stderr);
   assert.throws(() => check(m), 'the exit-97 mutant passed the requeue check');
+});
+
+atest('admission: an in-lock refusal waits RUN_GATES_REQUEUE_SECS before it requeues, so an admission that admits at once does not spin', async () => {
+  const repo = makeRepo(withGates(SOURCE, ["gate ok always 'true'"]));
+  const dir = tmp('run-gates-recheck-');
+  const calls = path.join(dir, 'calls');
+  const stub = path.join(dir, 'admit.sh');
+  // admits at once, refuses the in-lock re-check (--wait 0)
+  fs.writeFileSync(stub, `echo "$*" >> ${calls}\ncase " $* " in *" --wait 0 "*) echo 'NOT ADMITTED memory short'; exit 1;; *) echo 'ADMISSION admitted'; exit 0;; esac\n`);
+  // the FULL run's lock, held by this live process: with LOCK_WAIT 0 every lock wait ends at once
+  const h = s => spawnSync('git', ['hash-object', '--stdin'], { input: s, encoding: 'utf8', env: gitEnv() }).stdout.trim();
+  const lock = path.join(repo, '.git', 'run-gates-cache', 'locks', `${h(repo).slice(0, 16)}-${h('full').slice(0, 16)}`);
+  fs.mkdirSync(lock, { recursive: true });
+  fs.writeFileSync(path.join(lock, 'pid'), `${process.pid}\n`);
+  const env = { RUN_GATES_ADMIT: `sh ${stub}`, RUN_GATES_NO_CACHE: '1', RUN_GATES_LOCK_WAIT: '0', RUN_GATES_LOCK_POLL: '1', RUN_GATES_REQUEUE_SECS: '1' };
+  const { cmd, env: runEnv } = runnerEnv(repo, [], { cache: true, env });
+  const child = spawn(cmd[0], cmd[1], { cwd: repo, env: runEnv, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+  let stderr = '';
+  child.stdout.resume();
+  child.stderr.on('data', d => { stderr += d; });
+  const closed = new Promise(resolve => child.on('close', resolve));
+  const killGroup = sig => {
+    try {
+      process.kill(-child.pid, sig);
+    } catch {
+      // the group is gone
+    }
+  };
+  const hard = setTimeout(() => killGroup('SIGKILL'), 60000);
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let n;
+  try {
+    const end = Date.now() + 30000;
+    while (!fs.existsSync(calls)) {
+      assert.ok(Date.now() < end, 'timed out waiting for the first admission call');
+      await pause(20);
+    }
+    // 1.5 s from the first call: admitted, refused in the lock, 1 s, admitted, refused (4); unpaused, the loop spins
+    await pause(1500);
+    n = count(calls);
+    killGroup('SIGTERM');
+    await Promise.race([closed, pause(15000)]);
+  } finally {
+    clearTimeout(hard);
+    killGroup('SIGKILL');
+  }
+  assert.ok(stderr.includes('run-gates: requeued (memory short)\n'), stderr);
+  assert.ok(n <= 4, `${n} admission calls in 1.5 s: ${fs.readFileSync(calls, 'utf8')}`);
+});
+
+/** An admission.mjs stand-in at `file` that appends its arguments to `log` (JSON, a line each) and admits. */
+function admissionStub(file, log) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `import fs from 'node:fs';\nfs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nconsole.log('ADMISSION admitted');\n`);
+}
+const readCalls = log => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []);
+const ADMIT_MAP = "[ \"$ADMIT\" != 'node scripts/lib/admission.mjs' ] || ADMIT=$ADMIT_DEFAULT\n";
+
+atest('admission: the [B] ADMIT is the v13 literal, which means the admission.mjs beside the script: an install copy runs its scripts/lib one, the runtime layout its templates/scripts/lib one', async () => {
+  assert.ok(/^ADMIT='node scripts\/lib\/admission\.mjs'$/m.test(SOURCE), 'the [B] ADMIT line is not the v13 literal');
+  const gates = ["gate a always 'true'"];
+  const dir = tmp('run-gates-admit-');
+  // an install copy: scripts/run-gates.sh with scripts/lib/admission.mjs beside it
+  const install = makeRepo(withGates(SOURCE, gates));
+  const installLog = path.join(dir, 'install');
+  admissionStub(path.join(install, 'scripts', 'lib', 'admission.mjs'), installLog);
+  const { cmd, env } = runnerEnv(install, []);
+  delete env.RUN_GATES_ADMIT;
+  const r = await runGroup(cmd[0], cmd[1], { cwd: install, env });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.ok(r.lines.includes('ADMISSION admitted'), r.stdout);
+  const calls = readCalls(installLog);
+  assert.strictEqual(calls.length, 1, JSON.stringify(calls));
+  assert.deepStrictEqual(calls[0].slice(0, 1).concat(calls[0].slice(2)), ['--holder', '--top', install]);
+  assert.ok(/^\d+$/.test(calls[0][1]), JSON.stringify(calls[0]));
+  // the runtime layout: templates/run-gates.sh beside templates/scripts/lib/admission.mjs, run in a repository
+  // that has no scripts/lib of its own, so the literal used as it is would find no admission
+  const rtCase = async source => {
+    const rt = tmp('run-gates-rt-');
+    const script = path.join(rt, 'templates', 'run-gates.sh');
+    fs.mkdirSync(path.dirname(script), { recursive: true });
+    fs.writeFileSync(script, withGates(source, gates));
+    const log = path.join(rt, 'calls');
+    admissionStub(path.join(rt, 'templates', 'scripts', 'lib', 'admission.mjs'), log);
+    const repo = makeRepo(withGates(SOURCE, gates));
+    fs.rmSync(path.join(repo, 'scripts'), { recursive: true });
+    git(repo, 'commit', '-q', '-am', 'no scripts');
+    const e = runnerEnv(repo, []).env;
+    delete e.RUN_GATES_ADMIT;
+    return { r: await runGroup('bash', [script], { cwd: repo, env: e }), calls: readCalls(log) };
+  };
+  const rt = await rtCase(SOURCE);
+  assert.strictEqual(rt.r.status, 0, rt.r.stdout + rt.r.stderr);
+  assert.strictEqual(rt.calls.length, 1, 'the admission beside the runtime copy did not run');
+  assert.ok(SOURCE.includes(ADMIT_MAP), 'mutation anchor present in the shipped file');
+  const m = await rtCase(SOURCE.replace(ADMIT_MAP, ''));
+  assert.strictEqual(m.r.status, 99, 'the mutant that keeps the literal as it is still found an admission: ' + m.r.stdout + m.r.stderr);
+  assert.ok(m.r.stderr.includes("run-gates: the admission command failed (exit 1): node scripts/lib/admission.mjs"), m.r.stderr);
+});
+
+atest('admission: a harness.json binding ADMIT to another command runs that command, not the admission.mjs beside the script; ADMIT bound to \'\' runs no admission', async () => {
+  const dir = tmp('run-gates-admit-bound-');
+  const defaultLog = path.join(dir, 'default');
+  const boundLog = path.join(dir, 'bound');
+  const stub = path.join(dir, 'admit.sh');
+  fs.writeFileSync(stub, `echo "$*" >> ${boundLog}\necho 'ADMISSION admitted (bound)'\n`);
+  const repo = makeRepo(withGates(SOURCE, ["gate a always 'true'"]));
+  admissionStub(path.join(repo, 'scripts', 'lib', 'admission.mjs'), defaultLog);
+  const bin = realHarnessBin();
+  const runBound = async admit => {
+    const file = path.join(tmp('run-gates-admit-file-'), 'harness.json');
+    fs.writeFileSync(file, `${JSON.stringify({ schema: 1, project: 'shop', bindings: { 'run-gates': { ADMIT: admit } } }, null, 2)}\n`);
+    const { cmd, env } = runnerEnv(repo, [], { env: { HARNESS_BINDINGS: file, PATH: `${bin}:${PATH_NO_HARNESS}` } });
+    delete env.RUN_GATES_ADMIT;
+    return runGroup(cmd[0], cmd[1], { cwd: repo, env });
+  };
+  const bound = await runBound(`sh ${stub}`);
+  assert.strictEqual(bound.status, 0, bound.stdout + bound.stderr);
+  assert.ok(bound.lines.includes('ADMISSION admitted (bound)'), bound.stdout);
+  assert.strictEqual(count(boundLog), 1, 'the bound ADMIT did not run');
+  assert.ok(/^--holder \d+ --top /.test(fs.readFileSync(boundLog, 'utf8')), fs.readFileSync(boundLog, 'utf8'));
+  assert.strictEqual(count(defaultLog), 0, 'the admission.mjs beside the script ran under a bound ADMIT');
+  const off = await runBound('');
+  assert.strictEqual(off.status, 0, off.stdout + off.stderr);
+  assert.strictEqual(last(off), 'SUMMARY 1 passed, 0 failed, 0 skipped (full)', off.stdout);
+  assert.ok(!off.lines.some(l => l.startsWith('ADMISSION')), off.stdout);
+  assert.strictEqual(count(boundLog) + count(defaultLog), 1, "an ADMIT bound to '' ran an admission");
 });
 
 const RUN_COUNTED = path.join(SKILL, 'templates', 'scripts', 'run-counted.mjs');

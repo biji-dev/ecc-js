@@ -26,7 +26,7 @@ export const meta = {
 // merge key by key (an unknown key throws), EFFORT replaces, and each TRIGGERS key ({ re, flags } or
 // a string) replaces its default RegExp. A value of the wrong type throws, naming the key.
 const MODELS = { full: 'opus', small: 'sonnet', conformance: 'sonnet', tests: 'sonnet', blastRadius: 'opus', verifier: 'opus' };
-let EFFORT = 'high';
+const EFFORT = 'high';
 const AGENTS = {
   quality: 'ecc:code-reviewer', conformance: 'ecc:plan-conformance-auditor', blastRadius: 'ecc:blast-radius-auditor',
   typescript: 'ecc:typescript-reviewer', react: 'ecc:react-reviewer', security: 'ecc:security-reviewer',
@@ -38,6 +38,9 @@ const TRIGGERS = {
   silentFailure: /catch|retry|webhook|queue|job|notif/i
 };
 // ---- end [B] --------------------------------------------------------------
+// The effort the agent calls use: EFFORT, or args.bindings.EFFORT (below). The [B] block stays const
+// declarations, which is all migrate's extractor reads.
+let effort = EFFORT;
 
 const DIMENSIONS = ['quality', 'typescript', 'react', 'security', 'database', 'silentFailure', 'tests', 'conformance', 'blastRadius'];
 
@@ -304,7 +307,7 @@ if (input.bindings != null) {
   }
   if (merged.MODELS) Object.assign(MODELS, merged.MODELS);
   if (merged.AGENTS) Object.assign(AGENTS, merged.AGENTS);
-  if (bound.EFFORT != null) EFFORT = bound.EFFORT;
+  if (bound.EFFORT != null) effort = bound.EFFORT;
   Object.assign(TRIGGERS, triggers);
 }
 
@@ -325,7 +328,7 @@ const reviews = await parallel(dimensions.map(dimension => () => agent(reviewPro
   phase: 'Review',
   schema: FINDINGS_SCHEMA,
   model: modelFor(dimension, tier),
-  effort: EFFORT,
+  effort,
   agentType: AGENTS[dimension]
 })));
 
@@ -369,7 +372,7 @@ const verified = await pipeline(toVerify, async finding => {
     phase: 'Verify',
     schema: VERDICT_SCHEMA,
     model: MODELS.verifier,
-    effort: EFFORT,
+    effort,
     agentType: AGENTS.quality
   });
   return { finding, verdict };

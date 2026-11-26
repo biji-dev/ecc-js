@@ -189,6 +189,11 @@ export async function applyMigration({
   const st = git(top, ['status', '--porcelain', '--untracked-files=no']);
   if (st.status !== 0) return blocked(`git status failed: ${one(st.stderr.trim())}`);
   if (st.stdout.trim()) return blocked(`uncommitted changes to tracked files: ${one(st.stdout.trim().split('\n')[0].trim())}`);
+  // apply writes below .agents and .githooks: a link or a file there (lstat) blocks; a missing one is fine
+  for (const d of ['.agents', HOOKS_DIR]) {
+    const ds = lstatOf(abs(top, d));
+    if (ds && !ds.isDirectory()) return blocked(`${d} is not a directory: migrate writes below it and never through a link`);
+  }
   const hp = hooksPathOf(top);
   if (hp.error) return blocked(hp.error);
   // DEC-39: unset, the own .githooks (written absolute or relative) or husky's .husky/_, as the plan saw it

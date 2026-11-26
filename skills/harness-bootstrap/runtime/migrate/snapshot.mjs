@@ -152,6 +152,17 @@ export function recordCreated(dir, paths = []) {
   return index;
 }
 
+/** The first parent prefix of `rel` under root that exists and is not a directory (lstat: a symlink is not one), or null. */
+function linkedParent(root, rel) {
+  const parts = rel.split('/').slice(0, -1);
+  for (let i = 1; i <= parts.length; i += 1) {
+    const prefix = parts.slice(0, i).join('/');
+    const st = lstatOf(abs(root, prefix));
+    if (st && !st.isDirectory()) return prefix;
+  }
+  return null;
+}
+
 /** Removes `rel`'s parent directories under top while they are empty; never top itself. */
 function pruneEmpty(top, rel) {
   let cur = dirname(abs(top, rel));
@@ -169,7 +180,8 @@ function pruneEmpty(top, rel) {
 /**
  * Writes every snapshot file back into top with its mode and checks its sha256, then removes each
  * `created` path that is not a snapshot file and the directories that left empty (never top).
- * Refuses when realpath(top) is not the snapshot's top. -> {ok, lines}
+ * Refuses when realpath(top) is not the snapshot's top. A path with a parent that is not a directory (a link)
+ * is left as it is and fails the restore. -> {ok, lines}
  */
 export function restoreSnapshot({ dir, top } = {}) {
   const fails = [];
@@ -203,6 +215,12 @@ export function restoreSnapshot({ dir, top } = {}) {
       continue;
     }
     inFiles.add(rel);
+    // never written, linked or unlinked through a linked parent
+    const linked = linkedParent(realTop, rel);
+    if (linked !== null) {
+      fail(rel, `${linked} is not a directory: not restored through a link`);
+      continue;
+    }
     const src = abs(join(dir, 'old'), rel);
     const dst = abs(realTop, rel);
     try {
@@ -233,6 +251,12 @@ export function restoreSnapshot({ dir, top } = {}) {
       continue;
     }
     if (inFiles.has(rel)) continue;
+    // never unlinked or pruned through a linked parent
+    const linked = linkedParent(realTop, rel);
+    if (linked !== null) {
+      fail(rel, `${linked} is not a directory: not restored through a link`);
+      continue;
+    }
     const dst = abs(realTop, rel);
     const st = lstatOf(dst);
     try {

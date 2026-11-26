@@ -709,7 +709,9 @@ test('apply: a linked .agents blocks before harness.json is written; the link ta
   assert.ok(Object.keys(outsideBefore).includes('harness-manifest.json'), Object.keys(outsideBefore).join(', '));
   const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
   assert.strictEqual(r.code, 1, r.lines.join('\n'));
-  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED apply failed: .agents is not a directory; restored ${r.snapshotDir}`);
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE BLOCKED .agents is not a directory: migrate writes below it and never through a link');
+  assert.strictEqual(r.snapshotDir, null, 'blocked in the prechecks: no snapshot');
+  assert.deepStrictEqual(fs.readdirSync(home), [], 'no snapshot dir');
   assert.ok(!r.lines.some(l => l.startsWith('MIGRATE bindings OK ')), r.lines.join('\n'));
   assert.deepStrictEqual(walk(outside), outsideBefore, 'the link target is byte-identical');
   assert.strictEqual(fs.readlinkSync(path.join(top, '.agents')), outside);
@@ -1019,4 +1021,138 @@ test('check (A1 backstop): a carried hook whose forwarder is gone or not executa
     'MIGRATE check FAIL own hook .git/hooks/pre-push no longer runs: core.hooksPath is .githooks and nothing there runs it',
   ], bad.lines.join('\n'));
   assert.ok(!bad.lines.some(l => l.startsWith('MIGRATE check OK own hooks ')), bad.lines.join('\n'));
+});
+
+// ---- fx4b r3: migrate never writes through a linked directory, forward or on restore ------------------
+
+const NOT_RESTORED = `MIGRATE restore FAIL ${ACCEPT_COPY} .agents/harness is not a directory: not restored through a link`;
+const COMMIT = ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m'];
+
+/** Replaces the committed directory rel with a committed symlink to a temp copy of it outside the repository. -> outside */
+function linkCommitted(top, rel, tag) {
+  const outside = tmpDir(tag);
+  fs.cpSync(path.join(top, rel), outside, { recursive: true });
+  git(top, ['rm', '-r', '-q', '--cached', rel]);
+  fs.rmSync(path.join(top, rel), { recursive: true });
+  fs.symlinkSync(outside, path.join(top, rel));
+  git(top, ['add', rel]);
+  git(top, [...COMMIT, `linked ${rel}`]);
+  return outside;
+}
+
+const snapHas = (dir, rel) => JSON.parse(fs.readFileSync(path.join(dir, 'index.json'), 'utf8')).files.some(f => f.path === rel);
+
+test('apply (fx4b r3): a committed .githooks link to a shared hooks dir blocks in the prechecks; the shared dir and the repository unchanged, no snapshot', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const { planFiles } = await load('files-plan.mjs');
+  const { formatPlan } = await load('report.mjs');
+  const { loadHistory } = await load('history.mjs');
+  const { top, home, plan } = await buildRepo('r3-shared-hooks', { ownHook: false, guardCopy: true });
+  const outside = linkCommitted(top, '.githooks', 'r3-shared-hooks-out');
+  assert.strictEqual(spawnSync('git', ['-C', top, 'config', '--get', 'core.hooksPath']).status, 1, 'core.hooksPath unset');
+  // the plan made with the link in place is ready and lists the provided guard copy in the shared dir
+  const m = readManifest(top);
+  const files = planFiles({ top, manifest: m.manifest, history: loadHistory(), gates: plan.bindings.harnessJson.gates || [] });
+  const report = formatPlan({ manifest: m, bindings: plan.bindings, files });
+  assert.strictEqual(report.ready, true, report.lines.join('\n'));
+  assert.ok(files.provided.includes('.githooks/pre-merge-commit'), files.provided.join(', '));
+  const before = walk(top);
+  const outsideBefore = walk(outside);
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan: { ...plan, files, ready: report.ready }, now: NOW, writeStubs: await realStubs() });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE BLOCKED .githooks is not a directory: migrate writes below it and never through a link');
+  assert.strictEqual(r.snapshotDir, null);
+  assert.deepStrictEqual(fs.readdirSync(home), [], 'no snapshot dir');
+  assert.deepStrictEqual(walk(outside), outsideBefore, 'the shared dir is byte-identical');
+  assert.deepStrictEqual(walk(top), before);
+  assert.strictEqual(spawnSync('git', ['-C', top, 'config', '--get', 'core.hooksPath']).status, 1, 'core.hooksPath still unset');
+});
+
+test('apply (fx4b r3): a committed .agents link with an existing harness.json blocks in the prechecks; the outside harness.json keeps its inode and bytes', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('r3-agents-existing', { extra: { '.agents/harness.json': ['{"owner":true}\n', 0o644] } });
+  const outside = linkCommitted(top, '.agents', 'r3-agents-existing-out');
+  const target = path.join(outside, 'harness.json');
+  const inode = fs.statSync(target).ino;
+  const before = walk(top);
+  const outsideBefore = walk(outside);
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE BLOCKED .agents is not a directory: migrate writes below it and never through a link');
+  assert.strictEqual(fs.statSync(target).ino, inode, 'the same inode');
+  assert.strictEqual(fs.readFileSync(target, 'utf8'), '{"owner":true}\n');
+  assert.strictEqual(r.snapshotDir, null);
+  assert.deepStrictEqual(fs.readdirSync(home), [], 'no snapshot dir');
+  assert.deepStrictEqual(walk(outside), outsideBefore);
+  assert.deepStrictEqual(walk(top), before);
+});
+
+test('apply --accept (fx4b r3): a linked .agents/harness holding an accept copy blocks; the restore never writes through the link', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('r3-existing-external');
+  const { file } = acceptFileOf('r3-existing-external');
+  const outside = tmpDir('r3-existing-external-out');
+  put(outside, 'migrate-accept.json', 'external prior acceptance\n');
+  const target = path.join(outside, 'migrate-accept.json');
+  const inode = fs.statSync(target).ino;
+  fs.symlinkSync(outside, path.join(top, '.agents', 'harness'));
+  const before = walk(top);
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs, checks: [replayWith(IN_FORCE)], acceptFile: file });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.strictEqual(fs.statSync(target).ino, inode, 'the same inode');
+  assert.strictEqual(fs.readFileSync(target, 'utf8'), 'external prior acceptance\n');
+  // the snapshot read the copy through the link; the restore names it as not restored
+  assert.ok(snapHas(r.snapshotDir, ACCEPT_COPY), 'the snapshot holds the accept copy');
+  assert.ok(r.lines.includes(NOT_RESTORED), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED apply failed: .agents/harness is not a directory; restore failed, the snapshot is at ${r.snapshotDir}`);
+  assert.strictEqual(fs.readlinkSync(path.join(top, '.agents', 'harness')), outside, 'still the same symlink');
+  assert.deepStrictEqual(walk(top), before);
+});
+
+test('apply --accept (fx4b r3): a link a check makes at .agents/harness is never restored through; the outside file keeps its bytes', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('r3-late-link', { extra: { [ACCEPT_COPY]: ['repository prior acceptance\n', 0o644] } });
+  const { file } = acceptFileOf('r3-late-link');
+  const outside = tmpDir('r3-late-link-out');
+  put(outside, 'migrate-accept.json', 'outside owner data\n');
+  const target = path.join(outside, 'migrate-accept.json');
+  const inode = fs.statSync(target).ino;
+  const check = {
+    name: 'replay',
+    run: async () => {
+      fs.renameSync(path.join(top, '.agents', 'harness'), path.join(top, '.agents', 'harness.before'));
+      fs.symlinkSync(outside, path.join(top, '.agents', 'harness'));
+      return { status: 'OK', lines: [], accept: IN_FORCE };
+    },
+  };
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs, checks: [check], acceptFile: file });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.strictEqual(fs.readFileSync(target, 'utf8'), 'outside owner data\n');
+  assert.strictEqual(fs.statSync(target).ino, inode, 'the same inode');
+  assert.ok(snapHas(r.snapshotDir, ACCEPT_COPY), 'the snapshot holds the earlier acceptance');
+  assert.ok(r.lines.includes(NOT_RESTORED), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED apply failed: .agents/harness is not a directory; restore failed, the snapshot is at ${r.snapshotDir}`);
+  assert.strictEqual(read(top, '.agents/harness.before/migrate-accept.json'), 'repository prior acceptance\n');
+});
+
+test('apply --accept (fx4b r3): a link made after the copy, then a later failure: the restore never unlinks the outside owner file', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('r3-later-undo');
+  const { file } = acceptFileOf('r3-later-undo');
+  const outside = tmpDir('r3-later-undo-out');
+  put(outside, 'migrate-accept.json', 'outside owner acceptance\n');
+  const target = path.join(outside, 'migrate-accept.json');
+  const writeStubs = () => {
+    fs.renameSync(path.join(top, '.agents', 'harness'), path.join(top, '.agents', 'harness.before'));
+    fs.symlinkSync(outside, path.join(top, '.agents', 'harness'));
+    throw new Error('later failure');
+  };
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs, checks: [replayWith(IN_FORCE)], acceptFile: file });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.ok(r.lines.includes(`MIGRATE accept OK copied ${file} to ${ACCEPT_COPY} (1 accepted)`), r.lines.join('\n'));
+  assert.strictEqual(fs.existsSync(target), true, 'the outside owner file still exists');
+  assert.strictEqual(fs.readFileSync(target, 'utf8'), 'outside owner acceptance\n');
+  assert.ok(r.lines.includes(NOT_RESTORED), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED apply failed: later failure; restore failed, the snapshot is at ${r.snapshotDir}`);
 });

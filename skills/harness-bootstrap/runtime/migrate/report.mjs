@@ -1,5 +1,5 @@
 // harness-bootstrap migrate: the dry-run report (C6). It turns the bindings plan (bindings-plan.mjs) and the
-// files plan (files-plan.mjs, null until built) into `MIGRATE <step> OK|DIFF|FAIL ...` lines, then
+// files plan (files-plan.mjs, null until built) into `MIGRATE <step> OK|DIFF|FAIL|CARRY ...` lines, then
 // `MIGRATE READY` or `MIGRATE BLOCKED <reason>`. Plain data in, plain data out: nothing here reads,
 // writes or spawns.
 import { dropLine } from './files-plan.mjs';
@@ -85,7 +85,8 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
     for (const d of list(f.deletedTests)) lines.push(`MIGRATE files DELETE ${one(d.path)} (tests a deleted copy ${one(d.copy)})`);
     for (const h of list(f.ownHooks)) {
       const runs = h.stubCall ? `, runs ${h.stubCall.split(' ')[0]}` : '';
-      if (h.movesTo) lines.push(`MIGRATE hooks OK ${h.name} moves ${h.path} -> ${h.movesTo}`);
+      // DEC-53: a move to .githooks/<name>.local and a carry from the git dir's hooks alike (CARRY counts as OK)
+      if (h.movesTo) lines.push(`MIGRATE hooks CARRY ${h.name} ${h.path} -> ${h.movesTo}`);
       else if (h.replacesCopy) lines.push(`MIGRATE hooks OK ${h.name} replaces ${h.path} (a harness copy)${runs}`);
       else lines.push(`MIGRATE hooks OK ${h.name} ${h.create ? 'creates' : 'stays at'} ${h.path}${runs}`);
       for (const t of list(h.fullSuite)) lines.push(`MIGRATE hooks OK ${h.name} full suite at line ${t.line}: ${one(t.cmd)}`);

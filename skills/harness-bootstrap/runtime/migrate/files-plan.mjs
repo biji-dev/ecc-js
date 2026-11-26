@@ -3,10 +3,12 @@
 // entries in settings files (N7), the Grant: lines (DEC-16), the registry rows in flight and the
 // .gitignore daily line and the upstream notes file, and (DEC-38) the kept files that import a copy it
 // deletes. DEC-39: core.hooksPath is the own .githooks (absolute or relative) or husky's .husky/_, and a
-// linked worktree takes the migration from its main checkout. It only reads: its two spawns are
-// `git -C <top> config --get core.hooksPath` and `git -C <top> ls-files -z --cached --others --exclude-standard`.
+// linked worktree takes the migration from its main checkout. DEC-53/DEC-56 (A1): with core.hooksPath unset,
+// every hook git runs from the common dir's hooks is carried into .githooks as a forwarder. It only reads: its
+// spawns are `git -C <top> config --get core.hooksPath`, `git -C <top> ls-files -z --cached --others
+// --exclude-standard` and, with core.hooksPath unset, `git rev-parse --path-format=absolute --git-path hooks` at top.
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { grantOf, grantsPresentIn, normalizeGrant } from './history.mjs';
@@ -1467,6 +1469,134 @@ function huskyHooks(top, providedSet, fullCmds) {
   return { ownHooks, blocked: blocked.sort(byteOrder), notRun: STUB_HOOKS.filter((n) => !wraps(n)).sort(byteOrder) };
 }
 
+// ---- the hooks git runs now (DEC-53, DEC-56: A1) ----------------------------------------------------
+
+// the stub names whose own hook the runtime runs as .githooks/<name>.local (runLocal); reference-transaction's
+// stub runs its .local only for a mainline change, so an own hook there is never carried
+export const LOCAL_STUBS = ['pre-commit', 'pre-merge-commit', 'pre-push'];
+const COPY_MARK = 'harness-bootstrap';
+// a name written into the forwarder's sh text as it is
+const SAFE_HOOK_NAME = /^[A-Za-z0-9_][A-Za-z0-9._+-]*$/;
+
+/**
+ * The absolute directory git runs hooks from now: `git rev-parse --path-format=absolute --git-path hooks`
+ * run at top (core.hooksPath when set, else the common dir's hooks). `args` swaps in another rev-parse
+ * query (the common dir). null when git fails or names no absolute path.
+ */
+export function gitRunHooksDir(top, args = ['--git-path', 'hooks']) {
+  const r = spawnSync('git', ['rev-parse', '--path-format=absolute', ...args], {
+    cwd: top, env: gitEnv(), encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (r.error || r.status !== 0) return null;
+  const v = r.stdout.replace(/\r?\n$/, '');
+  return v && isAbsolute(v) ? v : null;
+}
+
+/** The common dir's hooks (where git runs hooks with core.hooksPath unset), absolute, or null. */
+export function commonHooksDir(top) {
+  const d = gitRunHooksDir(top, ['--git-common-dir']);
+  return d === null ? null : join(d, 'hooks');
+}
+
+/**
+ * The hooks git would run from `dir`: each regular file or symbolic link there, not a `.sample` and not a
+ * dot name, that resolves to a regular file this process may execute. [{name, file}] in byte order.
+ */
+export function runnableHooks(dir) {
+  let ents;
+  try {
+    ents = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const e of ents) {
+    if (!(e.isFile() || e.isSymbolicLink()) || e.name.endsWith('.sample') || e.name.startsWith('.')) continue;
+    const file = join(dir, e.name);
+    try {
+      if (!statSync(file).isFile()) continue;
+      accessSync(file, fsConstants.X_OK);
+    } catch {
+      continue;
+    }
+    out.push({ name: e.name, file });
+  }
+  return out.sort((a, b) => byteOrder(a.name, b.name));
+}
+
+/** Whether a hook file is a harness guard copy: its first 3 lines hold `harness-bootstrap`. */
+export function isGuardCopy(file) {
+  const text = readText(file);
+  return text !== null && text.split('\n').slice(0, 3).join('\n').includes(COPY_MARK);
+}
+
+/** Where a carried own hook `name` goes: .githooks/<name>.local for the three stub names, else .githooks/<name>. */
+export const carryTarget = (name) => (LOCAL_STUBS.includes(name) ? `${GITHOOKS}/${name}.local` : `${GITHOOKS}/${name}`);
+
+/**
+ * The forwarder migrate writes at a carried hook's target. .githooks is committed and shared by every clone,
+ * so it bakes no path of this machine: it finds the common dir when it runs (git runs hooks at the top of the
+ * working tree) and passes when the old hook is gone. POSIX sh.
+ */
+export function forwarderText(name) {
+  if (!SAFE_HOOK_NAME.test(name)) throw new Error(`forwarder: not a hook name: ${JSON.stringify(name)}`);
+  return [
+    '#!/bin/sh',
+    `# harness migrate carried this clone's ${name} hook from its git dir's hooks/${name}, where git ran it before core.hooksPath moved to ${GITHOOKS}`,
+    `d=$(git rev-parse --git-common-dir) && h="$(cd "$d" && pwd -P)/hooks/${name}" || exit 0`,
+    '[ -x "$h" ] || exit 0',
+    'exec "$h" "$@"',
+    '',
+  ].join('\n');
+}
+
+/** A path for a line: relative to top (POSIX) when inside it, else absolute. */
+export function shownPath(top, file) {
+  const rel = toPosix(relative(realish(top), realish(file)));
+  return rel && rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel) ? rel : toPosix(file);
+}
+
+/**
+ * A1: with core.hooksPath unset, every hook git runs now from `runDir` (the common dir's hooks) is carried to
+ * carryTarget(name) as a forwarder, never copied. A harness guard copy there, a reference-transaction hook,
+ * a name the forwarder cannot hold, and a target that exists or that another own hook moves to block, naming
+ * the fix. `ownHooks`: the .githooks own hooks already planned. -> {carries: own-hook entries with carry:
+ * true, blocked}
+ */
+function carryHooks(top, runDir, ownHooks) {
+  const carries = [];
+  const blocked = [];
+  const taken = new Map(ownHooks.filter((h) => h.movesTo).map((h) => [h.movesTo, h.path]));
+  for (const { name, file } of runnableHooks(runDir)) {
+    const from = shownPath(top, file);
+    if (isGuardCopy(file)) {
+      blocked.push(`${from} is a harness guard copy that git runs now: delete it (the stubs replace it), then run harness migrate again`);
+      continue;
+    }
+    if (name === 'reference-transaction') {
+      blocked.push(`own hook ${from}: the reference-transaction stub runs ${GITHOOKS}/reference-transaction.local only for a mainline change, so migrate cannot carry it: fold it into another hook or remove it, then run harness migrate again`);
+      continue;
+    }
+    if (!SAFE_HOOK_NAME.test(name)) {
+      blocked.push(`own hook ${from}: its name holds characters migrate does not write into a forwarder: rename or remove it, then run harness migrate again`);
+      continue;
+    }
+    const to = carryTarget(name);
+    if (taken.has(to)) {
+      blocked.push(`own hook ${from} and ${taken.get(to)} both move to ${to}: fold one into the other, then run harness migrate again`);
+      continue;
+    }
+    if (lstatOf(join(top, ...to.split('/')))) {
+      const runs = LOCAL_STUBS.includes(name) ? `the stub runs only ${to}` : `git runs only ${to} once core.hooksPath is ${GITHOOKS}`;
+      blocked.push(`own hook ${from} and ${to} both exist: fold one into the other (${runs}), then run harness migrate again`);
+      continue;
+    }
+    taken.set(to, from);
+    carries.push({ name, path: from, stubPath: STUB_HOOKS.includes(name), movesTo: to, fullSuite: [], guardCalls: [], carry: true });
+  }
+  return { carries, blocked };
+}
+
 /** The merge blocks' line ranges (0-based, exclusive of the markers) in a text. */
 function mergeBlockLines(lines) {
   const inside = new Set();
@@ -1510,8 +1640,9 @@ function emptyPlan(hooksPath, why, limit) {
  * harness self-tests a gate may run); deletedTests, the listed tests of a deleted copy, deleted with it.
  * F-29: unread, the kept modules over readLimit bytes, not read for imports. DEC-39: husky, for a
  * core.hooksPath at husky's .husky/_: {dir, notRun: the stub names husky has no wrapper for}; each own
- * hook there is `.husky/<name>` with {husky: true, stubCall, create, replacesCopy} (huskyHooks). A linked
- * worktree blocks first.
+ * hook there is `.husky/<name>` with {husky: true, stubCall, create, replacesCopy} (huskyHooks). A1: with
+ * core.hooksPath unset, ownHooks also holds each hook git runs from the common dir's hooks, {carry: true, path:
+ * where it is, movesTo: its forwarder} (carryHooks). A linked worktree blocks first.
  */
 export function planFiles({
   top, manifest, history, gates = [], registry = '.claude/registry.md', stateDir = null, mainline = 'main', moduleLimit = MAX_MODULE_BYTES,
@@ -1588,6 +1719,17 @@ export function planFiles({
       });
     }
     ownHooks.sort(cmpBy('path'));
+  }
+  // A1 (DEC-53, DEC-56): unset, git runs the common dir's hooks; apply points core.hooksPath at .githooks, so
+  // each hook there is carried as a forwarder (an own-hook entry with carry: true), never silently dropped
+  if (hp.kind === 'unset') {
+    const runDir = gitRunHooksDir(top);
+    if (runDir !== null) {
+      const c = carryHooks(top, runDir, ownHooks);
+      blocked.push(...c.blocked);
+      ownHooks.push(...c.carries);
+      ownHooks.sort(cmpBy('path'));
+    }
   }
 
   // settings

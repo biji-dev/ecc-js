@@ -7,16 +7,20 @@
 // and the own-agent copies. Each line is `MIGRATE check OK|DIFF|FAIL <what>`; the last is `MIGRATE READY`
 // or `MIGRATE BLOCKED <the first FAIL's what>`. DIFF never blocks. It only reads: its one spawn is git.
 // guardChecks runs only the bindings, stubs, core.hooksPath and own-hook checks, for harness guard check and audit.
+// C2 (DEC-53, DEC-56): the checks of what git runs read the directory `git rev-parse --path-format=absolute
+// --git-path hooks` names at top, so a linked worktree checks its main checkout's stubs. A1: each hook git ran
+// from the common dir's hooks must still run through its forwarder in .githooks.
 import { spawnSync } from 'node:child_process';
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { accessSync, closeSync, constants as fsConstants, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { validateBindings } from '../lib/bindings.mjs';
 import { stubsState, STUB_NAMES } from '../stubs/index.mjs';
 import { OWN_AGENTS } from '../install/copy.mjs';
 import { AGENTS_KEEP, lineCount, PAGE, PAGE_MAX_LINES, POINTER_BLOCK, PROCESS } from './checklist.mjs';
 import { extractBindings } from './extract.mjs';
 import {
-  guardCallLines, huskyRunsStub, hooksPathKind, HUSKY_DIR, isHarnessHookCommand, MANIFEST_PATH, pathRefs, SETTINGS_FILES, UPSTREAM_NOTES,
+  carryTarget, commonHooksDir, gitRunHooksDir, guardCallLines, huskyRunsStub, hooksPathKind, HUSKY_DIR, isGuardCopy, isHarnessHookCommand,
+  LOCAL_STUBS, MANIFEST_PATH, pathRefs, runnableHooks, SETTINGS_FILES, shownPath, UPSTREAM_NOTES,
 } from './files-plan.mjs';
 import { loadHistory } from './history.mjs';
 
@@ -194,8 +198,36 @@ function mainlineOf(top) {
   }
 }
 
-function checkStubs(top, r) {
-  const state = stubsState({ top, mainline: mainlineOf(top) });
+/** A path's realpath, or the path itself when it has none. */
+function realOr(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
+/**
+ * What git runs at top: {value (core.hooksPath as written, '' when unset), kind (hooksPathKind), runDir (the
+ * absolute directory `git rev-parse --path-format=absolute --git-path hooks` names at top, or null), error
+ * (git config's message when it failed, else null)}.
+ */
+function hooksOf(top) {
+  const g = git(top, ['config', '--get', 'core.hooksPath']);
+  if (g.status !== 0 && g.status !== 1) return { value: '', kind: null, runDir: null, error: g.stderr.trim() };
+  const value = g.status === 0 ? g.stdout.trim() : '';
+  return { value, kind: hooksPathKind(top, value || null), runDir: gitRunHooksDir(top), error: null };
+}
+
+/** C2: for the own .githooks kind, the checkout whose .githooks git runs (the run directory's parent); else top. */
+function githooksTop(top, hooks) {
+  if (hooks && hooks.kind && hooks.kind.kind === 'githooks' && hooks.runDir) return dirname(realOr(hooks.runDir));
+  return top;
+}
+
+function checkStubs(top, r, hooks = null) {
+  // C2: the stubs in the directory git runs, against the mainline of the checkout being checked
+  const state = stubsState({ top: githooksTop(top, hooks), mainline: mainlineOf(top) });
   const bad = STUB_NAMES.filter((n) => state[n] !== 'ok');
   for (const n of bad) {
     r('FAIL', `stub ${HOOKS_DIR}/${n} ${state[n]}${state[n] === 'stale' ? '; harness migrate --apply rewrites it' : ''}`);
@@ -205,28 +237,29 @@ function checkStubs(top, r) {
 }
 
 /** -> the core.hooksPath kind (hooksPathKind), or null when git config failed. */
-function checkHooksPath(top, r) {
-  const g = git(top, ['config', '--get', 'core.hooksPath']);
-  if (g.status !== 0 && g.status !== 1) {
-    r('FAIL', `core.hooksPath: git config failed: ${g.stderr.trim()}`);
+function checkHooksPath(top, r, hooks = hooksOf(top)) {
+  if (hooks.error !== null) {
+    r('FAIL', `core.hooksPath: git config failed: ${hooks.error}`);
     return null;
   }
-  const v = g.status === 0 ? g.stdout.trim() : '';
-  const kind = hooksPathKind(top, v || null);
+  const v = hooks.value;
+  const { kind } = hooks;
   if (kind.kind === 'githooks' && kind.relative === true) {
     r('FAIL', `core.hooksPath is ${v}, a relative path: git reads it from the directory a command runs in, so a git command run inside .git runs no hook: git config core.hooksPath ${join(realpathSync(top), HOOKS_DIR)}`);
   } else if (kind.kind === 'githooks') r('OK', `core.hooksPath ${HOOKS_DIR}`);
   else if (kind.kind === 'unset') r('FAIL', `core.hooksPath is unset, not ${HOOKS_DIR}`);
   else if (kind.why) r('FAIL', kind.why);
   if (kind.kind !== 'husky') return kind;
-  // DEC-39 (c), DEC-41 (b): husky runs .husky/<name> for each hook it wraps; its first command runs the stub
+  // DEC-39 (c), DEC-41 (b): husky runs .husky/<name> for each hook it wraps; its first command runs the stub.
+  // C2: the wrappers are the run directory's files, the hooks they run its parent's
   r('OK', `core.hooksPath husky ${HUSKY_DIR}/_`);
+  const wrappers = hooks.runDir || abs(top, `${HUSKY_DIR}/_`);
   for (const n of STUB_NAMES) {
-    if (!isFile(abs(top, `${HUSKY_DIR}/_/${n}`))) {
+    if (!isFile(join(wrappers, n))) {
       r('DIFF', `husky ${n} not run by husky (pre-existing)`);
       continue;
     }
-    const text = readText(abs(top, `${HUSKY_DIR}/${n}`));
+    const text = readText(join(dirname(realOr(wrappers)), n));
     if (text === null || !huskyRunsStub(text, n)) r('FAIL', `husky ${HUSKY_DIR}/${n} does not run ${HOOKS_DIR}/${n}`);
   }
   return kind;
@@ -315,22 +348,26 @@ function gonePaths(top, runtimeDir) {
  * An own git hook (any file in the hooks dir but a current stub; under husky, DEC-39, each file in .husky
  * too) that still runs a harness file that is gone.
  */
-function checkOwnHookCalls(top, r, stubs, runtimeDir, hooksKind) {
+function checkOwnHookCalls(top, r, stubs, runtimeDir, hooksKind, hooks = null) {
   const dirs = hooksKind && hooksKind.kind === 'husky' ? [HOOKS_DIR, HUSKY_DIR] : [HOOKS_DIR];
+  // C2: the own .githooks git runs (a linked worktree's: its main checkout's)
+  const githooks = githooksTop(top, hooks);
   const gone = gonePaths(top, runtimeDir);
   let n = 0;
   for (const dir of dirs) {
+    const base = dir === HOOKS_DIR ? githooks : top;
     let ents;
     try {
-      ents = readdirSync(abs(top, dir), { withFileTypes: true });
+      ents = readdirSync(abs(base, dir), { withFileTypes: true });
     } catch {
       ents = []; // no hooks dir: the stubs check has failed already
     }
     for (const name of ents.filter((e) => e.isFile() || e.isSymbolicLink()).map((e) => e.name).sort(byteOrder)) {
       if (name.endsWith('.sample') || name.startsWith('.')) continue;
       if (dir === HOOKS_DIR && STUB_NAMES.includes(name) && stubs && stubs[name] === 'ok') continue;
-      const path = `${dir}/${name}`;
-      const text = readText(abs(top, path));
+      const file = abs(base, `${dir}/${name}`);
+      const path = base === top ? `${dir}/${name}` : shownPath(top, file);
+      const text = readText(file);
       if (text === null) continue;
       for (const g of guardCallLines(text, gone, dir, top)) {
         r('FAIL', `hook ${path}:${g.line} runs ${g.cmd}, a harness file that is gone`);
@@ -339,6 +376,42 @@ function checkOwnHookCalls(top, r, stubs, runtimeDir, hooksKind) {
     }
   }
   if (!n) r('OK', 'no own hook runs a harness file that is gone');
+}
+
+/**
+ * A1 backstop, own .githooks kind only: each hook git would run from the common dir's hooks (git ran it there
+ * before core.hooksPath moved) runs through its forwarder, present and executable: .githooks/<name>.local for
+ * the three stub names (the runtime runs it from the checkout's own .githooks), .githooks/<name> in the
+ * directory git runs for any other. A harness guard copy there is left out (the stubs replace it);
+ * reference-transaction has no forwarder (its stub runs .local only for a mainline change). No line when the
+ * common dir's hooks hold no such hook.
+ */
+function checkCarried(top, r, hooks) {
+  if (!hooks || !hooks.kind || hooks.kind.kind !== 'githooks') return;
+  const common = commonHooksDir(top);
+  if (common === null) return;
+  const runs = (file) => {
+    try {
+      if (!statSync(file).isFile()) return false;
+      accessSync(file, fsConstants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  let carried = 0;
+  let fails = 0;
+  for (const { name, file } of runnableHooks(common)) {
+    if (isGuardCopy(file)) continue;
+    const base = LOCAL_STUBS.includes(name) ? top : githooksTop(top, hooks);
+    if (name !== 'reference-transaction' && runs(abs(base, carryTarget(name)))) {
+      carried += 1;
+      continue;
+    }
+    fails += 1;
+    r('FAIL', `own hook ${shownPath(top, file)} no longer runs: core.hooksPath is ${HOOKS_DIR} and nothing there runs it`);
+  }
+  if (carried && !fails) r('OK', `own hooks ${carried} carried from ${shownPath(top, common)}`);
 }
 
 /** A harness.json gate that still names a harness file that is gone (F-2). No line when harness.json does not parse: the bindings check says so. */
@@ -476,11 +549,13 @@ export async function checkMigration({ top, harnessHome = null, runtimeDir = nul
   run('manifest', () => (lstatOf(abs(top, MANIFEST_PATH))
     ? r('FAIL', 'manifest still present: run harness migrate --apply')
     : r('OK', `manifest ${MANIFEST_PATH} gone`)));
-  const stubs = run('stubs', () => checkStubs(top, r));
-  const hooksKind = run('hooksPath', () => checkHooksPath(top, r));
+  const hooks = run('hooks', () => hooksOf(top));
+  const stubs = run('stubs', () => checkStubs(top, r, hooks));
+  const hooksKind = run('hooksPath', () => (hooks ? checkHooksPath(top, r, hooks) : checkHooksPath(top, r)));
   run('copies', () => checkCopies(top, r, stubs));
   run('hook entries', () => checkHookEntries(top, r));
-  run('own hooks', () => checkOwnHookCalls(top, r, stubs, runtimeDir, hooksKind));
+  run('own hooks', () => checkOwnHookCalls(top, r, stubs, runtimeDir, hooksKind, hooks));
+  run('carried hooks', () => checkCarried(top, r, hooks));
   run('gates', () => checkGateCalls(top, r, runtimeDir));
   run('page', () => checkPage(top, r));
   run('AGENTS.md', () => checkAgents(top, r));
@@ -498,8 +573,9 @@ export async function checkMigration({ top, harnessHome = null, runtimeDir = nul
 
 /**
  * The hooks part of the check, for `harness guard check` and the guard audit: the bindings, the four stubs,
- * core.hooksPath and the own hooks, in that order, each wrapped as checkMigration wraps it. Read-only: the
- * checks read files and run `git config --get core.hooksPath`; an own hook's text is read, never run.
+ * core.hooksPath, the own hooks and the carried hooks (A1), in that order, each wrapped as checkMigration
+ * wraps it. Read-only: the checks read files and run `git config --get core.hooksPath` and `git rev-parse`;
+ * an own hook's text is read, never run.
  * -> {code: 1 when an item is FAIL, else 0, items: [{status, what}]}.
  */
 export function guardChecks({ top, runtimeDir = null } = {}) {
@@ -516,8 +592,10 @@ export function guardChecks({ top, runtimeDir = null } = {}) {
     }
   };
   run('bindings', () => checkBindings(top, r));
-  const stubs = run('stubs', () => checkStubs(top, r));
-  const hooksKind = run('hooksPath', () => checkHooksPath(top, r));
-  run('own hooks', () => checkOwnHookCalls(top, r, stubs, runtimeDir, hooksKind));
+  const hooks = run('hooks', () => hooksOf(top));
+  const stubs = run('stubs', () => checkStubs(top, r, hooks));
+  const hooksKind = run('hooksPath', () => (hooks ? checkHooksPath(top, r, hooks) : checkHooksPath(top, r)));
+  run('own hooks', () => checkOwnHookCalls(top, r, stubs, runtimeDir, hooksKind, hooks));
+  run('carried hooks', () => checkCarried(top, r, hooks));
   return { code: items.some((x) => x.status === 'FAIL') ? 1 : 0, items };
 }

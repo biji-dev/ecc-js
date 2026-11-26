@@ -249,6 +249,31 @@ test("check: a linked worktree of a checked repository reads its main checkout's
   assert.ok(!r.lines.some((l) => l.startsWith('MIGRATE check FAIL core.hooksPath')), r.lines.join('\n'));
 });
 
+test("check (C2): a linked worktree checks the stubs git runs, its main checkout's .githooks: a stub at 0644 there FAILs as stale", async () => {
+  const { guardChecks } = await load('migrate/check.mjs');
+  const top = await v14Repo('c2-main');
+  const wt = path.join(tmpDir('c2-side'), 'side');
+  git(top, ['worktree', 'add', '-q', '-b', 'side', wt]);
+  const stub = path.join(top, '.githooks', 'reference-transaction');
+  const what = 'stub .githooks/reference-transaction stale; harness migrate --apply rewrites it';
+  fs.chmodSync(stub, 0o644);
+  assert.notStrictEqual(fs.statSync(path.join(wt, '.githooks', 'reference-transaction')).mode & 0o100, 0, "the linked checkout's own copy is executable");
+  const g = guardChecks({ top: wt, runtimeDir: SKILL });
+  assert.strictEqual(g.code, 1, JSON.stringify(g.items));
+  assert.ok(g.items.some((x) => x.status === 'FAIL' && x.what === what), JSON.stringify(g.items));
+  const r = await check(wt);
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.ok(r.lines.includes(`MIGRATE check FAIL ${what}`), r.lines.join('\n'));
+  // the same with a current stub there: OK
+  fs.chmodSync(stub, 0o755);
+  const okG = guardChecks({ top: wt, runtimeDir: SKILL });
+  assert.ok(okG.items.some((x) => x.status === 'OK' && x.what === 'stubs 4 current'), JSON.stringify(okG.items));
+  assert.ok(!okG.items.some((x) => x.status === 'FAIL'), JSON.stringify(okG.items));
+  const ok = await check(wt);
+  assert.ok(ok.lines.includes('MIGRATE check OK stubs 4 current'), ok.lines.join('\n'));
+  assert.ok(!ok.lines.some((l) => l.startsWith('MIGRATE check FAIL stub ')), ok.lines.join('\n'));
+});
+
 test("check (DEC-43): the newest snapshot's old command-guard with function rules blocks until harness.json binds EXTRA_RULES", async () => {
   const top = await v14Repo('rules');
   const home = tmpDir('rules-home');

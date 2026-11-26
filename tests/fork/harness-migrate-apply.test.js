@@ -109,9 +109,14 @@ function fakeStubs({ top }) {
  * plan. With husky (DEC-39), husky's .husky/_ runs the hooks: .husky/pre-commit calls the provided
  * .githooks/harness-guard.sh and runs the full suite, husky wraps pre-commit, pre-push and post-merge,
  * and .githooks holds no own hook. With huskyCopy (DEC-41, F-33), husky also wraps reference-transaction
- * and .husky/reference-transaction is a provided guard copy. -> { top, home, plan, v12Line }
+ * and .husky/reference-transaction is a provided guard copy. A1 (DEC-53): ownHook false leaves out the own
+ * .githooks/pre-commit; guardCopies names more .githooks provided guard copies; extra ({rel: [text, mode]}) is
+ * written last before the commit; gitHooks ({name: [text, mode]}) goes into .git/hooks after the commit, where
+ * git runs it with core.hooksPath unset; ready false skips the READY assert. -> { top, home, plan, v12Line }
  */
-async function buildRepo(tag, { guardCopy = false, hooksPath = null, husky = false, huskyCopy = false } = {}) {
+async function buildRepo(tag, {
+  guardCopy = false, hooksPath = null, husky = false, huskyCopy = false, ownHook = true, guardCopies = [], extra = {}, gitHooks = {}, ready = true,
+} = {}) {
   const { loadHistory, grantsPresentIn } = await load('history.mjs');
   const { readManifest } = await load('manifest.mjs');
   const { planBindings } = await load('bindings-plan.mjs');
@@ -136,8 +141,10 @@ async function buildRepo(tag, { guardCopy = false, hooksPath = null, husky = fal
       ...(guardCopy ? [{ path: '.githooks/pre-merge-commit', kind: 'generated', template: 'templates/harness-guard.sh' }] : []),
       ...(husky ? [{ path: '.githooks/harness-guard.sh', kind: 'generated', template: 'templates/harness-guard.sh' }] : []),
       ...(huskyCopy ? [{ path: '.husky/reference-transaction', kind: 'generated', template: 'templates/harness-guard.sh' }] : []),
+      ...guardCopies.map(n => ({ path: `.githooks/${n}`, kind: 'generated', template: 'templates/harness-guard.sh' })),
     ],
   });
+  for (const n of guardCopies) put(top, `.githooks/${n}`, lines('#!/bin/sh', '# harness-bootstrap commit guard (generated).', 'exit 0'), 0o755);
   if (guardCopy) put(top, '.githooks/pre-merge-commit', lines('#!/bin/sh', '# harness-bootstrap commit guard (generated).', 'exit 0'), 0o755);
   put(top, '.agents/harness-models.json', { hosts: {} });
   put(top, 'scripts/run-counted.mjs', lines('// the copied counted runner', 'process.exit(0);'), 0o755);
@@ -153,7 +160,7 @@ async function buildRepo(tag, { guardCopy = false, hooksPath = null, husky = fal
       put(top, '.husky/_/reference-transaction', lines('#!/usr/bin/env sh', '. "$(dirname "$0")/h"'), 0o755);
       put(top, '.husky/reference-transaction', lines('#!/bin/sh', '# harness-bootstrap commit guard (generated).', 'exec sh .githooks/harness-guard.sh "$@"'), 0o644);
     }
-  } else {
+  } else if (ownHook) {
     put(top, '.githooks/pre-commit', lines(
       '#!/bin/sh',
       '# the project pre-commit',
@@ -180,8 +187,10 @@ async function buildRepo(tag, { guardCopy = false, hooksPath = null, husky = fal
   ));
   put(top, '.agents/skills/task-runner/SKILL.md', lines('---', 'name: task-runner', '---', '', '# Task runner'));
   put(top, 'package.json', { name: 'fixture', private: true, scripts: { test: 'bun test' } });
+  for (const [rel, [text, mode]] of Object.entries(extra)) put(top, rel, text, mode);
   git(top, ['add', '-A']);
   git(top, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'install']);
+  for (const [n, [text, mode]] of Object.entries(gitHooks)) put(top, `.git/hooks/${n}`, text, mode);
   if (husky) git(top, ['config', 'core.hooksPath', path.join(top, '.husky/_')]);
   else if (hooksPath !== null) git(top, ['config', 'core.hooksPath', hooksPath === 'abs' ? path.join(top, '.githooks') : hooksPath]);
 
@@ -189,8 +198,8 @@ async function buildRepo(tag, { guardCopy = false, hooksPath = null, husky = fal
   const bindings = planBindings({ top, manifest: m.manifest, history, runtimeDir: SKILL, aliasOf, host: 'mac', project: 'fixture' });
   const files = planFiles({ top, manifest: m.manifest, history, gates: bindings.harnessJson.gates || [] });
   const report = formatPlan({ manifest: m, bindings, files });
-  assert.strictEqual(report.ready, true, report.lines.join('\n'));
-  return { top, home, v12Line, plan: { manifest: m.manifest, bindings, files, ready: report.ready } };
+  if (ready) assert.strictEqual(report.ready, true, report.lines.join('\n'));
+  return { top, home, v12Line, dry: report.lines, plan: { manifest: m.manifest, bindings, files, ready: report.ready } };
 }
 
 test('snapshot: stamps, refused paths, created paths and a restore', async () => {
@@ -578,4 +587,296 @@ test('apply: the dry run after apply has nothing to do; an after-check DIFF neve
   assert.strictEqual(exists(top, '.agents/harness.json'), true);
   const again = formatPlan({ manifest: readManifest(top), bindings: null, files: null, harnessJson: exists(top, '.agents/harness.json') });
   assert.deepStrictEqual(again.lines, ['MIGRATE READY nothing to do']);
+});
+
+// ---- A1 (DEC-53, DEC-56): migrate never silently turns off a hook git runs ----------------------------
+
+const STUBS_URL = pathToFileURL(path.join(SKILL, 'runtime', 'stubs', 'index.mjs')).href;
+const realStubs = async () => {
+  const { writeStubs } = await import(STUBS_URL);
+  return ({ top: t }) => writeStubs({ top: t, mainline: 'main' });
+};
+const ZERO = '0'.repeat(40);
+
+/** The HARNESS_HOME half of an install (the runtime copy, `current`, host.json, the shim), so the stubs run it. -> harnessHome */
+async function installRuntime(tag, host = 'mac') {
+  const hh = tmpDir(`${tag}-hh`);
+  const inst = rel => import(pathToFileURL(path.join(SKILL, 'runtime', 'install', rel)).href);
+  const { copyRuntime, setCurrent } = await inst('copy.mjs');
+  const { writeHost, defaultModels } = await inst('hostfile.mjs');
+  const { writeShim } = await inst('shim.mjs');
+  const rt = copyRuntime({ skillDir: SKILL, agentsDir: path.join(ROOT, 'agents'), harnessHome: hh });
+  setCurrent(hh, rt.v);
+  writeHost(hh, { host, models: defaultModels(SKILL) });
+  writeShim({ harnessHome: hh, node: process.execPath });
+  return hh;
+}
+
+/** git with the hooks' environment (HARNESS_HOME at the installed runtime); never asserts. */
+function gitRun(cwd, args, hh) {
+  return spawnSync('git', ['-C', cwd, ...args], { env: { ...process.env, HARNESS_HOME: hh }, encoding: 'utf8', timeout: 120000 });
+}
+
+/** A hook that appends its name, its args (each in brackets) and, with stdin, its stdin to marker; exit 1 when failFlag exists. */
+function recorder(name, marker, { stdin = false, failFlag = null } = {}) {
+  return lines(
+    '#!/bin/sh',
+    `printf '%s' '${name}' >> '${marker}'`,
+    `for a in "$@"; do printf ' [%s]' "$a" >> '${marker}'; done`,
+    `printf '\\n' >> '${marker}'`,
+    ...(stdin ? [`cat >> '${marker}'`] : []),
+    ...(failFlag ? [`[ ! -f '${failFlag}' ] || exit 1`] : []),
+    'exit 0',
+  );
+}
+
+const readOr = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
+const carries = ls => ls.filter(l => /^MIGRATE hooks CARRY /.test(l));
+
+/** The LFS shape: core.hooksPath unset, an executable pre-push and post-checkout in .git/hooks, no .githooks. */
+async function lfsRepo(tag) {
+  const mark = tmpDir(`${tag}-mark`);
+  const marker = path.join(mark, 'ran.log');
+  const failFlag = path.join(mark, 'fail');
+  const built = await buildRepo(tag, {
+    ownHook: false,
+    gitHooks: {
+      'pre-push': [recorder('pre-push', marker, { stdin: true, failFlag }), 0o755],
+      'post-checkout': [recorder('post-checkout', marker), 0o755],
+    },
+  });
+  return { ...built, marker, failFlag };
+}
+
+const LFS_CARRIES = [
+  'MIGRATE hooks CARRY post-checkout .git/hooks/post-checkout -> .githooks/post-checkout',
+  'MIGRATE hooks CARRY pre-push .git/hooks/pre-push -> .githooks/pre-push.local',
+];
+
+test('apply (A1): with core.hooksPath unset, the hooks git ran from .git/hooks are carried as forwarders and still run', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { forwarderText } = await load('files-plan.mjs');
+  const { top, home, plan, dry, marker, failFlag } = await lfsRepo('a1');
+  assert.deepStrictEqual(carries(dry), LFS_CARRIES, dry.join('\n'));
+  const oldHooks = walk(path.join(top, '.git', 'hooks'), { git: true });
+  const hh = await installRuntime('a1');
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: await realStubs() });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  assert.deepStrictEqual(carries(r.lines), LFS_CARRIES, r.lines.join('\n'));
+  // two forwarders at 0755, POSIX sh, never a copy and never read as a harness copy; the old hooks stay
+  for (const [rel, name] of [['.githooks/post-checkout', 'post-checkout'], ['.githooks/pre-push.local', 'pre-push']]) {
+    assert.strictEqual(read(top, rel), forwarderText(name), rel);
+    assert.ok(!read(top, rel).includes('harness-bootstrap'), rel);
+    assert.strictEqual((fs.statSync(path.join(top, rel)).mode & 0o777).toString(8), '755', rel);
+    assert.strictEqual(spawnSync('sh', ['-n', path.join(top, rel)]).status, 0, `sh -n ${rel}`);
+  }
+  assert.deepStrictEqual(walk(path.join(top, '.git', 'hooks'), { git: true }), oldHooks, '.git/hooks untouched');
+  assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), path.join(top, '.githooks'));
+
+  // a feature push runs the old pre-push with the remote args and the ref lines on stdin
+  const bare = path.join(tmpDir('a1-remote'), 'remote.git');
+  git(path.dirname(bare), ['init', '-q', '--bare', bare]);
+  git(top, ['branch', 'feature']);
+  const sha = git(top, ['rev-parse', 'feature']).trim();
+  fs.rmSync(marker, { force: true });
+  const push = gitRun(top, ['push', '-q', bare, 'feature'], hh);
+  assert.strictEqual(push.status, 0, `${push.stdout}${push.stderr}`);
+  assert.strictEqual(readOr(marker), lines(`pre-push [${bare}] [${bare}]`, `refs/heads/feature ${sha} refs/heads/feature ${ZERO}`));
+  // a checkout runs the old post-checkout
+  fs.rmSync(marker, { force: true });
+  const co = gitRun(top, ['checkout', '-q', 'feature'], hh);
+  assert.strictEqual(co.status, 0, `${co.stdout}${co.stderr}`);
+  assert.strictEqual(readOr(marker), lines(`post-checkout [${sha}] [${sha}] [1]`));
+  // a pre-push that exits 1 still fails the push
+  fs.writeFileSync(failFlag, '');
+  git(top, ['branch', 'feature2']);
+  const bad = gitRun(top, ['push', '-q', bare, 'feature2'], hh);
+  assert.notStrictEqual(bad.status, 0, `${bad.stdout}${bad.stderr}`);
+  assert.strictEqual(spawnSync('git', ['-C', bare, 'rev-parse', '--verify', '-q', 'refs/heads/feature2']).status, 1, 'feature2 never reached the remote');
+});
+
+test('apply (A1): a failure after the carries removes both forwarders and unsets core.hooksPath again', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await lfsRepo('a1-undo');
+  const before = walk(top);
+  const oldHooks = walk(path.join(top, '.git', 'hooks'), { git: true });
+  // a grant file that is gone throws in step 11, after the carries and core.hooksPath
+  const files = { ...plan.files, grants: [...plan.files.grants, { file: 'docs/gone.md', line: 1, text: 'Grant: x', action: 'REWRITE' }] };
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan: { ...plan, files }, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.deepStrictEqual(carries(r.lines), LFS_CARRIES, r.lines.join('\n'));
+  assert.ok(r.lines.includes('MIGRATE hooks OK core.hooksPath unset again'), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED apply failed: grant file docs/gone.md is gone; restored ${r.snapshotDir}`);
+  assert.deepStrictEqual(walk(top), before);
+  assert.strictEqual(exists(top, '.githooks'), false, 'both forwarders and the emptied .githooks are gone');
+  assert.strictEqual(spawnSync('git', ['-C', top, 'config', '--get', 'core.hooksPath']).status, 1, 'core.hooksPath unset again');
+  assert.deepStrictEqual(walk(path.join(top, '.git', 'hooks'), { git: true }), oldHooks, '.git/hooks untouched');
+});
+
+test('apply (A1): a forwarder target that appeared after the plan is never overwritten; the apply restores and blocks', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await lfsRepo('a1-late');
+  put(top, '.githooks/post-checkout', lines('#!/bin/sh', 'echo owner'), 0o755);
+  const before = walk(top);
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.match(r.lines[r.lines.length - 1], /^MIGRATE BLOCKED apply failed: own hook \.git\/hooks\/post-checkout: \.githooks\/post-checkout exists, never overwritten; restored /);
+  assert.deepStrictEqual(walk(top), before);
+  assert.strictEqual(spawnSync('git', ['-C', top, 'config', '--get', 'core.hooksPath']).status, 1, 'core.hooksPath still unset');
+});
+
+test('apply (A1): a hook in .git/hooks migrate cannot carry blocks by name, with nothing written', async () => {
+  const { runMigrate } = await load('run.mjs');
+  const { writeHost, defaultModels } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'install', 'hostfile.mjs')).href);
+  const own = lines('#!/bin/sh', 'exit 0');
+  const cases = [
+    {
+      tag: 'a1-b-local',
+      opts: { extra: { '.githooks/pre-push.local': [own, 0o755] }, gitHooks: { 'pre-push': [own, 0o755] } },
+      why: 'own hook .git/hooks/pre-push and .githooks/pre-push.local both exist: fold one into the other (the stub runs only .githooks/pre-push.local), then run harness migrate again',
+    },
+    {
+      tag: 'a1-b-moved',
+      opts: { ownHook: true, gitHooks: { 'pre-commit': [own, 0o755] } },
+      why: 'own hook .git/hooks/pre-commit and .githooks/pre-commit both move to .githooks/pre-commit.local: fold one into the other, then run harness migrate again',
+    },
+    {
+      tag: 'a1-b-reftx',
+      opts: { gitHooks: { 'reference-transaction': [own, 0o755] } },
+      why: 'own hook .git/hooks/reference-transaction: the reference-transaction stub runs .githooks/reference-transaction.local only for a mainline change, so migrate cannot carry it: fold it into another hook or remove it, then run harness migrate again',
+    },
+    {
+      tag: 'a1-b-copy',
+      opts: { gitHooks: { 'pre-commit': [lines('#!/bin/sh', '# harness-bootstrap commit guard (generated).', 'exit 0'), 0o755] } },
+      why: '.git/hooks/pre-commit is a harness guard copy that git runs now: delete it (the stubs replace it), then run harness migrate again',
+    },
+  ];
+  for (const c of cases) {
+    const { top, home, dry } = await buildRepo(c.tag, { ownHook: false, ready: false, ...c.opts });
+    assert.ok(dry.includes(`MIGRATE files FAIL ${c.why}`), `${c.tag}\n${dry.join('\n')}`);
+    assert.strictEqual(carries(dry).filter(l => l.includes('.git/hooks/')).length, 0, `${c.tag}: no carry from .git/hooks`);
+    const hh = path.join(home, 'hh');
+    writeHost(hh, { host: 'mac', models: defaultModels(SKILL) });
+    const before = walk(top);
+    const oldHooks = walk(path.join(top, '.git', 'hooks'), { git: true });
+    const r = await runMigrate({ mode: 'apply', cwd: top, ctx: { home: hh, runtimeDir: SKILL } });
+    assert.notStrictEqual(r.code, 0, r.lines.join('\n'));
+    assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${c.why}`, `${c.tag}\n${r.lines.join('\n')}`);
+    assert.deepStrictEqual(walk(top), before, `${c.tag}: nothing changed`);
+    assert.deepStrictEqual(walk(path.join(top, '.git', 'hooks'), { git: true }), oldHooks, `${c.tag}: .git/hooks untouched`);
+    assert.strictEqual(spawnSync('git', ['-C', top, 'config', '--get', 'core.hooksPath']).status, 1, `${c.tag}: core.hooksPath still unset`);
+    assert.ok(!fs.existsSync(path.join(hh, 'migrate')), `${c.tag}: no snapshot`);
+  }
+});
+
+test('apply (A1): the .githooks shape, guard copies plus an own pre-push: one CARRY, a feature push runs it, a mainline push is refused first', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const mark = tmpDir('gh-mark');
+  const marker = path.join(mark, 'ran.log');
+  const { top, home, plan, dry } = await buildRepo('gh', {
+    ownHook: false,
+    hooksPath: 'abs',
+    guardCopies: ['pre-commit', 'pre-merge-commit', 'reference-transaction'],
+    extra: { '.githooks/pre-push': [recorder('own-pre-push', marker, { stdin: true }), 0o755] },
+  });
+  const one = ['MIGRATE hooks CARRY pre-push .githooks/pre-push -> .githooks/pre-push.local'];
+  assert.deepStrictEqual(carries(dry), one, dry.join('\n'));
+  const hh = await installRuntime('gh');
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: await realStubs() });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  assert.deepStrictEqual(carries(r.lines), one, r.lines.join('\n'));
+
+  const bare = path.join(tmpDir('gh-remote'), 'remote.git');
+  git(path.dirname(bare), ['init', '-q', '--bare', bare]);
+  git(top, ['branch', 'feature']);
+  const sha = git(top, ['rev-parse', 'feature']).trim();
+  const push = gitRun(top, ['push', '-q', bare, 'feature'], hh);
+  assert.strictEqual(push.status, 0, `${push.stdout}${push.stderr}`);
+  assert.strictEqual(readOr(marker), lines(`own-pre-push [${bare}] [${bare}]`, `refs/heads/feature ${sha} refs/heads/feature ${ZERO}`));
+  // the mainline: the harness refuses it before the own hook runs
+  fs.rmSync(marker, { force: true });
+  const main = gitRun(top, ['push', '-q', bare, 'main'], hh);
+  assert.notStrictEqual(main.status, 0, `${main.stdout}${main.stderr}`);
+  assert.match(main.stderr, /harness/, main.stderr);
+  assert.strictEqual(readOr(marker), '', 'the own pre-push did not run');
+  assert.strictEqual(spawnSync('git', ['-C', bare, 'rev-parse', '--verify', '-q', 'refs/heads/main']).status, 1, 'main never reached the remote');
+});
+
+test('apply (A1, DEC-39 c): the husky shape keeps .husky/_, carries nothing, and a mainline commit is refused before lint-staged', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const mark = tmpDir('hk-mark');
+  const marker = path.join(mark, 'ran.log');
+  // husky v9: .husky/_/h runs .husky/<name> with sh -e; one wrapper per hook name
+  const h = lines(
+    '#!/usr/bin/env sh',
+    'n=$(basename "$0")',
+    's=$(dirname "$(dirname "$0")")/$n',
+    '[ ! -f "$s" ] && exit 0',
+    'sh -e "$s" "$@"',
+    'c=$?',
+    '[ $c != 0 ] && echo "husky - $n script failed (code $c)"',
+    'exit $c',
+  );
+  const wrapper = lines('#!/usr/bin/env sh', '. "$(dirname "$0")/h"');
+  const names = ['commit-msg', 'post-checkout', 'post-commit', 'post-merge', 'pre-commit', 'pre-merge-commit', 'pre-push', 'pre-rebase', 'prepare-commit-msg'];
+  const extra = {
+    '.husky/_/h': [h, 0o755],
+    ...Object.fromEntries(names.map(n => [`.husky/_/${n}`, [wrapper, 0o755]])),
+    '.husky/pre-commit': [lines('sh .githooks/harness-guard.sh || exit 1', `echo 'lint-staged ran' >> '${marker}'`), 0o644],
+    '.husky/pre-merge-commit': [lines('sh .githooks/harness-guard.sh || exit 1'), 0o644],
+    '.husky/reference-transaction': [lines('exec sh .githooks/harness-guard.sh "$@"'), 0o644],
+    '.husky/post-merge': [lines('echo post-merge'), 0o644],
+  };
+  const { top, home, plan, dry } = await buildRepo('hk', { husky: true, extra });
+  assert.deepStrictEqual(carries(dry), [], dry.join('\n'));
+  const huskyDir = path.join(top, '.husky', '_');
+  // the hooks run on a host that is not harness.json's home: the mainline commits only there (G5)
+  assert.strictEqual(plan.bindings.harnessJson.home, 'mac');
+  const hh = await installRuntime('hk', 'bench');
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: await realStubs() });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  assert.deepStrictEqual(carries(r.lines), [], r.lines.join('\n'));
+  assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), huskyDir);
+  assert.strictEqual(read(top, '.husky/_/h'), h, '.husky/_ untouched');
+
+  const COMMIT_ID = ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m'];
+  // a feature commit runs the stub, then the lint-staged line
+  assert.strictEqual(gitRun(top, ['checkout', '-q', '-b', 'feature'], hh).status, 0);
+  put(top, 'src/a.txt', 'a\n');
+  git(top, ['add', 'src/a.txt']);
+  const feat = gitRun(top, [...COMMIT_ID, 'feature work'], hh);
+  assert.strictEqual(feat.status, 0, `${feat.stdout}${feat.stderr}`);
+  assert.strictEqual(readOr(marker), lines('lint-staged ran'));
+  // a mainline commit is refused before the lint-staged line runs
+  fs.rmSync(marker, { force: true });
+  assert.strictEqual(gitRun(top, ['checkout', '-q', 'main'], hh).status, 0);
+  put(top, 'src/b.txt', 'b\n');
+  git(top, ['add', 'src/b.txt']);
+  const head = git(top, ['rev-parse', 'main']).trim();
+  const onMain = gitRun(top, [...COMMIT_ID, 'on main'], hh);
+  assert.notStrictEqual(onMain.status, 0, `${onMain.stdout}${onMain.stderr}`);
+  assert.match(onMain.stderr, /main commits only on mac/, onMain.stderr);
+  assert.strictEqual(readOr(marker), '', 'lint-staged never ran');
+  assert.strictEqual(git(top, ['rev-parse', 'main']).trim(), head, 'main did not move');
+});
+
+test('check (A1 backstop): a carried hook whose forwarder is gone or not executable no longer runs, and --check FAILs', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { checkMigration } = await load('check.mjs');
+  const { top, home, plan } = await lfsRepo('a1-back');
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: await realStubs() });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  const ok = await checkMigration({ top, harnessHome: home, runtimeDir: SKILL });
+  assert.ok(ok.lines.includes('MIGRATE check OK own hooks 2 carried from .git/hooks'), ok.lines.join('\n'));
+  assert.ok(!ok.lines.some(l => l.includes('no longer runs')), ok.lines.join('\n'));
+  fs.rmSync(path.join(top, '.githooks', 'post-checkout'));
+  fs.chmodSync(path.join(top, '.githooks', 'pre-push.local'), 0o644);
+  const bad = await checkMigration({ top, harnessHome: home, runtimeDir: SKILL });
+  assert.strictEqual(bad.code, 1, bad.lines.join('\n'));
+  const fails = bad.lines.filter(l => l.startsWith('MIGRATE check FAIL ') && l.includes('no longer runs'));
+  assert.deepStrictEqual(fails, [
+    'MIGRATE check FAIL own hook .git/hooks/post-checkout no longer runs: core.hooksPath is .githooks and nothing there runs it',
+    'MIGRATE check FAIL own hook .git/hooks/pre-push no longer runs: core.hooksPath is .githooks and nothing there runs it',
+  ], bad.lines.join('\n'));
+  assert.ok(!bad.lines.some(l => l.startsWith('MIGRATE check OK own hooks ')), bad.lines.join('\n'));
 });

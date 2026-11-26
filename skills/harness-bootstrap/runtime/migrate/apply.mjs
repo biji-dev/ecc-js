@@ -1,5 +1,6 @@
 // harness-bootstrap migrate: `harness migrate --apply`. It carries out the dry-run plan of 05a/05b: writes
-// `.agents/harness.json`, moves the project's own git hooks aside, puts the v14 stubs in, removes the
+// `.agents/harness.json`, moves the project's own git hooks aside (and, A1, writes a forwarder in .githooks for
+// each hook git ran from the common dir's hooks), puts the v14 stubs in, removes the
 // project-level hook entries, deletes the copies the runtime now provides and the manifest, adds the
 // .gitignore daily line, creates docs/harness/upstream-notes.md when missing and rewrites standing grants.
 // DEC-39: core.hooksPath at the own .githooks is written absolute (unset or relative: git reads a relative
@@ -9,13 +10,13 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync,
+  chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { checklist } from './checklist.mjs';
 import { addGitignore, editOwnHook, editSettings, rewriteGrants } from './edits.mjs';
 import {
-  MANIFEST_PATH, STUB_HOOKS, UPSTREAM_NOTES, UPSTREAM_NOTES_TEXT, dropLine, hooksPathKind, planGates,
+  MANIFEST_PATH, STUB_HOOKS, UPSTREAM_NOTES, UPSTREAM_NOTES_TEXT, dropLine, forwarderText, hooksPathKind, planGates,
 } from './files-plan.mjs';
 import { recordCreated, restoreSnapshot, takeSnapshot } from './snapshot.mjs';
 
@@ -65,6 +66,19 @@ function writeAtomic(file, text, mode) {
   writeFileSync(tmp, text);
   chmodSync(tmp, mode);
   renameSync(tmp, file);
+}
+
+/** Writes a new file atomically at `mode`; a file already at the path is never overwritten (it throws EEXIST). */
+function writeNew(file, text, mode) {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  writeFileSync(tmp, text);
+  try {
+    chmodSync(tmp, mode);
+    linkSync(tmp, file);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 
 const modeOf = (file, fallback = 0o644) => {
@@ -206,7 +220,9 @@ export async function applyMigration({
   // DEC-38: the listed tests of a deleted copy go with it
   const deletedTests = list(files.deletedTests).map((d) => d.path);
   const snapPaths = [
-    MANIFEST_PATH, ...provided, ...deletedTests, ...ownHooks.map((h) => h.path), ...ownHooks.filter((h) => h.movesTo).map((h) => h.movesTo),
+    // a carried hook (A1) stays where it is: only its forwarder is written, a created path
+    MANIFEST_PATH, ...provided, ...deletedTests, ...ownHooks.filter((h) => !h.carry).map((h) => h.path),
+    ...ownHooks.filter((h) => h.movesTo && !h.carry).map((h) => h.movesTo),
     ...removeFiles, '.gitignore', ...grantFiles.keys(), HARNESS_JSON,
   ];
   let snap;
@@ -295,7 +311,7 @@ export async function applyMigration({
       lines.push(`MIGRATE hooks OK ${h.name} edited ${h.path}${runs}`);
     }
     for (const h of ownHooks) {
-      if (h.husky || !h.stubPath || !h.movesTo) continue;
+      if (h.husky || h.carry || !h.stubPath || !h.movesTo) continue;
       const src = abs(top, h.path);
       const text = readText(src);
       if (text === null) throw new Error(`own hook ${h.path} is gone`);
@@ -306,7 +322,27 @@ export async function applyMigration({
       writeAtomic(abs(top, h.movesTo), r.ok ? r.text : text, modeOf(src, 0o755));
       if (!r.ok) lines.push(`MIGRATE hooks DIFF ${h.path} T2 left for the judgment half: ${one(r.why)}`);
       removeFile(top, h.path);
-      lines.push(`MIGRATE hooks OK ${h.name} moved ${h.path} -> ${h.movesTo}${r.ok && r.changed ? `, ${r.replaced.length} lines neutralized` : ''}`);
+      lines.push(`MIGRATE hooks CARRY ${h.name} ${h.path} -> ${h.movesTo}${r.ok && r.changed ? `, ${r.replaced.length} lines neutralized` : ''}`);
+    }
+    // A1 (DEC-53, DEC-56): each hook git ran from the common dir's hooks gets its forwarder, written new at
+    // 0755 and never over a file; the created set takes it, so a restore removes it
+    for (const h of ownHooks) {
+      if (!h.carry || !h.movesTo) continue;
+      const file = abs(top, h.movesTo);
+      const exists = `own hook ${h.path}: ${h.movesTo} exists, never overwritten`;
+      if (lstatOf(file)) throw new Error(exists);
+      try {
+        writeNew(file, forwarderText(h.name), 0o755);
+      } catch (error) {
+        throw error && error.code === 'EEXIST' ? new Error(exists) : error;
+      }
+      try {
+        created([h.movesTo]);
+      } catch (error) {
+        rmSync(file, { force: true });
+        throw error;
+      }
+      lines.push(`MIGRATE hooks CARRY ${h.name} ${h.path} -> ${h.movesTo}`);
     }
 
     // 6. stubs, and core.hooksPath. A provided copy at a stub path (an older install's guard hook) goes

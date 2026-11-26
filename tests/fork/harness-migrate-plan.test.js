@@ -912,7 +912,7 @@ test('formatPlan: files null, a 05b-shaped files plan, and no manifest', async (
     'MIGRATE files DIFF scripts/lib/qzx-core.mjs missing',
     'MIGRATE hooks DIFF commit-msg guard call at line 5: sh .githooks/harness-guard.sh',
     'MIGRATE files OK delete 3 keep 2',
-    'MIGRATE hooks OK commit-msg moves .githooks/commit-msg -> .githooks/commit-msg.local',
+    'MIGRATE hooks CARRY commit-msg .githooks/commit-msg -> .githooks/commit-msg.local',
     'MIGRATE hooks OK commit-msg full suite at line 20: bun test --bail',
     'MIGRATE hooks OK qzx-tool stays at .githooks/qzx-tool',
     'MIGRATE settings OK remove 2 keep 1',

@@ -835,7 +835,7 @@ function tmpDir(tag) {
 }
 
 const STUBS = ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push'];
-const CLI_LINE = /^MIGRATE \S+ (OK|DIFF|FAIL|SKIP|REWRITE|KEEP|ADD)( |$)|^MIGRATE READY$/;
+const CLI_LINE = /^MIGRATE \S+ (OK|DIFF|FAIL|SKIP|REWRITE|KEEP|ADD|CARRY)( |$)|^MIGRATE READY$/;
 
 /** The CLI's environment: no NODE_*, no hook switch, no git location; HOME and HARNESS_HOME in temp dirs. */
 function cliEnv({ home, harnessHome }) {

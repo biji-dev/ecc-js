@@ -239,8 +239,9 @@ export function homeBlocked({ home, host, env = process.env }) {
 
 /**
  * <top>/.githooks/<name>.local when it is a regular file (links followed) with an execute bit: runs it with
- * args and the same stdin, the caller's NODE_* back in its env. -> its exit code (a signal: 1), 0 when there
- * is none.
+ * args and the same stdin. -> its exit code (a signal: 1), 0 when there is none. callerNodeEnv restores only
+ * the HARNESS_CALLER_NODE_* the shim saved; under the git stubs there are none (the stub unsets NODE_* before
+ * the shim runs), so a .local run from git gets none of the caller's NODE_*.
  */
 export function runLocal({ top, name, args = [], stdin = Buffer.alloc(0), env = process.env, cwd = process.cwd() }) {
   if (!top) return Promise.resolve(0);

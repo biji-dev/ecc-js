@@ -11,19 +11,27 @@
  *           replay-base branch is M^1 and HEAD is M, detached; the old script (its gates stubbed to
  *           `true`) and the runtime's run-gates.sh (with harness.json, its gates' cmd `true`, counted
  *           dropped) each run once, 120 s bound, and each gate's RUN | SKIP:<class> | ABSENT and the
- *           SUMMARY mode are compared.
+ *           SUMMARY mode are compared. A run is ok only when it exits 0 and prints a SUMMARY; a side
+ *           that is not ok (exit<n>, exitsignal, timeout) is a `run` diff, never SAME.
  *   cells   the review-gate golden matrix (matrix.mjs) of the old core (HARNESS_BINDINGS=off) against the
- *           runtime's core with top's harness.json, each in a child process.
+ *           runtime's core with top's harness.json, each in a child process, every cell under the
+ *           injected bindings (the logic); then `bindings`, each side's own bound lists (matrix.mjs
+ *           boundLists), name by name as sets: one SAME, or a diff with old/new the sha8 of the sorted
+ *           list joined by newlines (ABSENT for a name the new side does not export; a name only the
+ *           new side exports is not compared).
  * A diff is { merge, field, old, new, intended, oldText?, newText? }; `same` counts the comparisons that
- * matched; `skipped` lists the halves whose old file is missing. The temp dir goes in a finally.
+ * matched; `skipped` lists the halves whose old file is missing. The temp dir goes in a finally; while
+ * replay() runs, a SIGTERM, SIGINT or SIGHUP kills every live child's group (child.mjs killLive), removes
+ * the temp dir and the handlers, and raises the signal again, so the exit status is the signal's.
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ALIASES, revive } from '../lib/bindings.mjs';
-import { replayEnv, runCaptured } from './child.mjs';
-import { ABSENT, cellRule, gateRewrite, lightPathsHold, t7SelfTest } from './rules.mjs';
+import { killLive, replayEnv, runCaptured } from './child.mjs';
+import { ARRAY_NAMES } from './matrix.mjs';
+import { ABSENT, bindingsRule, cellRule, gateRewrite, lightPathsHold, t7SelfTest } from './rules.mjs';
 import { assignedValue, gatesBlock, stubGates } from './shell.mjs';
 
 export const RUN_TIMEOUT_MS = 120000;
@@ -66,7 +74,10 @@ function boundGates(data) {
   return gates.filter((g) => g && typeof g === 'object').map((g) => ({ name: String(g.name), mode: String(g.mode), cmd: String(g.cmd), counted: countedText(g.counted) }));
 }
 
-/** One run's decisions: { status: ok | timeout | exit<n>, mode, gates: {name: RUN | SKIP:<class>} }. */
+/**
+ * One run's decisions: { status: ok | timeout | exit<n> | exitsignal, mode, gates: {name: RUN | SKIP:<class>} }.
+ * ok only for an exit 0 with a SUMMARY; a non-zero exit or a signal keeps what it printed for the text.
+ */
 function readRun(r) {
   if (r.timedOut) return { status: 'timeout', mode: null, gates: {} };
   const gates = {};
@@ -86,9 +97,10 @@ function readRun(r) {
     m = line.match(/^SUMMARY .*\(([a-z]+)\)$/);
     if (m) mode = m[1];
   }
-  if (mode === null) return { status: `exit${r.code === null ? 'signal' : r.code}`, mode: null, gates };
-  return { status: 'ok', mode, gates };
+  return { status: r.code === 0 && mode !== null ? 'ok' : `exit${r.code === null ? 'signal' : r.code}`, mode, gates };
 }
+
+const runText = (x) => `${x.status} mode=${x.mode ?? '-'}${Object.entries(x.gates).map(([g, v]) => ` ${g}=${v}`).join('')}`;
 
 const words = (outcomes, cell) => (cell === ABSENT ? ABSENT : String(cell).split(' ').map((k) => outcomes[k] ?? `?${k}`).join(' || '));
 const showCell = (cell) => (cell === ABSENT ? ABSENT : String(cell).split(' ').join(','));
@@ -198,7 +210,7 @@ async function replayOne(t, cx, sides, m) {
   const o = sides.oldGates.length ? await sides.run(sides.oldCopy, 'old', 'off') : none;
   const n = sides.newGates.length ? await sides.run(cx.newScript, 'new', sides.stubJson) : none;
   if (o.status !== 'ok' || n.status !== 'ok') {
-    t.diffs.push({ merge: mk, field: 'run', old: o.status, new: n.status, intended: null });
+    t.diffs.push({ merge: mk, field: 'run', old: o.status, new: n.status, intended: null, oldText: runText(o), newText: runText(n) });
     return;
   }
   compareMerge(t, mk, sides, o, n, lightPathsHold(d.out.split('\n').filter(Boolean), sides.rx));
@@ -253,10 +265,33 @@ async function cellsSide(cx, core, bindings) {
   if (r.code !== 0) return { error: r.err.trim().split('\n')[0] || `exit ${r.code}` };
   try {
     const j = JSON.parse(r.out);
-    return j && typeof j.cells === 'object' && typeof j.outcomes === 'object' ? j : { error: 'no cells' };
+    const obj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+    return j && obj(j.cells) && obj(j.outcomes) && obj(j.bound) ? j : { error: 'no cells' };
   } catch (e) {
     return { error: e.message };
   }
+}
+
+// ---- bindings: each side's own bound lists
+
+const listText = (list) => [...new Set(list.map(String))].sort().join('\n');
+
+function compareBound(t, field, ol, nl) {
+  if (!Array.isArray(ol)) return; // a name only the new side exports (TRIVIAL against v13) is not compared
+  const ot = listText(ol);
+  if (!Array.isArray(nl)) {
+    t.diffs.push({ merge: 'bindings', field, old: sha8(ot), new: ABSENT, intended: null, oldText: ot });
+    return;
+  }
+  const nt = listText(nl);
+  compare(t, ot === nt, () => ({ merge: 'bindings', field, old: sha8(ot), new: sha8(nt), intended: bindingsRule(field, ol, nl), oldText: ot, newText: nt }));
+}
+
+function compareBindings(t, o, n) {
+  for (const name of ARRAY_NAMES) compareBound(t, name, o[name], n[name]);
+  const ot = o.TRIGGERS && typeof o.TRIGGERS === 'object' ? o.TRIGGERS : {};
+  const nt = n.TRIGGERS && typeof n.TRIGGERS === 'object' ? n.TRIGGERS : {};
+  for (const key of Object.keys(ot).sort()) compareBound(t, `TRIGGERS:${key}`, ot[key], nt[key]);
 }
 
 async function compareCells(t, cx, oldCore, newCore) {
@@ -269,8 +304,32 @@ async function compareCells(t, cx, oldCore, newCore) {
   for (const key of keys) {
     const ov = o.cells[key] ?? ABSENT;
     const nv = n.cells[key] ?? ABSENT;
-    compare(t, ov === nv, () => ({ merge: 'cells', field: key.split(' ').join(':'), old: showCell(ov), new: showCell(nv), intended: cellRule(key, ov, nv, n.outcomes), oldText: words(o.outcomes, ov), newText: words(n.outcomes, nv) }));
+    compare(t, ov === nv, () => ({ merge: 'cells', field: key.split(' ').join(':'), old: showCell(ov), new: showCell(nv), intended: cellRule(key, o, n), oldText: words(o.outcomes, ov), newText: words(n.outcomes, nv) }));
   }
+  compareBindings(t, o.bound, n.bound);
+}
+
+const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+
+/** TERM, INT and HUP handlers for the replay's run: kill the live children, remove `dirs`, raise the signal again. -> remove() */
+function onSignals(dirs) {
+  const remove = () => {
+    for (const s of SIGNALS) process.removeListener(s, handler);
+  };
+  function handler(signal) {
+    killLive();
+    for (const d of dirs) {
+      try {
+        fs.rmSync(d, { recursive: true, force: true });
+      } catch {
+        // best effort: the process ends by the signal next
+      }
+    }
+    remove();
+    process.kill(process.pid, signal);
+  }
+  for (const s of SIGNALS) process.on(s, handler);
+  return remove;
 }
 
 export async function replay({ top, oldDir, last = 20, runtimeDir }) {
@@ -281,8 +340,12 @@ export async function replay({ top, oldDir, last = 20, runtimeDir }) {
   const gatesT = { same: 0, diffs: [] };
   const cellsT = { same: 0, diffs: [] };
   const skipped = [];
-  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-replay-')));
+  const dirs = [];
+  const offSignals = onSignals(dirs);
+  let tmp;
   try {
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-replay-')));
+    dirs.push(tmp);
     const { env } = replayEnv(tmp, runtimeDir);
     const cx = {
       top,
@@ -300,7 +363,8 @@ export async function replay({ top, oldDir, last = 20, runtimeDir }) {
     if (fs.existsSync(oldCore)) await compareCells(cellsT, cx, oldCore, path.join(runtimeDir, 'templates', 'scripts', 'lib', 'review-gate-core.mjs'));
     else skipped.push({ half: 'cells', path: oldCore });
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    offSignals();
+    if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   }
   return { same: gatesT.same + cellsT.same, diffs: [...gatesT.diffs, ...cellsT.diffs], skipped };
 }

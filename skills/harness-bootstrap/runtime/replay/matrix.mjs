@@ -1,6 +1,11 @@
 // harness replay: the review-gate golden matrix over a core module (harness v14, slice S3, C6, SK9). [M] mechanism (ships as-is).
 /**
  *   goldenMatrix(core) -> { outcomes, decide, landing }
+ *   boundLists(core) -> { <NAME>: [entry], TRIGGERS?: { <reviewer>: [entry] } }
+ *
+ * boundLists is the core's own bound values, read before goldenMatrix injects: each of ARRAY_NAMES the
+ * core exports as an array, and each TRIGGERS key, as a list of `/source/flags` strings (a string entry
+ * as `/<string>/`). The replay compares the two sides' lists as sets (replay.mjs, `bindings`).
  *
  * The generator of templates/scripts/lib/review-gate-core.test.mjs, over the exports of a given core
  * module instead of the one beside the test: the same archetypes, cell keys, outcome texts and ids
@@ -45,7 +50,19 @@ const INJECTED = {
     'database-reviewer': [/(^|\/)migrations?\//i, /(^|\/)drizzle\//i, /\.sql$/i, /(^|\/)schema\.(ts|js|prisma|sql)$/i],
   },
 };
-const ARRAY_NAMES = ['CRITICAL', 'NON_PRODUCTION', 'TESTS', 'INSTRUCTIONS', 'HARNESS', 'GUARDS', 'TRIVIAL'];
+export const ARRAY_NAMES = ['CRITICAL', 'NON_PRODUCTION', 'TESTS', 'INSTRUCTIONS', 'HARNESS', 'GUARDS', 'TRIVIAL'];
+
+const entryText = (e) => (e instanceof RegExp ? `/${e.source}/${e.flags}` : `/${String(e)}/`);
+
+export function boundLists(core) {
+  const out = {};
+  for (const name of ARRAY_NAMES) if (Array.isArray(core[name])) out[name] = core[name].map(entryText);
+  const triggers = core.TRIGGERS;
+  if (triggers && typeof triggers === 'object' && !Array.isArray(triggers)) {
+    out.TRIGGERS = Object.fromEntries(Object.entries(triggers).map(([k, v]) => [k, (Array.isArray(v) ? v : [v]).map(entryText)]));
+  }
+  return out;
+}
 
 const COLD = 'src/ui/panel.tsx';
 const HOT = 'src/core/engine.ts';

@@ -6,9 +6,16 @@
  *   lightPathsHold(paths, rx)        light-run's own path check: the merge's paths (minus .review-work/)
  *                                    are not none and each matches a light pattern
  *   gateRewrite(oldCmd, newCmd)      gate-rewrite (DEC-33)
- *   t7SelfTest(oldCmd)               t7-self-test (DEC-37)
- *   cellRule(key, oldCell, newCell, newOutcomes)
- *                                    fix-round-cap, trivial-tier or guard-bindings (spec 21, SK9), else null
+ *   t7SelfTest(oldCmd)               t7-self-test (DEC-37): the cmd has the self-test shape only
+ *   bindingsRule(field, oldList, newList)
+ *                                    guard-additions (guardAdditions), else null: a `bindings` diff, the two
+ *                                    sides' bound lists as `/source/flags` strings
+ *   cellRule(key, oldSide, newSide)  fix-round-cap, trivial-tier or guard-bindings (spec 21, SK9), else null;
+ *                                    a side is { cells, outcomes } as its cells child printed them
+ *
+ *   guard-additions  field GUARDS, and the old list with v14's two alternation insertions applied to each
+ *                    entry (`^\.agents\/(harness-manifest\.json|` gains `harness\.json|`, and
+ *                    `|claude-run-core)\.mjs$` gains `|bindings`) is the new list, as a set
  */
 import { GOLDEN_LANDS, GOLDEN_ROUNDS } from './matrix.mjs';
 import { shellWords } from './shell.mjs';
@@ -56,28 +63,73 @@ export function gateRewrite(oldCmd, newCmd) {
   return oldCmd.replaceAll('node scripts/run-counted.mjs', 'harness run run-counted').replaceAll('bash scripts/run-gates.sh', 'harness gates') === newCmd;
 }
 
-// a test path argument: a test file name (a glob allowed) or a path through a tests directory
-const TEST_ARG = /(^|\/)[^/]*\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)(tests?|__tests__|e2e)(\/|$)/;
 const SELF_TEST = /^scripts\/lib\/[^/ ]*\.test\.mjs$/;
-// the words a runner line may hold besides flags, numbers and its test paths
-const RUNNER_WORDS = new Set(['node', 'bun', 'npx', 'vitest', 'harness', 'run', 'run-counted', 'scripts/run-counted.mjs', 'test', 'tap', 'spec', 'dot', 'junit']);
+const NUM = /^[0-9]+$/;
+const KIND_WORD = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+const REPORTERS = new Set(['tap', 'spec', 'dot', 'junit']);
+// [name, value test, joined only (`--name=<v>`, never `--name <v>`)]
+const WRAPPER_FLAGS = [['--kind', (v) => KIND_WORD.test(v), false], ['--min', (v) => NUM.test(v), false]];
+const TEST_FLAGS = [['--test-reporter', (v) => REPORTERS.has(v), false], ['--test-concurrency', (v) => NUM.test(v), true], ['--test-timeout', (v) => NUM.test(v), true]];
+
+/** The index past the flags of `allowed` from words[i] on (up to a `--` or a word that is no flag), or -1 at a flag that does not read. */
+function skipFlags(words, i, allowed) {
+  let k = i;
+  while (k < words.length && words[k].startsWith('-') && words[k] !== '--') {
+    const w = words[k];
+    const eq = w.indexOf('=');
+    const f = allowed.find(([name]) => name === (eq < 0 ? w : w.slice(0, eq)));
+    if (!f) return -1;
+    const [, ok, joinedOnly] = f;
+    if (eq >= 0) {
+      if (!ok(w.slice(eq + 1))) return -1;
+      k += 1;
+    } else {
+      if (joinedOnly || k + 1 >= words.length || !ok(words[k + 1])) return -1;
+      k += 2;
+    }
+  }
+  return k;
+}
 
 /**
- * DEC-37: the cmd runs only scripts/lib/*.test.mjs files: it reads as plain words (no operator, no
- * expansion), every test path argument matches ^scripts/lib/[^/ ]*\.test\.mjs$ (a glob included),
- * there is at least one, and every other word is a flag, a number or a runner word.
+ * DEC-37: the cmd is the self-test shape, its words (plain: no operator, no expansion) in this order:
+ * optionally a run-counted wrapper (`node scripts/run-counted.mjs` or `harness run run-counted`, then
+ * only --kind <word> and --min <n>, each also as --name=<v>, then `--`); then `node --test`, then only
+ * --test-reporter <tap|spec|dot|junit> (or =), --test-concurrency=<n> and --test-timeout=<n>; then one
+ * or more paths, each ^scripts/lib/[^/ ]*\.test\.mjs$ (a glob allowed), and nothing after them.
  */
 export function t7SelfTest(cmd) {
   const words = typeof cmd === 'string' ? shellWords(cmd, { globs: true }) : null;
   if (!words || !words.length) return false;
-  let tests = 0;
-  for (const w of words) {
-    if (TEST_ARG.test(w)) {
-      if (!SELF_TEST.test(w)) return false;
-      tests += 1;
-    } else if (!(w.startsWith('-') || /^[0-9]+$/.test(w) || RUNNER_WORDS.has(w))) return false;
+  const at = (i, ...seq) => seq.every((s, k) => words[i + k] === s);
+  let i = 0;
+  if (at(0, 'node', 'scripts/run-counted.mjs') || at(0, 'harness', 'run', 'run-counted')) {
+    i = skipFlags(words, words[0] === 'node' ? 2 : 3, WRAPPER_FLAGS);
+    if (i < 0 || words[i] !== '--') return false;
+    i += 1;
   }
-  return tests > 0;
+  if (!at(i, 'node', '--test')) return false;
+  i = skipFlags(words, i + 2, TEST_FLAGS);
+  if (i < 0 || i >= words.length) return false;
+  return words.slice(i).every((w) => SELF_TEST.test(w));
+}
+
+// v14's two GUARDS alternation insertions, on the `/source/flags` text of an entry
+const GUARD_INSERTIONS = [
+  ['^\\.agents\\/(harness-manifest\\.json|', '^\\.agents\\/(harness\\.json|harness-manifest\\.json|'],
+  ['|claude-run-core)\\.mjs$', '|claude-run-core|bindings)\\.mjs$'],
+];
+
+/** guard-additions on two bound GUARDS lists (see the header). */
+export function guardAdditions(oldList, newList) {
+  if (!Array.isArray(oldList) || !Array.isArray(newList)) return false;
+  const moved = new Set(oldList.map((e) => GUARD_INSERTIONS.reduce((s, [from, to]) => s.replace(from, to), String(e))));
+  const want = new Set(newList.map(String));
+  return moved.size === want.size && [...moved].every((e) => want.has(e));
+}
+
+export function bindingsRule(field, oldList, newList) {
+  return field === 'GUARDS' && guardAdditions(oldList, newList) ? 'guard-additions' : null;
 }
 
 // the file archetypes a harness-tier fix round routes as product (the others are the harness lane's)
@@ -95,10 +147,24 @@ const rounds = (cell) => {
  *                   (any archetype but docs) or harness (a product archetype); rounds 1-2 unchanged and
  *                   each of rounds 3-5 now `cut | none | fix round <n>: two fix rounds spent...`
  *   trivial-tier    decide trivial ...: absent on the old side (its TIERS has no trivial)
- *   guard-bindings  landing <arch> ... where the archetype's changed paths hold .agents/harness.json:
- *                   now a NONE whose guard list names .agents/harness.json
+ *   guard-bindings  landing <arch> <state> <host> where the archetype's changed paths are exactly
+ *                   [.agents/harness.json], on both sides: the old cell is present and its text is the old
+ *                   side's `landing instruction <state> <host>` text with .claude/rules/x.md replaced by
+ *                   .agents/harness.json (v13 routed the bindings file as an instruction file), and the
+ *                   new cell's text is the new side's `landing guard <state> <host>` text with
+ *                   .githooks/pre-commit replaced by .agents/harness.json (v14 routes it as a guard)
  */
 const present = (cell) => cell !== ABSENT && cell !== undefined;
+const BINDINGS_FILE = '.agents/harness.json';
+
+/** A side's cell for `key`, ABSENT when it has none. */
+const cellOf = (side, key) => (side && side.cells && Object.prototype.hasOwnProperty.call(side.cells, key) ? side.cells[key] : ABSENT);
+/** The outcome text of a side's cell for `key`, or undefined. */
+function textOf(side, key) {
+  const cell = cellOf(side, key);
+  const text = present(cell) && side.outcomes ? side.outcomes[cell] : undefined;
+  return typeof text === 'string' ? text : undefined;
+}
 
 function fixRoundCap(parts, oldCell, newCell, newOutcomes) {
   const [, tier, kind, , , arch, maxFixed] = parts;
@@ -112,18 +178,26 @@ function fixRoundCap(parts, oldCell, newCell, newOutcomes) {
     round < 3 ? o[i] === n[i] : String(newOutcomes[n[i]] ?? '').startsWith(`cut | none | fix round ${round}: two fix rounds spent`));
 }
 
-function guardBindings(parts, newCell, newOutcomes) {
-  const land = parts.length === 4 ? GOLDEN_LANDS[parts[1]] : null;
-  if (!land || !land.changed.includes('.agents/harness.json')) return false;
-  const m = String(newOutcomes[newCell] ?? '').match(/^NONE \| .* \| a guard, a gate or a reviewed block changed \(([^)]*)\)/);
-  return Boolean(m && m[1].split(', ').includes('.agents/harness.json'));
+function guardBindings(parts, oldSide, newSide) {
+  const land = parts.length === 4 && Object.prototype.hasOwnProperty.call(GOLDEN_LANDS, parts[1]) ? GOLDEN_LANDS[parts[1]] : null;
+  if (!land || land.changed.length !== 1 || land.changed[0] !== BINDINGS_FILE) return false;
+  const [, arch, state, host] = parts;
+  const at = (a) => `landing ${a} ${state} ${host}`;
+  const oldText = textOf(oldSide, at(arch));
+  const newText = textOf(newSide, at(arch));
+  const oldWant = textOf(oldSide, at('instruction'));
+  const newWant = textOf(newSide, at('guard'));
+  if (oldText === undefined || newText === undefined || oldWant === undefined || newWant === undefined) return false;
+  return oldText === oldWant.replaceAll('.claude/rules/x.md', BINDINGS_FILE) && newText === newWant.replaceAll('.githooks/pre-commit', BINDINGS_FILE);
 }
 
-export function cellRule(key, oldCell, newCell, newOutcomes = {}) {
+export function cellRule(key, oldSide, newSide) {
   const parts = String(key).split(' ');
+  const oldCell = cellOf(oldSide, key);
+  const newCell = cellOf(newSide, key);
   if (!present(newCell)) return null;
   if (parts[0] === 'decide' && parts[1] === 'trivial') return present(oldCell) ? null : 'trivial-tier';
-  if (parts[0] === 'decide') return fixRoundCap(parts, oldCell, newCell, newOutcomes) ? 'fix-round-cap' : null;
-  if (parts[0] === 'landing') return guardBindings(parts, newCell, newOutcomes) ? 'guard-bindings' : null;
+  if (parts[0] === 'decide') return fixRoundCap(parts, oldCell, newCell, (newSide && newSide.outcomes) || {}) ? 'fix-round-cap' : null;
+  if (parts[0] === 'landing') return guardBindings(parts, oldSide, newSide) ? 'guard-bindings' : null;
   return null;
 }

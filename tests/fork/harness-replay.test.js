@@ -2,8 +2,10 @@
  * Tests for `harness replay` (skills/harness-bootstrap/runtime/replay/ and runtime/commands/replay.mjs,
  * contract C6, biji-dev/ecc-js): the golden cells of an old review-gate core against the runtime's, the
  * old run-gates.sh gate list against .agents/harness.json, and the gate selection of each first-parent
- * merge replayed in a temp clone, with the INTENDED rules (light-run, gate-rewrite, t7-self-test) and
- * the adversarial case (a forged LIGHT_PATHS that skips a product change must fail). Temp repositories
+ * merge replayed in a temp clone, with the INTENDED rules (light-run, gate-rewrite, t7-self-test,
+ * guard-additions, guard-bindings) and the adversarial cases (a forged LIGHT_PATHS that skips a product
+ * change, a bound NON_PRODUCTION, a child that exits non-zero after its SUMMARY must fail), and the
+ * cleanup on a signal (no child and no temp dir outlives a SIGTERM). Temp repositories
  * only (a `shop` fixture); HOME, HARNESS_HOME and HARNESS_LEASE_DIR are temp dirs in every child's env;
  * every child runs in a process group of its own and is killed with it when done or on a timeout.
  */
@@ -122,8 +124,17 @@ function oldScript(lines) {
   return v13;
 }
 
-/** An old copy dir: scripts/run-gates.sh from `gates` lines, the template core (and its imports) when `core`. */
-function oldCopy({ gates = null, core = false, fixLines = null, golden = null } = {}) {
+// the two alternations v14 added to GUARDS (the template's text, then the v13 text without them)
+const V14_GUARD_ADDITIONS = [
+  ['/^\\.agents\\/(harness\\.json|harness-manifest\\.json|', '/^\\.agents\\/(harness-manifest\\.json|'],
+  ['|claude-run-core|bindings)\\.mjs$/', '|claude-run-core)\\.mjs$/'],
+];
+
+/**
+ * An old copy dir: scripts/run-gates.sh from `gates` lines, the template core (and its imports) when
+ * `core`; `v13Guards` takes the two v14 GUARDS alternations out of the core's defaults.
+ */
+function oldCopy({ gates = null, core = false, fixLines = null, golden = null, v13Guards = false } = {}) {
   const dir = tmp('replay-old-');
   if (gates) write(dir, 'scripts/run-gates.sh', oldScript(gates));
   if (core) {
@@ -133,6 +144,12 @@ function oldCopy({ gates = null, core = false, fixLines = null, golden = null } 
         const changed = text.replace("b('review-gate-core', 'FIX_LINES', 40)", `b('review-gate-core', 'FIX_LINES', ${fixLines})`);
         assert.notStrictEqual(changed, text, "the core binds b('review-gate-core', 'FIX_LINES', 40)");
         text = changed;
+      }
+      if (f === 'review-gate-core.mjs' && v13Guards) {
+        for (const [v14, v13] of V14_GUARD_ADDITIONS) {
+          assert.strictEqual(text.split(v14).length, 2, `the core's GUARDS hold ${v14} once`);
+          text = text.replace(v14, v13);
+        }
       }
       write(dir, `scripts/lib/${f}`, text);
     }
@@ -144,6 +161,8 @@ function oldCopy({ gates = null, core = false, fixLines = null, golden = null } 
 async function main() {
   const golden = JSON.parse(fs.readFileSync(GOLDEN, 'utf8'));
   const CELLS = Object.keys(golden.decide).length + Object.keys(golden.landing).length;
+  // each side's own bindings: the 7 arrays of matrix.mjs ARRAY_NAMES and the 3 TRIGGERS keys, compared once each
+  const BOUND = 10;
   const { GOLDEN_ABOUT } = await import(pathToFileURL(MATRIX).href);
 
   // the install: a mainline of four --no-ff merges, a product, a light, a docs and a records change
@@ -203,8 +222,8 @@ async function main() {
       `REPLAY DIFF ${M.light} mode old=full new=light INTENDED light-run`,
       `REPLAY DIFF ${M.records} test old=RUN new=SKIP:light INTENDED light-run`,
       `REPLAY DIFF ${M.records} mode old=full new=light INTENDED light-run`,
-      // cells, then the gate list's 5 matched fields (lint 3, test mode and counted), then 4 merges x 3 less the 4 DIFFs
-      `REPLAY SAME ${CELLS + 5 + 8}`,
+      // cells and bindings, then the gate list's 5 matched fields (lint 3, test mode and counted), then 4 merges x 3 less the 4 DIFFs
+      `REPLAY SAME ${CELLS + BOUND + 5 + 8}`,
     ]);
     assert.strictEqual(r.err, '');
     assert.strictEqual(await git(top, 'for-each-ref'), refs, 'the replay wrote a ref in the install');
@@ -214,7 +233,7 @@ async function main() {
     const j = await replay(['--old', old, '--json'], top);
     assert.strictEqual(j.status, 0, j.err);
     const data = JSON.parse(j.out);
-    assert.strictEqual(data.same, CELLS + 13);
+    assert.strictEqual(data.same, CELLS + BOUND + 13);
     assert.deepStrictEqual(data.skipped, []);
     const asLine = (d) => `REPLAY DIFF ${d.merge} ${d.field} old=${d.old} new=${d.new}${d.intended ? ` INTENDED ${d.intended}` : ''}`;
     assert.deepStrictEqual([...data.diffs.map(asLine), `REPLAY SAME ${data.same}`], lines(r));
@@ -293,7 +312,7 @@ async function main() {
       assert.ok(!l.includes('INTENDED'), l);
     }
     assert.ok(diffs.some((l) => l.includes(':cold-and-critical:')), 'cold-and-critical (6 lines) crosses FIX_LINES 5');
-    assert.match(got[got.length - 1], new RegExp(`^REPLAY SAME ${CELLS - diffs.length}$`));
+    assert.match(got[got.length - 1], new RegExp(`^REPLAY SAME ${CELLS + BOUND - diffs.length}$`));
   });
 
   await test('v12: an old dir with no review-gate.golden.json replays the same as one with it (the cells are the runtime\'s)', async () => {
@@ -303,8 +322,172 @@ async function main() {
     assert.strictEqual(without.status, 0, `${without.out}${without.err}`);
     assert.strictEqual(withGolden.status, 0, `${withGolden.out}${withGolden.err}`);
     const strip = (r) => lines(r).filter((l) => !l.startsWith('REPLAY SKIP'));
-    assert.deepStrictEqual(strip(without), [`REPLAY SAME ${CELLS}`]);
+    assert.deepStrictEqual(strip(without), [`REPLAY SAME ${CELLS + BOUND}`]);
     assert.deepStrictEqual(strip(withGolden), strip(without));
+  });
+
+  console.log('\nharness replay: each side\'s own bindings, the rules on both sides, a failed child, a signal');
+
+  const rules = await import(pathToFileURL(path.join(SKILL, 'runtime', 'replay', 'rules.mjs')).href);
+
+  await test('each side\'s own bindings: harness.json binding NON_PRODUCTION to src/ is a bindings DIFF without INTENDED, exit 1', async () => {
+    bind(FAITHFUL, { bindings: { 'review-gate-core': { NON_PRODUCTION: [{ re: '^src/' }] } } });
+    const old = oldCopy({ core: true });
+    const j = await replay(['--old', old, '--json'], top);
+    assert.strictEqual(j.status, 1, `${j.out}${j.err}`);
+    const data = JSON.parse(j.out);
+    const b = data.diffs.filter((d) => d.merge === 'bindings');
+    assert.deepStrictEqual(b.map((d) => [d.field, d.intended, d.newText]), [['NON_PRODUCTION', null, '/^src\\//']], j.out);
+    assert.ok(b[0].oldText.split('\n').includes('/^docs\\//'), b[0].oldText);
+    assert.deepStrictEqual([b[0].old, b[0].new], [sha8(b[0].oldText), sha8(b[0].newText)]);
+    // the cells still run under the injected bindings on both sides: they match
+    assert.deepStrictEqual(data.diffs.filter((d) => d.merge !== 'bindings'), []);
+    // 7 arrays and 3 TRIGGERS keys, one of them different
+    assert.strictEqual(data.same, CELLS + BOUND - 1);
+    const r = await replay(['--old', old], top);
+    assert.strictEqual(r.status, 1, `${r.out}${r.err}`);
+    assert.ok(lines(r).includes(`REPLAY DIFF bindings NON_PRODUCTION old=${b[0].old} new=${b[0].new}`), r.out);
+  });
+
+  await test('guard-additions: an old core without v14\'s two GUARDS alternations is INTENDED, exit 0; a GUARDS bound narrower is a plain DIFF, exit 1', async () => {
+    bind(FAITHFUL);
+    const old = oldCopy({ core: true, v13Guards: true });
+    const r = await replay(['--old', old], top);
+    assert.strictEqual(r.status, 0, `${r.out}${r.err}`);
+    const got = lines(r).filter((l) => !l.startsWith('REPLAY SKIP'));
+    assert.strictEqual(got.length, 2, r.out);
+    assert.match(got[0], /^REPLAY DIFF bindings GUARDS old=[0-9a-f]{8} new=[0-9a-f]{8} INTENDED guard-additions$/);
+    assert.strictEqual(got[1], `REPLAY SAME ${CELLS + BOUND - 1}`);
+    bind(FAITHFUL, { bindings: { 'review-gate-core': { GUARDS: [{ re: '^\\.githooks\\/' }] } } });
+    const narrow = await replay(['--old', old], top);
+    assert.strictEqual(narrow.status, 1, `${narrow.out}${narrow.err}`);
+    assert.ok(lines(narrow).some((l) => /^REPLAY DIFF bindings GUARDS old=[0-9a-f]{8} new=[0-9a-f]{8}$/.test(l)), narrow.out);
+  });
+
+  await test('guard-additions is a predicate on both lists: the two insertions alone, as a set', async () => {
+    const v13 = ['/^\\.githooks\\//', '/^\\.agents\\/(harness-manifest\\.json|harness-models\\.json)/', '/^scripts\\/lib\\/(codex-run-core|claude-run-core)\\.mjs$/'];
+    const v14 = ['/^\\.githooks\\//', '/^\\.agents\\/(harness\\.json|harness-manifest\\.json|harness-models\\.json)/', '/^scripts\\/lib\\/(codex-run-core|claude-run-core|bindings)\\.mjs$/'];
+    assert.strictEqual(rules.guardAdditions(v13, v14), true);
+    assert.strictEqual(rules.guardAdditions(v13, [...v14].reverse()), true);
+    assert.strictEqual(rules.guardAdditions(v13, [...v14, '/^src\\//']), false);
+    assert.strictEqual(rules.guardAdditions(v13, v14.slice(1)), false);
+    assert.strictEqual(rules.guardAdditions(v14, v14.slice(1)), false);
+  });
+
+  await test('t7-self-test takes the self-test shape only: an optional run-counted wrapper, node --test and its reporter or bound flags, then scripts/lib/*.test.mjs paths', async () => {
+    const yes = [
+      'node scripts/run-counted.mjs --kind node --min 3 -- node --test --test-reporter=tap scripts/lib/a.test.mjs',
+      'node scripts/run-counted.mjs --kind node --min 3 -- node --test --test-reporter=tap scripts/lib/a.test.mjs scripts/lib/b.test.mjs scripts/lib/c.test.mjs',
+      'harness run run-counted --kind=node --min=1 -- node --test --test-reporter tap scripts/lib/a.test.mjs',
+      'node --test scripts/lib/*.test.mjs',
+      'node --test --test-concurrency=1 --test-timeout=60000 --test-reporter=spec scripts/lib/a.test.mjs',
+    ];
+    const no = [
+      'node --eval=process.exitCode=7 scripts/lib/a.test.mjs',
+      "node '--eval=process.exitCode=7' scripts/lib/a.test.mjs",
+      'node --test --eval=process.exitCode=7 scripts/lib/a.test.mjs',
+      'node --test --import x scripts/lib/a.test.mjs',
+      'node --test --import=./src/setup.mjs scripts/lib/a.test.mjs',
+      'node --test -r x scripts/lib/a.test.mjs',
+      'node --test -e 1 scripts/lib/a.test.mjs',
+      'node scripts/lib/a.test.mjs',
+      'node --test scripts/lib/a.test.mjs tests/a.test.mjs',
+      'node --test scripts/lib/a.test.mjs extra',
+      'node --test scripts/lib/a.test.mjs --test-reporter=tap',
+      'node --test --test-reporter=xml scripts/lib/a.test.mjs',
+      'node --test',
+      'bun --test scripts/lib/a.test.mjs',
+      'node scripts/run-counted.mjs --kind node --min 3 node --test scripts/lib/a.test.mjs',
+      'node scripts/run-counted.mjs --kind node --eval=1 -- node --test scripts/lib/a.test.mjs',
+      'node scripts/run-counted.mjs --kind node --min x -- node --test scripts/lib/a.test.mjs',
+      'harness run run-counted -- node --test node scripts/lib/a.test.mjs',
+    ];
+    assert.deepStrictEqual(yes.filter((c) => !rules.t7SelfTest(c)), [], 'the self-test shapes');
+    assert.deepStrictEqual(no.filter((c) => rules.t7SelfTest(c)), [], 'not the self-test shape');
+  });
+
+  await test('guard-bindings reads both sides: the old instruction text and the new guard text, each with .agents/harness.json in place', async () => {
+    const key = 'landing bindings chain-gap claude';
+    const guarded = (p) => `NONE | from - | unreached - | a guard, a gate or a reviewed block changed (${p}): the owner merges`;
+    const side = (cells, outcomes) => ({ cells, outcomes });
+    const oldSide = side({ 'landing instruction chain-gap claude': 'oi', [key]: 'ob' }, { oi: 'PASS | from - | unreached - | instruction .claude/rules/x.md', ob: 'PASS | from - | unreached - | instruction .agents/harness.json' });
+    const newSide = side({ 'landing guard chain-gap claude': 'ng', [key]: 'nb' }, { ng: guarded('.githooks/pre-commit'), nb: guarded('.agents/harness.json') });
+    assert.strictEqual(rules.cellRule(key, oldSide, newSide), 'guard-bindings');
+    // the Codex probe: the new text names the guard, with an unrelated reason and unreached path
+    const regression = 'NONE | from unexpected-tree | unreached src/core/engine.ts | a guard, a gate or a reviewed block changed (.agents/harness.json): unrelated regression';
+    assert.strictEqual(rules.cellRule(key, oldSide, side({ ...newSide.cells }, { ...newSide.outcomes, nb: regression })), null);
+    assert.strictEqual(rules.cellRule(key, side({ ...oldSide.cells }, { ...oldSide.outcomes, ob: 'unrelated-old' }), newSide), null);
+    assert.strictEqual(rules.cellRule(key, side({ 'landing instruction chain-gap claude': 'oi' }, oldSide.outcomes), newSide), null);
+    // another landing archetype is never guard-bindings
+    const g = 'landing guard chain-gap claude';
+    assert.strictEqual(rules.cellRule(g, side({ [g]: 'oi' }, oldSide.outcomes), newSide), null);
+  });
+
+  await test('an old side that prints PASS and SUMMARY, then exits 7: a run DIFF without INTENDED, exit 1', async () => {
+    bind([{ name: 'lint', mode: 'always', cmd: 'true' }]);
+    const old = oldCopy();
+    write(old, 'scripts/run-gates.sh', "MAINLINE='main'\ngate() { :; }\n# >>> harness:gates\ngate lint always 'true'\n# <<< harness:gates\nprintf 'PASS lint (0s)\\nSUMMARY 1 passed, 0 failed, 0 skipped (full)\\n'\nexit 7\n");
+    const r = await replay(['--old', old, '--last', '1'], top);
+    assert.strictEqual(r.status, 1, `${r.out}${r.err}`);
+    assert.ok(lines(r).includes(`REPLAY DIFF ${M.records} run old=exit7 new=ok`), r.out);
+  });
+
+  await test('a SIGTERM while the old side runs: replay exits by SIGTERM within 10 s, no process of the old side lives, TMPDIR holds no replay temp dir', async () => {
+    bind(FAITHFUL);
+    const marks = tmp('replay-signal-');
+    const tmpdir = tmp('replay-signal-tmpdir-');
+    const pids = path.join(marks, 'pids');
+    const old = oldCopy();
+    const q = (s) => `'${s}'`;
+    write(old, 'scripts/run-gates.sh', `MAINLINE='main'\n# >>> harness:gates\ngate lint always 'true'\n# <<< harness:gates\nsleep 60 &\nprintf '%s %s\\n' "$$" "$!" > ${q(`${pids}.tmp`)}\nmv ${q(`${pids}.tmp`)} ${q(pids)}\nwait\n`);
+    const child = spawn(process.execPath, [HARNESS, 'replay', '--old', old, '--last', '1'], {
+      cwd: top,
+      env: { ...ENV, TMPDIR: tmpdir, HARNESS_BINDINGS: path.join(top, '.agents', 'harness.json') },
+      stdio: 'ignore',
+      detached: true,
+    });
+    const kill = (pid) => {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch {
+        // the group is gone
+      }
+    };
+    const timer = setTimeout(() => kill(child.pid), 60000);
+    const closed = new Promise((resolve) => child.on('close', (code, signal) => resolve({ code, signal })));
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    const alive = (pid) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch (e) {
+        return e.code === 'EPERM';
+      }
+    };
+    let started = [];
+    try {
+      for (let i = 0; i < 600 && !fs.existsSync(pids); i += 1) await sleep(50);
+      assert.ok(fs.existsSync(pids), 'the old side never started');
+      started = fs.readFileSync(pids, 'utf8').trim().split(' ').map(Number);
+      process.kill(child.pid, 'SIGTERM');
+      const end = await Promise.race([closed, sleep(10000).then(() => null)]);
+      assert.ok(end, 'replay still runs 10 s after its SIGTERM');
+      assert.deepStrictEqual(end, { code: null, signal: 'SIGTERM' });
+      for (let i = 0; i < 40 && started.some(alive); i += 1) await sleep(50);
+      assert.deepStrictEqual(started.filter(alive), [], 'a process of the old side lives');
+      assert.deepStrictEqual(fs.readdirSync(tmpdir).filter((n) => n.startsWith('harness-replay-')), [], 'a replay temp dir is left');
+    } finally {
+      clearTimeout(timer);
+      kill(child.pid);
+      for (const p of started) {
+        kill(p);
+        try {
+          process.kill(p, 'SIGKILL');
+        } catch {
+          // gone
+        }
+      }
+    }
   });
 
   console.log('\nharness replay: usage');

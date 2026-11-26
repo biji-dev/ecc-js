@@ -9,14 +9,15 @@
  * <harnessHome>/migrate/<project>/<stamp>/old`, apply's snapshot of the files it touches, at their
  * top-relative paths, taken before it deletes them. Migrate reads the exit as 0 OK, 1 DIFF, anything
  * else FAIL; on a DIFF or a FAIL apply restores the snapshot. It compares the gate list, the gate selection of each of the last <n> first-parent merges, and the review-gate golden
- * cells. It prints `REPLAY SKIP <half> (<path> not found)` for a half whose old file is missing, then
+ * cells and each side's own bound review-gate lists. It prints `REPLAY SKIP <half> (<path> not found)` for a half whose old file is missing, then
  * every `REPLAY DIFF <merge> <field> old=<..> new=<..> [INTENDED <rule>]` (gates list, merges oldest
- * first, cells by key), then `REPLAY SAME <n>`, n the comparisons that matched. --json prints one
+ * first, cells by key, then `bindings <NAME>` and `bindings TRIGGERS:<reviewer>`), then `REPLAY SAME <n>`, n the comparisons that matched. --json prints one
  * object { same, diffs, skipped } instead.
  *
  * exit: 1 when a DIFF has no INTENDED, else 0; 2 with one line on stderr outside a repository with
  * .agents/harness.json, and with the usage line for an unknown argument, no --old, a --last outside
- * 1..200, or an --old dir that holds neither file.
+ * 1..200, or an --old dir that holds neither file. A SIGTERM, SIGINT or SIGHUP ends it by that signal
+ * after it kills its children and removes its temp dir (a SIGKILL cannot: send TERM first).
  */
 import fs from 'node:fs';
 import path from 'node:path';

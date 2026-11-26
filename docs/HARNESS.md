@@ -824,8 +824,8 @@ step 9: 190 times in three days, 77 of them while a product unit was held (measu
 After a land, the runner announces the next unit in one line and starts it, in the order of
 [§7](#the-task-type-comes-first). It stops only when all that is left waits on the owner, at the
 stop line, at the host's usage limit, or when nothing passes the relevance test. An admission
-refusal for memory re-queues the run with no owner message; two in a row go into the state line as
-a fact, never a question. **Asks are the run's last action:** a unit whose landing needs the owner
+refusal requeues inside run-gates with no owner message; a wait past 30 minutes goes into the state
+line as a fact, never a question. **Asks are the run's last action:** a unit whose landing needs the owner
 key (a `GUARDS` diff or an upgrade) parks with its merge ready, and the run goes on. Before asking,
 the session runs what the merge hook will run, on a branch that holds the mainline's tip. At the end
 it asks in one chat line, and on the owner's yes it runs each owner-key merge itself, one at a time,
@@ -1416,7 +1416,7 @@ Build, Fix, Control, Check and Plan. Specs are written to `.claude/tasks/<run-id
    fixed a P1 or P0, none asked. A slice reads `verified` only when green.
    Inside a harness the runner's step 8d FULL verify is the strongest check, and nothing extra runs on
    the same tree.
-6. Every brief runs the scoped tier only (`run-gates.sh --since <the slice's base>`, never FULL), and tells
+6. Every brief runs the scoped tier only (`harness gates --since <the slice's base>`, never FULL), and tells
    a script that starts a shell or a server to give it its own process group (`detached: true`) and kill
    the group (`process.kill(-pid)`) on timeout or when done. One review's probes killed only their direct
    child, and about 96 shells spun for 9.5 hours (measured).
@@ -2434,7 +2434,7 @@ harness migrate --dry-run | --apply | --check [--json] [--accept <key>]   # move
 harness bindings --check | --json | --sh <module> [NAME...]   # BINDINGS OK <source>, or BINDINGS FAIL <n>
 harness run <script> [args...]                                # a template script at the repository top; --help lists them
 harness hook <name> | harness git-hook <name>                 # an agent host's hook; what each .githooks stub runs
-harness gates [--since <ref>] [--list]                        # the repository's gates, run-gates.sh
+harness gates [--since <ref> | --snapshot] [--no-cache] | --list   # the repository's gates, run-gates.sh
 harness review-gate | codex-run | claude-run [args...]        # the review gate and the two wrappers, as below
 harness replay | harness tests time [--top 10]                # REPLAY SAME or REPLAY DIFF; the slowest test files
 harness guard matrix | audit | check                          # the generic guard's matrix, weekly counts, one command
@@ -2489,7 +2489,7 @@ harness run check-agent-docs --base                           # lists the always
 Up to v13 each of these ran from the repository's own copy, as `node scripts/<name>.mjs` or `bash
 scripts/run-gates.sh`. The `--help` of each `.mjs` CLI under `templates/scripts/` is authoritative
 (`tests/fork/harness-cli-help.test.js` holds this); `harness run <script> --help` prints it.
-`run-gates.sh` has no `--help`: it refuses the flag with a one-line usage, and its header comment has the detail.
+`run-gates.sh --help` prints its one usage line and exits 0; its header comment has the detail.
 
 **In this fork:**
 

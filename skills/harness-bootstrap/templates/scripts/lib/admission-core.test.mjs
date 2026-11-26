@@ -1,8 +1,9 @@
 // harness-bootstrap admission tests (generated YYYY-MM-DD). Run: node --test scripts/lib/admission-core.test.mjs
 // [M] mechanism (ships as-is): everything except the "bindings" test, which pins the [B] block of
 // admission-core.mjs and moves with it. The core is driven with injected readers and a fake clock, so the
-// 60-minute bound runs in milliseconds; the CLI runs over a `--reading` file (the test seam) and, twice, over
-// the real machine with floors no machine misses or meets.
+// 60-minute bound and a wait of 10,000 polls run in milliseconds; the queue runs over a temp lease dir; the CLI
+// runs over a `--reading` file (the test seam), in a temp HOME, and, twice, over the real machine with floors no
+// machine misses or meets.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -15,22 +16,28 @@ import {
   EXIT,
   FLOORS,
   FREE_COMMAND,
+  HEARTBEAT_S,
   LEASE_SLOTS,
   LOAD_PER_CPU,
   MEM_RESERVE_GB,
   POLL_S,
+  SWEEP_MISSING,
   WAIT_S,
   admit,
   darwinMem,
   decide,
   diskFree,
+  dropTicket,
   formatRefusal,
   formatWait,
   leaseSlots,
   linuxMem,
+  liveTickets,
   parseArgs,
+  queuePlace,
   readMachine,
   takeLease,
+  takeTicket,
 } from './admission-core.mjs';
 import { parseOwnerWait } from './unit-record-core.mjs';
 
@@ -50,6 +57,11 @@ function tmpDir() {
 process.on('exit', () => {
   for (const d of tempDirs) fs.rmSync(d, { recursive: true, force: true });
 });
+// Every CLI this file starts runs in a temp HOME with a temp lease dir and no bindings file: a disk-short
+// reading starts <HOME>/.agents/harness/machine-sweep/machine-sweep.mjs when it exists, and the real one
+// must never run from a test.
+const TEST_HOME = tmpDir();
+const ENV = { ...process.env, HOME: TEST_HOME, HARNESS_LEASE_DIR: path.join(TEST_HOME, 'leases'), HARNESS_BINDINGS: 'off' };
 
 /**
  * admit() over a fake clock: `readings` is a list (the last repeats) or a function of the elapsed ms. Sleep
@@ -58,7 +70,7 @@ process.on('exit', () => {
  * stderr lines.
  */
 async function fakeRun(readings, opts = {}) {
-  const { wallJump = () => 0, ...rest } = opts;
+  const { wallJump = () => 0, maxReads = 10_000, ...rest } = opts;
   let t = T0;
   let wall = T0;
   let reads = 0;
@@ -67,7 +79,7 @@ async function fakeRun(readings, opts = {}) {
   const sleeps = [];
   const read = () => {
     reads += 1;
-    if (reads > 10_000) throw new Error('runaway: 10,000 reads');
+    if (reads > maxReads) throw new Error(`runaway: ${maxReads} reads`);
     return typeof readings === 'function' ? readings(t - T0) : readings[Math.min(reads - 1, readings.length - 1)];
   };
   const code = await admit({
@@ -90,12 +102,12 @@ const waits = (lines) => lines.filter((l) => l.startsWith('MACHINE WAIT '));
 
 // ---- the bindings
 
-test('the bindings: a 4 GB memory reserve, a 5 GB disk floor, load 3.0 per CPU, a 60-minute wait at 30 s polls, lease slots from memory', () => {
+test('the bindings: a 4 GB memory reserve, a 5 GB disk floor, load 3.0 per CPU, no wait bound at 30 s polls, lease slots from memory', () => {
   assert.equal(LEASE_SLOTS, null);
   assert.equal(MEM_RESERVE_GB, 4);
   assert.equal(DISK_FLOOR_GB, 5);
   assert.equal(LOAD_PER_CPU, 3);
-  assert.equal(WAIT_S, 3600);
+  assert.equal(WAIT_S, null);
   assert.equal(POLL_S, 30);
   assert.deepEqual(FLOORS, { mem: 4, disk: 5, load: 3 });
   assert.deepEqual(EXIT, { admitted: 0, refused: 1, usage: 2, interrupted: 3 });
@@ -295,8 +307,8 @@ test('short, short, ok: admitted with one MACHINE WAIT pair over the wait, at th
   assert.match(r.lines[1], /^ADMISSION admitted — /);
 });
 
-test('never admitted: refused at exactly 60 minutes, by the defaults, with the pair and NOT ADMITTED', async () => {
-  const r = await fakeRun([SHORT], { floors: F });
+test('never admitted: refused at exactly 60 minutes, by a 3600 s bound, with the pair and NOT ADMITTED', async () => {
+  const r = await fakeRun([SHORT], { floors: F, waitS: 3600 });
   assert.equal(r.code, EXIT.refused);
   assert.equal(r.elapsed, 60 * MIN);
   assert.equal(r.reads, 121, 'a read at 0, every 30 s, and one at the bound');
@@ -308,14 +320,14 @@ test('never admitted: refused at exactly 60 minutes, by the defaults, with the p
 });
 
 test('the bound: ok on the read at 60 minutes is admitted; ok only after it is never reached', async () => {
-  const at = await fakeRun((ms) => (ms >= 60 * MIN ? OK : SHORT), { floors: F });
+  const at = await fakeRun((ms) => (ms >= 60 * MIN ? OK : SHORT), { floors: F, waitS: 3600 });
   assert.equal(at.code, EXIT.admitted);
   assert.equal(at.elapsed, 60 * MIN);
   assert.deepEqual(waits(at.lines), ['MACHINE WAIT 2026-01-15T10:00:00Z → 2026-01-15T11:00:00Z memory 3.9 GB available < 4']);
-  const after = await fakeRun((ms) => (ms > 60 * MIN ? OK : SHORT), { floors: F });
+  const after = await fakeRun((ms) => (ms > 60 * MIN ? OK : SHORT), { floors: F, waitS: 3600 });
   assert.equal(after.code, EXIT.refused);
   assert.equal(after.elapsed, 60 * MIN);
-  const before = await fakeRun((ms) => (ms >= 59.5 * MIN ? OK : SHORT), { floors: F });
+  const before = await fakeRun((ms) => (ms >= 59.5 * MIN ? OK : SHORT), { floors: F, waitS: 3600 });
   assert.equal(before.code, EXIT.admitted);
   assert.equal(before.elapsed, 59.5 * MIN);
 });
@@ -342,13 +354,13 @@ test('an unread reading is noted once, `ADMISSION unread <what>`, and the run is
 });
 
 test('the bound is on the monotonic clock: a wall clock stepped back an hour during a sleep still refuses at 60 minutes, and the pair spans them', async () => {
-  const r = await fakeRun([SHORT], { floors: F, wallJump: (n) => (n === 1 ? -60 * MIN : 0) });
+  const r = await fakeRun([SHORT], { floors: F, waitS: 3600, wallJump: (n) => (n === 1 ? -60 * MIN : 0) });
   assert.equal(r.code, EXIT.refused);
   assert.equal(r.elapsed, 60 * MIN, 'the wait ran past its 60-minute bound');
   assert.equal(r.reads, 121);
   // The pair starts at the wall time of the first short read and spans the monotonic wait: 60 minutes, never 0 or 120.
   assert.deepEqual(waits(r.lines), ['MACHINE WAIT 2026-01-15T10:00:00Z → 2026-01-15T11:00:00Z memory 3.9 GB available < 4']);
-  const fwd = await fakeRun([SHORT], { floors: F, wallJump: (n) => (n === 1 ? 60 * MIN : 0) });
+  const fwd = await fakeRun([SHORT], { floors: F, waitS: 3600, wallJump: (n) => (n === 1 ? 60 * MIN : 0) });
   assert.equal(fwd.elapsed, 60 * MIN, 'a wall clock stepped forward cut the wait short');
   assert.deepEqual(waits(fwd.lines), ['MACHINE WAIT 2026-01-15T10:00:00Z → 2026-01-15T11:00:00Z memory 3.9 GB available < 4']);
 });
@@ -410,7 +422,7 @@ test('aborted during a sleep, admit writes the closing pair (interrupted) up to 
 // ---- parseArgs
 
 test('parseArgs: the defaults are the bindings; each flag reads a number of 0 or more, or a path', () => {
-  assert.deepEqual(parseArgs([]), { mem: 4, disk: 5, load: 3, wait: 3600, poll: 30, top: null, reading: null, holder: null, leaseSlots: null });
+  assert.deepEqual(parseArgs([]), { mem: 4, disk: 5, load: 3, wait: null, poll: 30, top: null, reading: null, holder: null, leaseSlots: null });
   const all = ['--mem-gb', '999', '--disk-gb', '0', '--load-per-cpu', '2.5', '--wait', '5', '--poll', '0.2', '--top', '/x', '--reading', 'r.json'];
   assert.deepEqual(parseArgs([...all, '--holder', '4242', '--lease-slots', '3']), {
     mem: 999,
@@ -450,7 +462,7 @@ function cli(args, readings) {
   const dir = tmpDir();
   const file = path.join(dir, 'reading.json');
   if (readings !== undefined) fs.writeFileSync(file, JSON.stringify(readings));
-  return spawnSync(process.execPath, [CLI, ...(readings !== undefined ? ['--reading', file] : []), ...args], { encoding: 'utf8', timeout: 30_000 });
+  return spawnSync(process.execPath, [CLI, ...(readings !== undefined ? ['--reading', file] : []), ...args], { encoding: 'utf8', timeout: 30_000, env: ENV });
 }
 const ISO = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z`;
 
@@ -539,7 +551,7 @@ test('CLI: the bound is monotonic — with Date.now stepping back an hour on eve
   const file = path.join(dir, 'reading.json');
   fs.writeFileSync(file, JSON.stringify([SHORT]));
   const t = performance.now();
-  const r = spawnSync(process.execPath, ['--import', pathToFileURL(stub).href, CLI, '--reading', file, '--wait', '1', '--poll', '0.2'], { encoding: 'utf8', timeout: 15_000 });
+  const r = spawnSync(process.execPath, ['--import', pathToFileURL(stub).href, CLI, '--reading', file, '--wait', '1', '--poll', '0.2'], { encoding: 'utf8', timeout: 15_000, env: ENV });
   assert.equal(r.status, 1, `not refused at the bound (status ${r.status}, signal ${r.signal}): ${r.stdout}${r.stderr}`);
   assert.ok(performance.now() - t < 10_000, 'the wait ran far past --wait 1');
   const pair = waits(r.stdout.trim().split('\n'))[0] ?? '';
@@ -551,7 +563,7 @@ test('CLI: the bound is monotonic — with Date.now stepping back an hour on eve
 function cliBackground(args, readings) {
   const file = path.join(tmpDir(), 'reading.json');
   fs.writeFileSync(file, JSON.stringify(readings));
-  const child = spawn(process.execPath, [CLI, '--reading', file, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [CLI, '--reading', file, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env: ENV });
   let out = '';
   let err = '';
   child.stdout.on('data', (d) => (out += d));
@@ -694,7 +706,7 @@ test('admit with every slot held: it waits as for a short machine, the pair name
   assert.deepEqual(later.notes, [`ADMISSION waiting ${held.held}`]);
   assert.deepEqual(waits(later.lines), [`MACHINE WAIT 2026-01-15T10:00:00Z → 2026-01-15T10:01:00Z ${held.held}`]);
   assert.equal(later.lines[1], 'LEASE /leases/slot-2');
-  const never = await fakeRun([OK], { floors: F, lease: () => held });
+  const never = await fakeRun([OK], { floors: F, waitS: 3600, lease: () => held });
   assert.equal(never.code, EXIT.refused);
   assert.equal(never.elapsed, 60 * MIN);
   assert.deepEqual(never.lines, [`MACHINE WAIT 2026-01-15T10:00:00Z → 2026-01-15T11:00:00Z ${held.held}`, formatRefusal(held.held)]);
@@ -721,7 +733,7 @@ function readingFile(readings) {
 
 test('CLI --holder takes a slot in HARNESS_LEASE_DIR and prints LEASE; without --holder no lease is taken', () => {
   const dir = path.join(tmpDir(), 'leases');
-  const env = { ...process.env, HARNESS_LEASE_DIR: dir };
+  const env = { ...ENV, HARNESS_LEASE_DIR: dir };
   const run = (args) =>
     spawnSync(process.execPath, [CLI, '--reading', readingFile([OK]), ...args], { encoding: 'utf8', timeout: 30_000, env });
   const none = run(['--wait', '0']);
@@ -746,4 +758,337 @@ test('CLI --holder takes a slot in HARNESS_LEASE_DIR and prints LEASE; without -
   for (const args of [['--holder', '0'], ['--holder', '1.5'], ['--lease-slots', '0'], ['--holder', 'x']]) {
     assert.equal(run(['--wait', '0', ...args]).status, 2, JSON.stringify(args));
   }
+});
+
+// ---- the bindings come from .agents/harness.json (C3)
+
+test('C3: the seven [B] values are read through b() from bindings.mjs, WAIT_S with no bound by default', () => {
+  const src = fs.readFileSync(fileURLToPath(new URL('./admission-core.mjs', import.meta.url)), 'utf8');
+  assert.match(src, /^import \{ b \} from '\.\/bindings\.mjs';$/m);
+  assert.equal(src.match(/b\('admission-core'/g).length, 7);
+  for (const name of ['MEM_RESERVE_GB', 'DISK_FLOOR_GB', 'LOAD_PER_CPU', 'WAIT_S', 'POLL_S', 'FREE_COMMAND', 'LEASE_SLOTS']) {
+    assert.match(src, new RegExp(`^export const ${name} = b\\('admission-core', '${name}', `, 'm'), name);
+  }
+  assert.match(src, /^export const WAIT_S = b\('admission-core', 'WAIT_S', null\);$/m);
+  assert.equal(HEARTBEAT_S, 300);
+});
+
+// ---- no bound by default; --wait still sets one
+
+test('WAIT_S null never refuses: 10,000 short polls on a fake clock, then admitted on the next read', async () => {
+  const polls = 10_000;
+  const r = await fakeRun((ms) => (ms >= polls * 30_000 ? OK : SHORT), { floors: F, maxReads: polls + 1 });
+  assert.equal(r.code, EXIT.admitted);
+  assert.equal(r.reads, polls + 1);
+  assert.equal(r.sleeps.length, polls);
+  assert.ok(r.sleeps.every((ms) => ms === 30_000), 'a sleep that is not the poll interval (NaN math on a null bound)');
+  assert.equal(r.elapsed, polls * 30_000);
+  assert.ok(!r.lines.some((l) => l.startsWith('NOT ADMITTED')), r.lines.join('\n'));
+  assert.equal(parseArgs([]).wait, null);
+});
+
+test('--wait 5 still refuses at 5 s, as before', async () => {
+  assert.equal(parseArgs(['--wait', '5']).wait, 5);
+  const r = await fakeRun([SHORT], { floors: F, waitS: 5 });
+  assert.equal(r.code, EXIT.refused);
+  assert.equal(r.elapsed, 5_000);
+  assert.deepEqual(r.sleeps, [5_000]);
+  assert.deepEqual(r.lines, [
+    'MACHINE WAIT 2026-01-15T10:00:00Z → 2026-01-15T10:00:05Z memory 3.9 GB available < 4',
+    formatRefusal('memory 3.9 GB available < 4'),
+  ]);
+});
+
+// ---- the queue
+
+const ticketText = (pid, top, at) => `${JSON.stringify({ pid, top, at })}\n`;
+const ticketName = (ms, seq, pid) => `${String(ms).padStart(13, '0')}-${String(seq).padStart(6, '0')}-${pid}`;
+const queueFiles = (dir) => (fs.existsSync(path.join(dir, 'queue')) ? fs.readdirSync(path.join(dir, 'queue')).sort() : []);
+
+test('takeTicket: <13-digit ms>-<6-digit seq>-<holder>, one JSON line, 0600 in a 0700 queue dir; a taken name moves to the next seq', () => {
+  const dir = path.join(tmpDir(), 'leases');
+  const p = takeTicket({ dir, holder: 4242, top: '/repo/shop', now: () => T0, fs });
+  assert.equal(p, path.join(dir, 'queue', ticketName(T0, 0, 4242)));
+  assert.equal(fs.readFileSync(p, 'utf8'), ticketText(4242, '/repo/shop', '2026-01-15T10:00:00Z'));
+  assert.equal(fs.statSync(path.join(dir, 'queue')).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(p).mode & 0o777, 0o600);
+  const again = takeTicket({ dir, holder: 4242, top: '/repo/shop', now: () => T0, fs });
+  assert.equal(again, path.join(dir, 'queue', ticketName(T0, 1, 4242)));
+  assert.deepEqual(queueFiles(dir), [ticketName(T0, 0, 4242), ticketName(T0, 1, 4242)], 'no temp file is left');
+  dropTicket(again, fs);
+  dropTicket(again, fs);
+  assert.deepEqual(queueFiles(dir), [ticketName(T0, 0, 4242)]);
+});
+
+test('liveTickets: sorted oldest first; a dead pid or a line that is not a ticket is removed; other names are skipped', () => {
+  const dir = path.join(tmpDir(), 'leases');
+  assert.deepEqual(liveTickets({ dir, fs, alive: () => true }), [], 'no queue dir: none');
+  const q = path.join(dir, 'queue');
+  fs.mkdirSync(q, { recursive: true });
+  fs.writeFileSync(path.join(q, ticketName(T0 + 5, 0, 11)), ticketText(11, '/repo/shop', 'x'));
+  fs.writeFileSync(path.join(q, ticketName(T0, 0, 12)), ticketText(12, '/repo/ledger', 'x'));
+  fs.writeFileSync(path.join(q, ticketName(T0 + 1, 0, 13)), ticketText(13, '/repo/shop', 'x'));
+  fs.writeFileSync(path.join(q, ticketName(T0 + 2, 0, 14)), 'not json\n');
+  fs.writeFileSync(path.join(q, '.take-15-abc'), ticketText(15, '/repo/shop', 'x'));
+  const live = liveTickets({ dir, fs, alive: alivePids(11, 12, 14, 15) });
+  assert.deepEqual(live, [ticketName(T0, 0, 12), ticketName(T0 + 5, 0, 11)]);
+  assert.deepEqual(queueFiles(dir), ['.take-15-abc', ticketName(T0, 0, 12), ticketName(T0 + 5, 0, 11)], 'the dead and the garbage ticket are gone');
+});
+
+test('queuePlace: k of n and the tickets ahead; a run with no ticket has every live ticket ahead of it', () => {
+  const live = ['a', 'b', 'c'];
+  assert.deepEqual(queuePlace('a', live), { k: 1, n: 3, older: 0 });
+  assert.deepEqual(queuePlace('c', live), { k: 3, n: 3, older: 2 });
+  assert.deepEqual(queuePlace(null, live), { k: null, n: 3, older: 3 });
+  assert.deepEqual(queuePlace(null, []), { k: null, n: 0, older: 0 });
+});
+
+test('takeLease with older: a free slot is left to the older tickets while they number as many as the free slots', () => {
+  const dir = path.join(tmpDir(), 'leases');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'slot-1'), slotText(501, '/repo/shop', '2026-01-15T09:30:00Z'));
+  const ask = (older, alive) => takeLease({ dir, slots: 2, holder: 503, top: '/repo/503', now: () => T0, fs, alive, older });
+  assert.deepEqual(ask(1, alivePids(501, 503)), { held: 'queued behind 1 older run', free: 1 });
+  assert.deepEqual(ask(2, alivePids(503)), { held: 'queued behind 2 older runs', free: 2 }, "a dead holder's slot counts as free");
+  assert.ok(!fs.existsSync(path.join(dir, 'slot-2')), 'a queued run takes nothing');
+  assert.deepEqual(ask(1, alivePids(503)), { path: path.join(dir, 'slot-1') }, 'two free slots, one older ticket: it takes one');
+  assert.deepEqual(ask(5, alivePids(503)), { path: path.join(dir, 'slot-1') }, 'its own slot is its own, whoever is queued');
+});
+
+/**
+ * Two (or more) admit() runs on one shared fake clock over a real temp lease dir: each sleeps until the test
+ * wakes it, so the test decides which reads first. `alive` is a mutable set of pids.
+ */
+function queueBench({ slots = 1 } = {}) {
+  const dir = path.join(tmpDir(), 'leases');
+  const clk = { t: T0 };
+  const live = new Set();
+  const alive = (pid) => live.has(pid);
+  const runs = {};
+  const settle = async () => {
+    for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+  };
+  const start = async (name, holder, opts = {}) => {
+    live.add(holder);
+    const run = { lines: [], notes: [], wake: null, done: false, code: undefined, error: undefined };
+    runs[name] = run;
+    run.promise = admit({
+      read: () => OK,
+      now: () => clk.t,
+      clock: () => clk.t,
+      sleep: () =>
+        new Promise((r) => {
+          run.wake = r;
+        }),
+      write: (l) => run.lines.push(l),
+      note: (l) => run.notes.push(l),
+      floors: F,
+      pollS: 30,
+      lease: (older) => takeLease({ dir, slots, holder, top: `/repo/${name}`, now: () => clk.t, fs, alive, older }),
+      queue: { dir, holder, top: `/repo/${name}`, fs, alive },
+      ...opts,
+    }).then(
+      (code) => Object.assign(run, { done: true, code }),
+      (error) => Object.assign(run, { done: true, error }),
+    );
+    await settle();
+    return run;
+  };
+  const wake = async (name) => {
+    const run = runs[name];
+    assert.ok(run.wake && !run.done, `${name} is not asleep`);
+    const w = run.wake;
+    run.wake = null;
+    w();
+    await settle();
+    return run;
+  };
+  return { dir, clk, live, start, wake, runs };
+}
+
+test('FIFO: of two waiters the older ticket gets the first free slot, even when the younger reads first', async () => {
+  const bench = queueBench({ slots: 1 });
+  fs.mkdirSync(bench.dir, { recursive: true });
+  fs.writeFileSync(path.join(bench.dir, 'slot-1'), slotText(900, '/repo/ledger', '2026-01-15T09:00:00Z'));
+  bench.live.add(900);
+  // The older waiter has the larger pid: its place comes from its ticket's time, not its pid.
+  const a = await bench.start('a', 602);
+  assert.equal(a.done, false);
+  assert.deepEqual(a.notes, ['ADMISSION waiting lease held by /repo/ledger since 2026-01-15T09:00:00Z']);
+  bench.clk.t += 1000;
+  const b = await bench.start('b', 501);
+  assert.equal(b.done, false);
+  assert.deepEqual(queueFiles(bench.dir), [ticketName(T0, 0, 602), ticketName(T0 + 1000, 0, 501)]);
+  // The holder ends; the younger reads first and must leave the slot to the older.
+  bench.live.delete(900);
+  bench.clk.t += 30_000;
+  await bench.wake('b');
+  assert.equal(b.done, false, `the younger ticket was admitted first: ${b.lines.join(' | ')}`);
+  assert.ok(!b.lines.some((l) => l.startsWith('LEASE ')), b.lines.join('\n'));
+  await bench.wake('a');
+  assert.equal(a.done, true);
+  assert.equal(a.code, EXIT.admitted);
+  assert.ok(a.lines.includes(`LEASE ${path.join(bench.dir, 'slot-1')}`), a.lines.join('\n'));
+  assert.deepEqual(queueFiles(bench.dir), [ticketName(T0 + 1000, 0, 501)], "the admitted run's ticket is gone");
+  // Now first in line, the younger still waits for the slot the older holds.
+  bench.clk.t += 30_000;
+  await bench.wake('b');
+  assert.equal(b.done, false);
+  bench.live.delete(602);
+  bench.clk.t += 30_000;
+  await bench.wake('b');
+  assert.equal(b.code, EXIT.admitted);
+  assert.deepEqual(queueFiles(bench.dir), []);
+});
+
+test('a run with no other ticket and a free slot takes no ticket; one with another live ticket takes one and still goes when places allow', async () => {
+  const bench = queueBench({ slots: 2 });
+  const a = await bench.start('a', 701);
+  assert.equal(a.code, EXIT.admitted);
+  assert.ok(!fs.existsSync(path.join(bench.dir, 'queue')), 'a ticket was taken by a run that never waited');
+  const q = path.join(bench.dir, 'queue');
+  fs.mkdirSync(q);
+  fs.writeFileSync(path.join(q, ticketName(T0 - 5000, 0, 702)), ticketText(702, '/repo/shop', 'x'));
+  bench.live.add(702);
+  bench.live.add(701);
+  const c = await bench.start('c', 703, { lease: () => ({ held: 'lease held by /repo/a since then' }), waitS: 0 });
+  assert.equal(c.code, EXIT.refused);
+  assert.deepEqual(queueFiles(bench.dir), [ticketName(T0 - 5000, 0, 702)], 'a refused run drops its ticket');
+  // Two free slots, one older ticket: the run takes a ticket (another is live) and a slot at once.
+  fs.unlinkSync(path.join(bench.dir, 'slot-1'));
+  const takes = [];
+  const spy = { ...fs, linkSync: (from, to) => (takes.push(path.basename(to)), fs.linkSync(from, to)) };
+  const d = await bench.start('d', 704, { queue: { dir: bench.dir, holder: 704, top: '/repo/d', fs: spy, alive: (pid) => bench.live.has(pid) } });
+  assert.equal(d.code, EXIT.admitted);
+  assert.ok(takes.some((n) => n.endsWith('-704')), `no ticket was taken beside a live one: ${takes.join(' ')}`);
+  assert.ok(d.lines.some((l) => l.startsWith('LEASE ')), d.lines.join('\n'));
+  assert.deepEqual(queueFiles(bench.dir), [ticketName(T0 - 5000, 0, 702)]);
+});
+
+test('the ticket is gone after an abort (signal) and after a read that throws', async () => {
+  const dir = path.join(tmpDir(), 'leases');
+  const queue = { dir, holder: 801, top: '/repo/shop', fs, alive: alivePids(801) };
+  const ac = new AbortController();
+  let t = T0;
+  const code = await admit({
+    read: () => SHORT,
+    now: () => t,
+    clock: () => t,
+    sleep: async () => {
+      assert.equal(queueFiles(dir).length, 1, 'a waiting run holds a ticket');
+      t += MIN;
+      ac.abort('SIGTERM');
+    },
+    write: () => {},
+    floors: F,
+    signal: ac.signal,
+    queue,
+  });
+  assert.equal(code, EXIT.interrupted);
+  assert.deepEqual(queueFiles(dir), []);
+  let n = 0;
+  await assert.rejects(
+    admit({
+      read: () => {
+        n += 1;
+        if (n === 2) throw new Error('read failed');
+        return SHORT;
+      },
+      now: () => T0,
+      clock: () => T0,
+      sleep: async () => assert.equal(queueFiles(dir).length, 1),
+      write: () => {},
+      floors: F,
+      queue,
+    }),
+    /read failed/,
+  );
+  assert.deepEqual(queueFiles(dir), []);
+});
+
+test("a dead ticket is reaped by the next reader and the waiter behind it moves up; a stale ticket of the run's own holder is its own", async () => {
+  const fakeNow = { t: T0 };
+  const dir = path.join(tmpDir(), 'leases');
+  const q = path.join(dir, 'queue');
+  fs.mkdirSync(q, { recursive: true });
+  fs.writeFileSync(path.join(q, ticketName(T0 - 1000, 0, 851)), ticketText(851, '/repo/ledger', 'x'));
+  const r = await fakeRun([SHORT], {
+    floors: F,
+    waitS: 600,
+    heartbeatS: 300,
+    // the older run dies after 7 minutes
+    queue: { dir, holder: 852, top: '/repo/shop', fs, alive: (pid) => pid === 852 || (pid === 851 && fakeNow.t < T0 + 7 * MIN) },
+    now: () => fakeNow.t,
+    clock: () => fakeNow.t,
+    sleep: async (ms) => {
+      fakeNow.t += ms;
+    },
+  });
+  assert.equal(r.code, EXIT.refused);
+  assert.deepEqual(r.notes, [
+    'ADMISSION waiting memory 3.9 GB available < 4',
+    'ADMISSION waiting memory 3.9 GB available < 4 - queued 2 of 2, 5 min',
+    'ADMISSION waiting memory 3.9 GB available < 4 - queued 1 of 1, 10 min',
+  ]);
+  assert.deepEqual(queueFiles(dir), [], 'the dead ticket was reaped and the own one dropped');
+  // An earlier admission of the same run left its ticket (stopped before its finally): it is this run's place.
+  fs.writeFileSync(path.join(q, ticketName(T0 - 9000, 0, 852)), ticketText(852, '/repo/shop', 'x'));
+  fs.writeFileSync(path.join(q, ticketName(T0 - 5000, 0, 853)), ticketText(853, '/repo/ledger', 'x'));
+  const own = await fakeRun([OK], { floors: F, lease: (older) => (older === 0 ? { path: '/leases/slot-1' } : { held: `queued behind ${older}` }), queue: { dir, holder: 852, top: '/repo/shop', fs, alive: alivePids(852, 853) } });
+  assert.equal(own.code, EXIT.admitted);
+  assert.deepEqual(queueFiles(dir), [ticketName(T0 - 5000, 0, 853)]);
+});
+
+// ---- the heartbeat
+
+test('heartbeat: the waiting line at 0, then one every heartbeatS on the monotonic clock, with the minutes; no ticket: no place', async () => {
+  const r = await fakeRun([SHORT], { floors: F, waitS: 600, pollS: 30, heartbeatS: 300 });
+  assert.equal(r.code, EXIT.refused);
+  assert.deepEqual(r.notes, [
+    'ADMISSION waiting memory 3.9 GB available < 4',
+    'ADMISSION waiting memory 3.9 GB available < 4 - 5 min',
+    'ADMISSION waiting memory 3.9 GB available < 4 - 10 min',
+  ]);
+  assert.ok(!r.lines.some((l) => l.startsWith('ADMISSION waiting')), 'a heartbeat on stdout would land in the record');
+  const odd = await fakeRun([SHORT], { floors: F, waitS: 200, pollS: 45, heartbeatS: 60 });
+  assert.deepEqual(odd.notes.slice(1), [
+    'ADMISSION waiting memory 3.9 GB available < 4 - 1 min',
+    'ADMISSION waiting memory 3.9 GB available < 4 - 2 min',
+    'ADMISSION waiting memory 3.9 GB available < 4 - 3 min',
+  ], 'a heartbeat lands on the first read at or past each mark');
+});
+
+// ---- a short disk starts the approved sweep
+
+const DISK = { ...OK, disk: 4.9e9 };
+
+test('disk short: the sweep is started once per wait episode (twice for two episodes an ok read separates); memory short never starts it', async () => {
+  const calls = [];
+  const sweep = () => {
+    calls.push(1);
+    return { started: '/leases/sweep-1.log' };
+  };
+  const held = { held: 'lease held by /repo/shop since 2026-01-15T09:30:00Z' };
+  const two = await fakeRun([DISK, DISK, OK, DISK, DISK, OK], { floors: F, sweep, lease: ((n) => () => (++n === 1 ? held : { path: '/leases/slot-1' }))(0) });
+  assert.equal(two.code, EXIT.admitted);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(two.notes.filter((l) => l.startsWith('ADMISSION disk short')), [
+    'ADMISSION disk short: started the approved sweep (/leases/sweep-1.log)',
+    'ADMISSION disk short: started the approved sweep (/leases/sweep-1.log)',
+  ]);
+  assert.ok(!two.lines.some((l) => l.includes('sweep')), 'the sweep line is a note, never in the record');
+  calls.length = 0;
+  const one = await fakeRun([DISK, DISK, DISK, OK], { floors: F, sweep });
+  assert.equal(calls.length, 1);
+  assert.equal(one.code, EXIT.admitted);
+  calls.length = 0;
+  const mem = await fakeRun([SHORT, SHORT, OK], { floors: F, sweep });
+  assert.equal(mem.code, EXIT.admitted);
+  assert.equal(calls.length, 0);
+  const missing = await fakeRun([DISK, OK, DISK, OK], { floors: F, sweep: () => ({ missing: true }), lease: ((n) => () => (++n === 1 ? held : { path: '/leases/slot-1' }))(0) });
+  assert.deepEqual(missing.notes.filter((l) => l.startsWith('ADMISSION disk short')), [SWEEP_MISSING], 'the missing line is printed once');
+  assert.equal(SWEEP_MISSING, 'ADMISSION disk short: no approved sweep installed (machine-sweep --approve <ids>)');
+  const broken = await fakeRun([DISK, OK], { floors: F, sweep: () => { throw new Error('EACCES'); } });
+  assert.equal(broken.code, EXIT.admitted);
+  assert.deepEqual(broken.notes.slice(1), ['ADMISSION disk short: the approved sweep did not start (EACCES)']);
 });

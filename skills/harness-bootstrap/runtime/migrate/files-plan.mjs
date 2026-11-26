@@ -1040,8 +1040,8 @@ const TS_MODULE = /\.(?:[cm]?ts|tsx)$/;
 export const MAX_MODULE_BYTES = 64 * 1024 * 1024;
 // F-43: the words that take a specifier, then spaces and comments, then a quoted literal or a template
 // literal that starts like a relative path (`./`, `../`, `.` or `..` alone, or a backslash escape); `require(`
-// also stands for `module.require(` and `import.meta.require(`; `new URL(` reads a path next to the module
-// (a test that spawns or reads a harness file through fileURLToPath)
+// also stands for `module.require(` and `import.meta.require(`; `new URL(<literal>, import.meta.url)` reads a
+// path next to the module (a test that spawns or reads a harness file through fileURLToPath)
 const IMPORT_GAP = String.raw`(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*`;
 const IMPORT_SPEC = new RegExp(
   String.raw`(?:\bfrom|\bimport\s*\(|\bimport|\brequire\s*\(|\brequire\.resolve\s*\(|\bimport\.meta\.resolve\s*\(|\bnew\s+URL\s*\()`
@@ -1049,6 +1049,8 @@ const IMPORT_SPEC = new RegExp(
   + String.raw`(?:(['"])((?:\.\.?[\/\\]|\\)[^'"\n]*|\.\.?)\1|` + '`' + String.raw`((?:\.\.?[\/\\]|\\)[^` + '`' + String.raw`]*|\.\.?)` + '`)',
   'g',
 );
+// F-44: what follows a `new URL(` literal for it to name a path next to the module
+const URL_BASE = new RegExp(String.raw`^${IMPORT_GAP},${IMPORT_GAP}import\.meta\.url${IMPORT_GAP}\)`);
 // DEC-41 (c): every tail a specifier may leave off, in Node (CommonJS and ESM) and TypeScript, any order
 const TAILS = [
   '', '.js', '.mjs', '.cjs', '.jsx', '.json', '.node', '.ts', '.tsx', '.d.ts', '.mts', '.cts',
@@ -1215,6 +1217,8 @@ function deadImports(top, kept, provided, listedTests, limit = MAX_MODULE_BYTES)
       // F-43: a module load from a template with a ${..} part may reach every file its static start leads
       // to; in `new URL(` it is a computed path, like path.join, which migrate does not read
       if (hole >= 0 && /^new\b/.test(mt[0])) continue;
+      // F-44: and so is one on any base but import.meta.url
+      if (/^new\b/.test(mt[0]) && !URL_BASE.test(text.slice(mt.index + mt[0].length))) continue;
       if (hole >= 0) t.push({ spec, certain: null, may: [], prefixes: templatePrefixes(top, realTop, f, spec.slice(0, hole)) });
       else t.push({ spec, prefixes: [], ...resolveImport(top, realTop, f, spec, cache) });
     }

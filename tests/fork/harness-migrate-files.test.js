@@ -629,6 +629,8 @@ test('planFiles (DEC-41 round 3): a percent or backslash escape, a comment, a te
   put(top, 'src/kept-a.mjs', lines('export const k = 1;'));
   put(top, 'src/dyn-ok.mjs', lines('export const load = (n) => import(`./kept-${n}.mjs`);'));
   put(top, 'read-all.test.mjs', lines('export const read = (file) => readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)));'));
+  // F-44: a new URL on another base is a computed path too, never a hit next to the module
+  put(top, 'other-base.test.mjs', lines("const helper = new URL('./scripts/lib/core.mjs', new URL('../src/', import.meta.url));"));
   const plan = planFiles({ top, manifest, history: null });
   const certain = (f, p) => `kept ${f} imports ${p}, a harness file migrate deletes${IMPORT_FIX}`;
   const may = (f, spec, p) => `kept ${f} imports '${spec}', which may resolve to ${p}, a harness file migrate deletes${IMPORT_FIX}`;

@@ -241,8 +241,9 @@ export async function applyMigration({
     const ds = lstatOf(abs(top, d));
     if (ds && !ds.isDirectory()) return blocked(`${d} is not a directory: migrate writes below it and never through a link`);
   }
-  // every repository path apply writes, deletes or prunes (the snapshot's, the stubs, the upstream notes;
-  // the accept copy is 4b's): the first parent prefix in byte order that exists and is not a directory blocks
+  // every repository path apply writes, deletes or prunes (the snapshot's, the stubs, the upstream notes when
+  // step 10b creates them; the accept copy is 4b's): the first parent prefix in byte order that exists and is
+  // not a directory blocks
   const settings = files.settings || {};
   const removeFiles = [...new Set(list(settings.remove).map((e) => e.file))].sort(byteOrder);
   const ownHooks = list(files.ownHooks);
@@ -261,7 +262,9 @@ export async function applyMigration({
     ...ownHooks.filter((h) => h.movesTo && !h.carry).map((h) => h.movesTo),
     ...removeFiles, '.gitignore', ...grantFiles.keys(), HARNESS_JSON,
   ];
-  const prefixes = new Set([...repoPaths, ...STUB_HOOKS.map((n) => `${HOOKS_DIR}/${n}`), UPSTREAM_NOTES].flatMap(prefixesOf));
+  // B-5: step 10b's own test; an existing notes file (lstat follows a linked parent) is never written
+  const notesPaths = lstatOf(abs(top, UPSTREAM_NOTES)) === null ? [UPSTREAM_NOTES] : [];
+  const prefixes = new Set([...repoPaths, ...STUB_HOOKS.map((n) => `${HOOKS_DIR}/${n}`), ...notesPaths].flatMap(prefixesOf));
   const linkedPrefix = [...prefixes].sort(byteOrder).find((p) => notDir(top, p));
   if (linkedPrefix !== undefined) return blocked(`${linkedPrefix} is not a directory: migrate writes below it and never through a link`);
   const hp = hooksPathOf(top);

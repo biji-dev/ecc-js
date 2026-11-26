@@ -1522,3 +1522,52 @@ test('apply (fx4b r4): a check that swaps .agents/skills for a link blocks; noth
   assert.strictEqual(exists(outside, 'task-runner/SKILL.md'), true, 'not unlinked');
   assert.strictEqual(fs.lstatSync(path.join(outside, 'task-runner')).isDirectory(), true, 'not pruned');
 });
+
+// ---- fx4b B-5: the notes path is prechecked only when apply creates the notes -------------------------
+
+/** Commits a `docs` link to a new outside dir, with harness/upstream-notes.md in it when notes is given; the plan made with it in place. -> {top, home, plan, outside} */
+async function linkedDocs(tag, notes) {
+  const { readManifest } = await load('manifest.mjs');
+  const { planFiles } = await load('files-plan.mjs');
+  const { formatPlan } = await load('report.mjs');
+  const { loadHistory } = await load('history.mjs');
+  const { top, home, plan } = await buildRepo(tag);
+  const outside = tmpDir(`${tag}-out`);
+  if (notes !== undefined) put(outside, 'harness/upstream-notes.md', notes);
+  fs.symlinkSync(outside, path.join(top, 'docs'));
+  git(top, ['add', 'docs']);
+  git(top, [...COMMIT, 'linked docs']);
+  const manifest = readManifest(top);
+  const files = planFiles({ top, manifest: manifest.manifest, history: loadHistory(), gates: plan.bindings.harnessJson.gates || [] });
+  const report = formatPlan({ manifest, bindings: plan.bindings, files });
+  assert.strictEqual(report.ready, true, report.lines.join('\n'));
+  return { top, home, outside, plan: { ...plan, manifest: manifest.manifest, files, ready: report.ready } };
+}
+
+test('apply (fx4b B-5): existing upstream notes behind a committed docs link are not written; READY, the outside dir unchanged', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, outside, plan } = await linkedDocs('b5-notes-present', lines('# Existing project notes'));
+  assert.strictEqual(plan.files.upstreamNotes.exists, true);
+  const before = walk(outside);
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+  assert.ok(r.lines.includes('MIGRATE files OK upstream notes present'), r.lines.join('\n'));
+  assert.deepStrictEqual(walk(outside), before, 'the outside dir is byte-identical');
+  assert.strictEqual(fs.readlinkSync(path.join(top, 'docs')), outside, 'still the same symlink');
+});
+
+test('apply (fx4b B-5): a committed docs link with no notes behind it blocks in the prechecks; no snapshot, the outside dir unchanged', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, outside, plan } = await linkedDocs('b5-notes-missing');
+  assert.strictEqual(plan.files.upstreamNotes.exists, false);
+  const before = walk(top);
+  const outsideBefore = walk(outside);
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE BLOCKED docs is not a directory: migrate writes below it and never through a link');
+  assert.strictEqual(r.snapshotDir, null);
+  assert.deepStrictEqual(fs.readdirSync(home), [], 'no snapshot dir');
+  assert.deepStrictEqual(walk(outside), outsideBefore, 'the outside dir is byte-identical');
+  assert.deepStrictEqual(walk(top), before);
+});

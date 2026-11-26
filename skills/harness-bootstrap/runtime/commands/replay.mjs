@@ -9,14 +9,19 @@
  * <harnessHome>/migrate/<project>/<stamp>/old`, apply's snapshot of the files it touches, at their
  * top-relative paths, taken before it deletes them. Migrate reads the exit as 0 OK, 1 DIFF, anything
  * else FAIL; on a DIFF or a FAIL apply restores the snapshot. It compares the gate list, the gate selection of each of the last <n> first-parent merges, and the review-gate golden
- * cells and each side's own bound review-gate lists. It prints `REPLAY SKIP <half> (<path> not found)` for a half whose old file is missing, then
+ * cells and each side's own bound review-gate lists. It prints `REPLAY SKIP <half> (<path> not found)` for a half whose old file is missing
+ * (gates, cells), then `REPLAY SKIP cells <decide|landing> (old core has no <names, comma-joined>)` for
+ * a cell half the old core lacks the exports for (only that half is skipped), then
  * every `REPLAY DIFF <merge> <field> old=<..> new=<..> [INTENDED <rule>]` (gates list, merges oldest
  * first, cells by key, then `bindings <NAME>` and `bindings TRIGGERS:<reviewer>`), then `REPLAY SAME <n>`, n the comparisons that matched. --json prints one
- * object { same, diffs, skipped } instead.
+ * object { same, diffs, skipped } instead, a skipped entry { half: 'gates' | 'cells', path } or
+ * { half: 'cells decide' | 'cells landing', missing: [name] }. An --old dir that holds neither half
+ * prints the two SKIP lines and `REPLAY SAME 0`, exit 0.
  *
  * exit: 1 when a DIFF has no INTENDED, else 0; 2 with one line on stderr outside a repository with
  * .agents/harness.json, and with the usage line for an unknown argument, no --old, a --last outside
- * 1..200, or an --old dir that holds neither file. A SIGTERM, SIGINT or SIGHUP ends it by that signal
+ * 1..200, or an --old path that does not exist or is not a directory (`harness replay: <dir> is not a
+ * directory`). A SIGTERM, SIGINT or SIGHUP ends it by that signal
  * after it kills its children and removes its temp dir (a SIGKILL cannot: send TERM first).
  */
 import fs from 'node:fs';
@@ -50,6 +55,14 @@ function parse(argv) {
   return o;
 }
 
+function isDirectory(p) {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false; // missing or unreadable: not a directory here
+  }
+}
+
 export async function run(argv, ctx) {
   let o;
   try {
@@ -71,9 +84,8 @@ export async function run(argv, ctx) {
     return 2;
   }
   const oldDir = path.resolve(process.cwd(), o.old);
-  const halves = [path.join(oldDir, 'scripts', 'run-gates.sh'), path.join(oldDir, 'scripts', 'lib', 'review-gate-core.mjs')];
-  if (!halves.some((f) => fs.existsSync(f))) {
-    process.stderr.write(`harness replay: ${oldDir} holds neither scripts/run-gates.sh nor scripts/lib/review-gate-core.mjs\n${USAGE}\n`);
+  if (!isDirectory(oldDir)) {
+    process.stderr.write(`harness replay: ${oldDir} is not a directory\n${USAGE}\n`);
     return 2;
   }
   const r = await replay({ top: ctx.top, oldDir, last: o.last, runtimeDir: ctx.runtimeDir });

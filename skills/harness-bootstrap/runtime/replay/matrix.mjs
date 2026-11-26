@@ -1,7 +1,17 @@
 // harness replay: the review-gate golden matrix over a core module (harness v14, slice S3, C6, SK9). [M] mechanism (ships as-is).
 /**
- *   goldenMatrix(core) -> { outcomes, decide, landing }
+ *   goldenMatrix(core) -> { outcomes, decide, landing, missing: { decide: [name], landing: [name] } }
+ *   missingExports(core) -> { decide: [name], landing: [name] }
  *   boundLists(core) -> { <NAME>: [entry], TRIGGERS?: { <reviewer>: [entry] } }
+ *
+ * Each half of the matrix names the exports it needs (HALF_NEEDS, in this order): decide needs `decide`
+ * a function and `TIERS`, `WRITERS` and `STAKES` arrays (the inputs iterate them); landing needs
+ * `landing` and `isLandingCritical` functions. A half whose need is missing (an older core: v6 exports
+ * no STAKES, landing or isLandingCritical) is not computed: it is `{}` and `missing` names what it
+ * lacks; a half with all its needs present is computed whole and its `missing` list is empty. A missing
+ * export is not a failure; a present export that throws still is: a throwing decide() is the cell
+ * outcome `throws | <message>`, and a throwing landing() or isLandingCritical() throws out of
+ * goldenMatrix (the cells child then exits non-zero). `missing` is not part of the golden file.
  *
  * boundLists is the core's own bound values, read before goldenMatrix injects: each of ARRAY_NAMES the
  * core exports as an array, and each TRIGGERS key, as a list of `/source/flags` strings (a string entry
@@ -151,6 +161,19 @@ function withBindings(core, overrides, fn) {
 }
 
 const list = (v) => (Array.isArray(v) ? v : []);
+const isFunction = (v) => typeof v === 'function';
+
+/** The exports each half of the matrix needs, in the order a missing list names them. */
+export const HALF_NEEDS = {
+  decide: [['decide', isFunction], ['TIERS', Array.isArray], ['WRITERS', Array.isArray], ['STAKES', Array.isArray]],
+  landing: [['landing', isFunction], ['isLandingCritical', isFunction]],
+};
+
+/** Each half's needs the core does not export as needed (see the header). */
+export function missingExports(core) {
+  const lacks = (needs) => needs.filter(([name, ok]) => !ok(core[name])).map(([name]) => name);
+  return { decide: lacks(HALF_NEEDS.decide), landing: lacks(HALF_NEEDS.landing) };
+}
 
 /** decide()'s inputs in the generator's order: tier x kind x writer x stakes x file archetype. */
 function* decideInputs(core, files) {
@@ -161,8 +184,9 @@ function* decideInputs(core, files) {
           for (const [arch, make] of Object.entries(files)) yield { tier, kind, writer, stakes, arch, make };
 }
 
-/** The matrix `core` computes: { outcomes, decide, landing }, cells naming outcome ids. */
+/** The matrix `core` computes: { outcomes, decide, landing, missing }, cells naming outcome ids. */
 export function goldenMatrix(core) {
+  const missing = missingExports(core);
   const FIX_LINES = core.FIX_LINES;
   const NOTES = core.NOTES;
   const files = goldenFiles(FIX_LINES);
@@ -195,7 +219,7 @@ export function goldenMatrix(core) {
   };
   const cells = {};
   const lands = {};
-  withBindings(core, { CRITICAL: [/^src\/core\//] }, () => {
+  const decideHalf = () => {
     for (const { tier, kind, writer, stakes, arch, make } of decideInputs(core, files)) {
       const at = `${tier} ${kind} ${writer} ${stakes} ${arch}`;
       if (kind !== 'fix') {
@@ -207,6 +231,8 @@ export function goldenMatrix(core) {
         cells[`${at} ${maxFixed}`] = new Set(ids).size === 1 ? ids[0] : ids.join(' ');
       }
     }
+  };
+  const landingHalf = () => {
     for (const [arch, land] of Object.entries(GOLDEN_LANDS))
       for (const [state, make] of Object.entries(GOLDEN_STATES))
         for (const host of GOLDEN_HOSTS) {
@@ -220,7 +246,11 @@ export function goldenMatrix(core) {
           const from = r.from === null ? '-' : goldenLandingReason(r.from);
           lands[`${arch} ${state} ${host}`] = id(`${r.verdict} | from ${from} | unreached ${r.unreached.join(', ') || '-'} | ${goldenLandingReason(r.reason)}`);
         }
+  };
+  withBindings(core, { CRITICAL: [/^src\/core\//] }, () => {
+    if (!missing.decide.length) decideHalf();
+    if (!missing.landing.length) landingHalf();
   });
   const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-  return { outcomes: sorted(outcomes), decide: cells, landing: lands };
+  return { outcomes: sorted(outcomes), decide: cells, landing: lands, missing };
 }

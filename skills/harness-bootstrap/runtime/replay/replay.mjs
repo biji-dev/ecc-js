@@ -19,8 +19,18 @@
  *           boundLists), name by name as sets: one SAME, or a diff with old/new the sha8 of the sorted
  *           list joined by newlines (ABSENT for a name the new side does not export; a name only the
  *           new side exports is not compared).
+ *           A cell half the old core cannot compute (matrix.mjs HALF_NEEDS: decide needs decide, TIERS,
+ *           WRITERS and STAKES; landing needs landing and isLandingCritical) is skipped, that half only:
+ *           one skipped entry, and no key of that half (its first word, decide or landing) is
+ *           compared; the other half is compared, and `bindings` always once both children ran. A half
+ *           the runtime's core misses is a `cells new` error. A child that fails (a non-zero exit, a
+ *           timeout, output that does not read) is a `cells old|new` error diff, never a skip; a present
+ *           export that throws is a cell outcome (decide: `throws | ...`) or a child failure (landing,
+ *           isLandingCritical), so a DIFF either way.
  * A diff is { merge, field, old, new, intended, oldText?, newText? }; `same` counts the comparisons that
- * matched; `skipped` lists the halves whose old file is missing. The temp dir goes in a finally; while
+ * matched; `skipped` lists what was not compared: { half: 'gates' | 'cells', path } for a half whose old
+ * file is missing, then { half: 'cells decide' | 'cells landing', missing: [name] } for a cell half the
+ * old core lacks exports for (skipLine prints both shapes). The temp dir goes in a finally; while
  * replay() runs, a SIGTERM, SIGINT or SIGHUP kills every live child's group (child.mjs killLive), removes
  * the temp dir and the handlers, and raises the signal again, so the exit status is the signal's.
  */
@@ -30,7 +40,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ALIASES, revive } from '../lib/bindings.mjs';
 import { killLive, replayEnv, runCaptured } from './child.mjs';
-import { ARRAY_NAMES } from './matrix.mjs';
+import { ARRAY_NAMES, HALF_NEEDS } from './matrix.mjs';
 import { ABSENT, bindingsRule, cellRule, gateRewrite, lightPathsHold, t7SelfTest } from './rules.mjs';
 import { assignedValue, gatesBlock, stubGates } from './shell.mjs';
 
@@ -258,6 +268,8 @@ async function compareGates(t, cx, oldScript) {
 
 // ---- cells
 
+const HALVES = Object.keys(HALF_NEEDS); // decide, landing: a cell key's first word
+
 async function cellsSide(cx, core, bindings) {
   const child = path.join(cx.runtimeDir, 'runtime', 'replay', 'cells-child.mjs');
   const r = await runCaptured(process.execPath, [child, core], { cwd: cx.tmp, env: { ...cx.env, HARNESS_BINDINGS: bindings }, timeoutMs: RUN_TIMEOUT_MS });
@@ -266,7 +278,9 @@ async function cellsSide(cx, core, bindings) {
   try {
     const j = JSON.parse(r.out);
     const obj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-    return j && obj(j.cells) && obj(j.outcomes) && obj(j.bound) ? j : { error: 'no cells' };
+    const names = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
+    const halves = Boolean(j) && obj(j.missing) && HALVES.every((h) => names(j.missing[h]));
+    return j && obj(j.cells) && obj(j.outcomes) && obj(j.bound) && halves ? j : { error: 'no cells' };
   } catch (e) {
     return { error: e.message };
   }
@@ -294,13 +308,19 @@ function compareBindings(t, o, n) {
   for (const key of Object.keys(ot).sort()) compareBound(t, `TRIGGERS:${key}`, ot[key], nt[key]);
 }
 
-async function compareCells(t, cx, oldCore, newCore) {
+async function compareCells(t, cx, oldCore, newCore, skipped) {
   const o = await cellsSide(cx, oldCore, 'off');
-  const n = await cellsSide(cx, newCore, cx.bindingsFile);
+  let n = await cellsSide(cx, newCore, cx.bindingsFile);
+  // the runtime's core computes both halves: one it misses is an error, never a skip
+  const newLacks = n.error ? [] : HALVES.flatMap((h) => n.missing[h]);
+  if (newLacks.length) n = { error: `the runtime core has no ${newLacks.join(', ')}` };
+  // a half the old core lacks exports for: skipped, that half only
+  const off = new Set(o.error ? [] : HALVES.filter((h) => o.missing[h].length));
+  for (const h of HALVES) if (off.has(h)) skipped.push({ half: `cells ${h}`, missing: [...o.missing[h]] });
   if (o.error) t.diffs.push({ merge: 'cells', field: 'old', old: 'error', new: n.error ? 'error' : 'ok', intended: null, oldText: o.error });
   if (n.error) t.diffs.push({ merge: 'cells', field: 'new', old: o.error ? 'error' : 'ok', new: 'error', intended: null, newText: n.error });
   if (o.error || n.error) return;
-  const keys = [...new Set([...Object.keys(o.cells), ...Object.keys(n.cells)])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const keys = [...new Set([...Object.keys(o.cells), ...Object.keys(n.cells)])].filter((k) => !off.has(k.split(' ')[0])).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   for (const key of keys) {
     const ov = o.cells[key] ?? ABSENT;
     const nv = n.cells[key] ?? ABSENT;
@@ -360,7 +380,7 @@ export async function replay({ top, oldDir, last = 20, runtimeDir }) {
     };
     if (fs.existsSync(oldScript)) await compareGates(gatesT, cx, oldScript);
     else skipped.push({ half: 'gates', path: oldScript });
-    if (fs.existsSync(oldCore)) await compareCells(cellsT, cx, oldCore, path.join(runtimeDir, 'templates', 'scripts', 'lib', 'review-gate-core.mjs'));
+    if (fs.existsSync(oldCore)) await compareCells(cellsT, cx, oldCore, path.join(runtimeDir, 'templates', 'scripts', 'lib', 'review-gate-core.mjs'), skipped);
     else skipped.push({ half: 'cells', path: oldCore });
   } finally {
     offSignals();
@@ -371,4 +391,5 @@ export async function replay({ top, oldDir, last = 20, runtimeDir }) {
 
 /** One diff as its line: REPLAY DIFF <merge> <field> old=<..> new=<..> [INTENDED <rule>]. */
 export const diffLine = (d) => `REPLAY DIFF ${d.merge} ${d.field} old=${d.old} new=${d.new}${d.intended ? ` INTENDED ${d.intended}` : ''}`;
-export const skipLine = (s) => `REPLAY SKIP ${s.half} (${s.path} not found)`;
+/** One skipped entry as its line: REPLAY SKIP <half> (<path> not found | old core has no <names>). */
+export const skipLine = (s) => `REPLAY SKIP ${s.half} (${Array.isArray(s.missing) ? `old core has no ${s.missing.join(', ')}` : `${s.path} not found`})`;

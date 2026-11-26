@@ -344,7 +344,7 @@ function copyClosure(d, rel, done = new Set()) {
   const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
   fs.mkdirSync(path.dirname(path.join(d, rel)), { recursive: true });
   fs.writeFileSync(path.join(d, rel), text);
-  for (const [, spec] of text.matchAll(/\bfrom\s+['"](\.\.?\/[^'"]+)['"]/g)) copyClosure(d, path.posix.join(path.posix.dirname(rel), spec), done);
+  for (const [, spec] of text.matchAll(/\b(?:from\s+|import\(\s*)['"](\.\.?\/[^'"]+)['"]/g)) copyClosure(d, path.posix.join(path.posix.dirname(rel), spec), done);
 }
 
 const MONEY = 'src/money/x.js';

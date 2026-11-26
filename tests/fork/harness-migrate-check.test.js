@@ -25,8 +25,11 @@ process.env.GIT_CEILING_DIRECTORIES = TMP;
 for (const k of Object.keys(process.env)) {
   if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|PREFIX|OBJECT_DIRECTORY)$/.test(k)) delete process.env[k];
 }
+// HOME and HARNESS_HOME are temp: a hook a fixture runs never reaches the real shim, and `~` reads this HOME
+process.env.HOME = fs.realpathSync(fs.mkdtempSync(path.join(TMP, 'harness-migrate-check-guard-')));
+delete process.env.HARNESS_HOME;
 
-const made = [];
+const made = [process.env.HOME];
 process.on('exit', () => {
   for (const d of made) fs.rmSync(d, { recursive: true, force: true });
 });
@@ -199,7 +202,7 @@ test('check: core.hooksPath unset or elsewhere blocks; a trailing slash passes',
   blockedOn(await check(top), `core.hooksPath is outside the repository: ${out}: copy the hooks this repository needs into .githooks and set core.hooksPath to .githooks, then run harness migrate again`);
 });
 
-test('check (DEC-39): under husky each hook husky wraps runs its stub; a stub hook husky does not wrap is a DIFF', async () => {
+test('check (DEC-39, DEC-41): under husky each hook husky wraps runs its stub first; a stub hook husky does not wrap is a DIFF', async () => {
   const top = await v14Repo('husky');
   put(top, '.husky/_/h', lines('#!/usr/bin/env sh', 'sh -e "$s" "$@"'), 0o755);
   put(top, '.husky/_/.gitignore', lines('*'));
@@ -219,8 +222,15 @@ test('check (DEC-39): under husky each hook husky wraps runs its stub; a stub ho
   blockedOn(await check(top), 'husky .husky/pre-push does not run .githooks/pre-push');
   fs.rmSync(path.join(top, '.husky/pre-push'));
   blockedOn(await check(top), 'husky .husky/pre-push does not run .githooks/pre-push');
-  put(top, '.husky/pre-push', lines('./.githooks/pre-push "$@"'));
-  ready(await check(top));
+  // DEC-41: the stub call is the first command, and it stops the hook when the stub fails
+  for (const bad of [lines('./.githooks/pre-push "$@"'), lines('npm run lint', '.githooks/pre-push "$@" || exit 1'), lines('.githooks/pre-push || exit 1')]) {
+    put(top, '.husky/pre-push', bad);
+    blockedOn(await check(top), 'husky .husky/pre-push does not run .githooks/pre-push');
+  }
+  for (const good of [lines('exec ./.githooks/pre-push "$@"'), lines('# first', 'sh .githooks/pre-push "$@" || exit 1', 'npm run lint')]) {
+    put(top, '.husky/pre-push', good);
+    ready(await check(top));
+  }
   // a husky hook that still runs a harness file that is gone blocks, as in .githooks
   put(top, '.husky/post-merge', lines('sh .githooks/harness-guard.sh || true'));
   blockedOn(await check(top), 'hook .husky/post-merge:1 runs sh .githooks/harness-guard.sh, a harness file that is gone');

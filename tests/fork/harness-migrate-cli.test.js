@@ -422,7 +422,7 @@ async function main() {
     assert.strictEqual(spawnSync('git', ['-C', t, 'config', '--get', 'core.hooksPath']).status, 1);
   });
 
-  await test('DEC-37, DEC-38: a self-test gate is dropped, a && gate keeps its product part, a listed test of a deleted copy is deleted; dry run and apply say so', async () => {
+  await test('DEC-37, DEC-38, DEC-41: a self-test gate in the plain form is dropped, a && gate over a self-test blocks, a listed test of a deleted copy is deleted; dry run and apply say so', async () => {
     const H5 = await makeHome('t7');
     const t = buildInstall('t7');
     const m = JSON.parse(read(t, '.agents/harness-manifest.json'));
@@ -438,16 +438,24 @@ async function main() {
       '#!/usr/bin/env bash',
       "# >>> harness:gates [B] - one line per gate: gate <name> <always|full|paths> '<command>'",
       "gate_counted harness paths '^COUNTED node [1-9][0-9]* passed' 'node scripts/run-counted.mjs --kind node --min 3 -- node --test --test-reporter=tap scripts/lib/*.test.mjs'",
-      "gate test always 'npm test && node --test scripts/lib/run-counted-core.test.mjs'",
+      "gate core always 'node --test scripts/lib/run-counted-core.test.mjs'",
+      "gate test always 'npm test'",
       '# <<< harness:gates',
     ), 0o755);
     commit(t, 'gates');
     const homeTree = walk(H5.hh);
+    // DEC-41: a self-test in an && list is outside the one form migrate drops: blocked, naming the fix
+    const gatesFile = read(t, 'scripts/run-gates.sh');
+    put(t, 'scripts/run-gates.sh', gatesFile.replace("gate test always 'npm test'", "gate test always 'npm test && node --test scripts/lib/run-counted-core.test.mjs'"));
+    const mixed = await migrate(H5, t, ['--dry-run']);
+    assert.strictEqual(mixed.status, 1, mixed.stdout + mixed.stderr);
+    assert.ok(linesOf(mixed.stdout).some((l) => l.startsWith('MIGRATE BLOCKED gate test names harness self-tests (scripts/lib/run-counted-core.test.mjs) outside the one form migrate drops')), mixed.stdout);
+    put(t, 'scripts/run-gates.sh', gatesFile, 0o755);
     const dry = await migrate(H5, t, ['--dry-run']);
     assert.strictEqual(dry.status, 0, dry.stdout + dry.stderr);
     const drops = [
       'MIGRATE gates DROP harness (harness self-test, T7): 2 test files, 3 tests',
-      'MIGRATE gates DROP test part node --test scripts/lib/run-counted-core.test.mjs (harness self-test, T7): 1 test file, tests not counted',
+      'MIGRATE gates DROP core (harness self-test, T7): 1 test file, tests not counted',
     ];
     const del = 'MIGRATE files DELETE scripts/lib/unit-step-project.test.mjs (tests a deleted copy scripts/lib/unit-step-core.mjs)';
     assert.deepStrictEqual(linesOf(dry.stdout).filter((l) => l.startsWith('MIGRATE gates ')), drops, dry.stdout);
@@ -482,6 +490,10 @@ async function main() {
       assert.strictEqual(r.status, 1, r.stdout + r.stderr);
       assert.deepStrictEqual(linesOf(r.stdout), [why], mode);
     }
+    // F-39: a harness.json that does not parse never hides the worktree block
+    put(wt, '.agents/harness.json', '{ "schema": ');
+    const bad = await migrate(H2, wt, ['--dry-run']);
+    assert.deepStrictEqual([bad.status, linesOf(bad.stdout)], [1, [why]], bad.stdout + bad.stderr);
     // the same with no manifest and a harness.json (the worktree of an already migrated repository)
     put(wt, '.agents/harness.json', { schema: 1, project: 'shop', home: 'mac', mainline: 'trunk' });
     fs.rmSync(path.join(wt, '.agents/harness-manifest.json'));

@@ -263,35 +263,47 @@ test('editOwnHook: a result that fails sh -n leaves the text unchanged', async (
   assert.deepStrictEqual(hookTemps(), before, 'the temp file is removed');
 });
 
-test('editOwnHook (DEC-39): under husky the first guard call becomes the stub call; with none the stub call goes first; empty text is a new hook', async () => {
+test('editOwnHook (DEC-39, DEC-41): under husky the documented guard line becomes the stub call; any other shape fails; empty text is a new hook', async () => {
   const { editOwnHook } = await load('edits.mjs');
   const stubCall = '.githooks/pre-commit "$@"';
-  const text = lines('sh .githooks/harness-guard.sh "$@" || exit 1', 'npx lint-staged', 'exec sh .githooks/harness-guard.sh check');
+  const text = lines('#!/usr/bin/env sh', '# lint first', 'sh .githooks/harness-guard.sh "$@" || exit 1', 'bun test', 'npx lint-staged');
   const r = editOwnHook(text, {
-    guardCalls: [{ line: 1, cmd: 'sh .githooks/harness-guard.sh "$@"' }, { line: 3, cmd: 'sh .githooks/harness-guard.sh check' }],
+    fullSuite: [{ line: 4, cmd: 'bun test' }],
+    guardCalls: [{ line: 3, cmd: 'sh .githooks/harness-guard.sh "$@"' }],
     stubCall,
     date: DATE,
   });
   assert.strictEqual(r.ok, true, r.why);
   assert.strictEqual(r.text, lines(
-    `# harness migrate ${DATE}: husky runs the stub; line 1 was: sh .githooks/harness-guard.sh "$@"`,
-    `# harness migrate ${DATE}: the stub runs the guard; line 3 was: sh .githooks/harness-guard.sh check`,
-    '.githooks/pre-commit "$@" || exit 1',
-    'npx lint-staged',
-    'exec true',
-  ));
-  // no guard call: the stub call is the first command, after the shebang and the notes
-  const plain = editOwnHook(lines('#!/usr/bin/env sh', 'bun test', 'echo done'), { fullSuite: [{ line: 2, cmd: 'bun test' }], stubCall, date: DATE });
-  assert.strictEqual(plain.ok, true, plain.why);
-  assert.strictEqual(plain.text, lines(
     '#!/usr/bin/env sh',
-    `# harness migrate (T2) ${DATE}: line 2 was: bun test`,
-    `# harness migrate ${DATE}: husky runs the harness stub`,
+    `# harness migrate ${DATE}: husky runs the stub; line 3 was: sh .githooks/harness-guard.sh "$@"`,
+    `# harness migrate (T2) ${DATE}: line 4 was: bun test`,
+    '# lint first',
     '.githooks/pre-commit "$@" || exit 1',
     'true',
-    'echo done',
+    'npx lint-staged',
   ));
-  assert.deepStrictEqual(plain.replaced, [{ line: 2, was: 'bun test' }]);
+  assert.deepStrictEqual(r.replaced, [{ line: 3, was: 'sh .githooks/harness-guard.sh "$@"' }, { line: 4, was: 'bun test' }]);
+  // the exec form stays exec; the form without "$@" passes the hook's arguments on too
+  const ex = editOwnHook(lines('exec sh .githooks/harness-guard.sh "$@"'), {
+    guardCalls: [{ line: 1, cmd: 'sh .githooks/harness-guard.sh "$@"' }], stubCall: '.githooks/reference-transaction "$@"', date: DATE,
+  });
+  assert.strictEqual(ex.text, lines(`# harness migrate ${DATE}: husky runs the stub; line 1 was: sh .githooks/harness-guard.sh "$@"`, 'exec .githooks/reference-transaction "$@"'));
+  const bare = editOwnHook(lines('sh .githooks/harness-guard.sh || exit 1'), {
+    guardCalls: [{ line: 1, cmd: 'sh .githooks/harness-guard.sh' }], stubCall: '.githooks/pre-merge-commit "$@"', date: DATE,
+  });
+  assert.strictEqual(bare.text, lines(`# harness migrate ${DATE}: husky runs the stub; line 1 was: sh .githooks/harness-guard.sh`, '.githooks/pre-merge-commit "$@" || exit 1'));
+  // any other shape is never edited: a second harness call, a guard call inside a compound command, no guard line
+  const guard = { line: 1, cmd: 'sh .githooks/harness-guard.sh "$@"' };
+  for (const [t, calls] of [
+    [lines('sh .githooks/harness-guard.sh "$@" || exit 1', 'exec sh .githooks/harness-guard.sh check'), [guard, { line: 2, cmd: 'sh .githooks/harness-guard.sh check' }]],
+    [lines('if true; then sh .githooks/harness-guard.sh "$@"; fi'), [guard]],
+    [lines('#!/usr/bin/env sh', 'bun test', 'echo done'), []],
+  ]) {
+    const x = editOwnHook(t, { guardCalls: calls, stubCall, date: DATE });
+    assert.deepStrictEqual([x.ok, x.changed, x.text, x.replaced], [false, false, t, []], t);
+    assert.match(x.why, /^not the one documented guard line/, t);
+  }
   // a new hook
   const fresh = editOwnHook('', { stubCall: '.githooks/pre-push "$@"', date: DATE });
   assert.deepStrictEqual([fresh.ok, fresh.changed, fresh.text], [true, true, lines(`# harness migrate ${DATE}: husky runs the harness stub`, '.githooks/pre-push "$@" || exit 1')]);

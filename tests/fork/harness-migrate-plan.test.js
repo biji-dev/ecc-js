@@ -494,10 +494,10 @@ const PRODUCT_GATE = 'move those to a product gate with a recounted --min, then 
 // DEC-39: every block names the fix the install's own session applies
 const RUN_FIX = (x) => `: rewrite it on harness run ${x} or drop it, then run harness migrate again`;
 const DROP_FIX = ': drop it or rewrite it on a harness command, then run harness migrate again';
-const NO_SPLIT = (n) => `gate ${n} runs harness self-tests beside other commands and does not split on &&: rewrite it as a plain && list, or move its product part to a gate of its own, then run harness migrate again (T7)`;
-const SETUP_ONLY = (n) => `gate ${n} runs harness self-tests after shell setup only: remove the gate, then run harness migrate again (T7)`;
+// DEC-41: a gate that names a harness self-test drops only in the one plain form; any other form blocks
+const NOT_PLAIN = (n, names) => `gate ${n} names harness self-tests (${names}) outside the one form migrate drops (node --test <self-tests>, alone or after node scripts/run-counted.mjs --kind node --min <n> --): rewrite it to that form or move the self-tests out of it, then run harness migrate again (T7)`;
 
-test('planGates (DEC-37): a gate that runs only harness self-tests is dropped; a mixed one keeps its product part across &&, else blocks', async () => {
+test('planGates (DEC-37, DEC-41): a gate that runs only harness self-tests in the plain form is dropped; a mixed one or another form blocks', async () => {
   const { planGates } = await load('files-plan.mjs');
   const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-t7-')));
   dirs.push(top);
@@ -524,20 +524,18 @@ test('planGates (DEC-37): a gate that runs only harness self-tests is dropped; a
   assert.deepStrictEqual(g.drops, [
     { gate: 'harness', part: null, files: 2, tests: 9 },
     { gate: 'core_test', part: null, files: 1, tests: 3 },
-    { gate: 'teed', part: null, files: 1, tests: null },
-    { gate: 'mixed', part: 'node --test scripts/lib/unit-step-core.test.mjs', files: 1, tests: null },
-    { gate: 'mixed_rc', part: 'node scripts/run-counted.mjs --kind node -- node --test scripts/lib/*.test.mjs', files: 2, tests: null },
   ]);
-  assert.deepStrictEqual(g.gates, [
-    { name: 'mixed', mode: 'always', cmd: 'npm test' },
-    { name: 'mixed_rc', mode: 'full', cmd: 'harness run run-counted --kind vitest --min 5 -- npx vitest run', counted: '^COUNTED vitest [1-9][0-9]* passed' },
-    gates[5], gates[6], gates[7], gates[8],
-  ]);
-  assert.deepStrictEqual(g.rewrites, [{ gate: 'mixed_rc', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' }]);
+  // DEC-41: a pipe, an && list, a ; list and shell setup are not the plain form: blocked, never split
+  assert.deepStrictEqual(g.gates, gates.slice(2));
+  assert.deepStrictEqual(g.rewrites, []);
+  const unit = 'scripts/lib/unit-step-core.test.mjs';
   assert.deepStrictEqual(g.blocked, [
-    NO_SPLIT('semi'),
+    NOT_PLAIN('teed', unit),
+    NOT_PLAIN('mixed', unit),
+    NOT_PLAIN('mixed_rc', 'scripts/lib/*.test.mjs'),
+    NOT_PLAIN('semi', unit),
     `gate one runs harness self-tests and test files the manifest does not list in one command (test/sum.test.mjs): ${PRODUCT_GATE}`,
-    SETUP_ONLY('setup'),
+    NOT_PLAIN('setup', unit),
   ]);
 
   // a glob that also matches files the manifest does not list runs both, and a glob does not split: blocked, those files named
@@ -574,18 +572,19 @@ test('planGates (DEC-38): a test file the manifest lists is a harness self-test 
   assert.deepStrictEqual(g.drops, [
     { gate: 'cg', part: null, files: 1, tests: 1036 },
     { gate: 'pair', part: null, files: 2, tests: null },
-    { gate: 'mixed', part: 'node scripts/run-counted.mjs --kind node --min=7 -- node --test scripts/lib/command-guard.test.mjs', files: 1, tests: 7 },
   ]);
   assert.deepStrictEqual(g.drops.map(dropLine), [
     'MIGRATE gates DROP cg (harness self-test, T7): 1 test file, 1036 tests',
     'MIGRATE gates DROP pair (harness self-test, T7): 2 test files, tests not counted',
-    'MIGRATE gates DROP mixed part node scripts/run-counted.mjs --kind node --min=7 -- node --test scripts/lib/command-guard.test.mjs (harness self-test, T7): 1 test file, 7 tests',
   ]);
-  assert.deepStrictEqual(g.gates, [gates[2], gates[3], { name: 'mixed', mode: 'always', cmd: 'npm test' }]);
+  assert.deepStrictEqual(g.gates, [gates[2], gates[3], gates[4]]);
   assert.deepStrictEqual(g.blocked, [
     `gate glob runs harness self-tests and test files the manifest does not list through one glob scripts/lib/*.test.mjs (scripts/lib/node-pins.test.mjs): ${PRODUCT_GATE}`,
     `gate readers runs harness self-tests and test files the manifest does not list in one command (scripts/lib/node-pins.test.mjs): ${PRODUCT_GATE}`,
+    NOT_PLAIN('mixed', 'scripts/lib/command-guard.test.mjs'),
   ]);
+  // a part drop from a plan made before DEC-41 still reads
+  assert.strictEqual(dropLine({ gate: 'm', part: 'node --test x.test.mjs', files: 1, tests: 7 }), 'MIGRATE gates DROP m part node --test x.test.mjs (harness self-test, T7): 1 test file, 7 tests');
   // the unlisted file gone, the glob runs self-tests only
   fs.rmSync(path.join(top, 'scripts/lib/node-pins.test.mjs'));
   assert.deepStrictEqual(planGates([gates[2]], provided, SKILL, top, selfTests).drops, [{ gate: 'glob', part: null, files: 2, tests: 900 }]);
@@ -596,7 +595,7 @@ test('planGates (DEC-38): a test file the manifest lists is a harness self-test 
   assert.strictEqual(dropLine({ gate: 'x', part: null }), 'MIGRATE gates DROP x (harness self-test, T7)');
 });
 
-test('planGates (DEC-38 round 1): a pipe, sh -c, an extension glob, a directory, a variable and a cd are followed; a quoted --min counts (F-22, F-23, F-24, F-30)', async () => {
+test('planGates (DEC-38 round 1, DEC-41): a pipe, sh -c, a variable and a cd block; an extension glob and a directory are named; a quoted --min counts (F-22, F-23, F-24, F-30)', async () => {
   const { planGates } = await load('files-plan.mjs');
   const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-r1-')));
   dirs.push(top);
@@ -622,31 +621,79 @@ test('planGates (DEC-38 round 1): a pipe, sh -c, an extension glob, a directory,
   ];
   const g = planGates(gates, [], null, top, selfTests);
   assert.deepStrictEqual(g.drops, [
-    { gate: 'pipe_filter', part: null, files: 1, tests: null },
-    { gate: 'wrap_self', part: null, files: 1, tests: null },
-    { gate: 'cd_back', part: 'node --test ../../scripts/lib/self.test.mjs', files: 1, tests: null },
     { gate: 'quoted_min', part: null, files: 1, tests: 3 },
     { gate: 'own_ext_glob', part: null, files: 1, tests: null },
   ]);
   const one = (n, what) => `gate ${n} runs harness self-tests and test files the manifest does not list in one command (${what}): ${PRODUCT_GATE}`;
+  const self = 'scripts/lib/self.test.mjs';
   assert.deepStrictEqual(g.blocked, [
-    NO_SPLIT('pipe_product'),
-    NO_SPLIT('wrap_mixed'),
+    NOT_PLAIN('pipe_product', self),
+    NOT_PLAIN('pipe_filter', self),
+    NOT_PLAIN('wrap_mixed', self),
+    NOT_PLAIN('wrap_self', self),
     one('ext_glob', 'test/*.test.*'),
     one('dir', 'test/'),
-    one('var', '$EXTRA'),
+    NOT_PLAIN('var', self),
+    NOT_PLAIN('cd_app', 'scripts/lib/*.test.mjs'),
+    NOT_PLAIN('cd_back', '../../scripts/lib/self.test.mjs'),
+    NOT_PLAIN('cd_var', self),
   ]);
   const by = Object.fromEntries(gates.map((x) => [x.name, x]));
-  assert.deepStrictEqual(g.gates, [
-    by.pipe_product, by.wrap_mixed, by.ext_glob, by.dir, by.var, by.cd_app,
-    { name: 'cd_back', mode: 'always', cmd: 'cd packages/app && pnpm test' },
-    by.cd_var,
-  ]);
+  assert.deepStrictEqual(g.gates, gates.filter((x) => x.name !== 'quoted_min' && x.name !== 'own_ext_glob'));
+  assert.strictEqual(by.dir.cmd, `${S} test/`);
   // an unlisted file the extension glob also matches blocks it
   fs.writeFileSync(path.join(top, 'scripts/lib/own.test.ts'), '// the project\'s own test\n');
   assert.deepStrictEqual(planGates([by.own_ext_glob], [], null, top, selfTests).blocked, [
     `gate own_ext_glob runs harness self-tests and test files the manifest does not list through one glob scripts/lib/*.test.* (scripts/lib/own.test.ts): ${PRODUCT_GATE}`,
   ]);
+});
+
+test('planGates (DEC-41): only the plain form drops; a cd through a symlink, a directory operand, a product script, env -C, a loader, a symlinked operand and a brace block (F-24, F-35, F-36, F-37)', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-dec41-')));
+  dirs.push(top);
+  const selfTests = ['scripts/lib/self.test.mjs', 'scripts/lib/two.test.mjs'];
+  for (const p of [...selfTests, 'scripts/run-counted.mjs', 'product-runner.mjs', 'setup.mjs', 'test/self.test.mjs', 'test/a.test.mjs', 'packages/app/scripts/lib/self.test.mjs']) {
+    fs.mkdirSync(path.join(top, path.dirname(p)), { recursive: true });
+    fs.writeFileSync(path.join(top, p), '// a file\n');
+  }
+  fs.symlinkSync('packages/app', path.join(top, 'app'));
+  fs.mkdirSync(path.join(top, 'links'));
+  fs.symlinkSync('../scripts/lib/self.test.mjs', path.join(top, 'links/self.test.mjs'));
+  const S = 'scripts/lib/self.test.mjs';
+  const gates = [
+    { name: 'env_plain', mode: 'full', cmd: `CI=1 TZ=UTC node --test --test-reporter=tap --test-concurrency 1 ${S} ./scripts/lib/two.test.mjs` },
+    { name: 'rc_eq', mode: 'full', cmd: "node ./scripts/run-counted.mjs --kind=node --min=12 -- node --test 'scripts/lib/*.test.mjs'" },
+    { name: 'symlink_cd', mode: 'full', cmd: 'cd app && node --test ../scripts/lib/self.test.mjs' },
+    { name: 'dir_arg', mode: 'full', cmd: `node --test ${S} test` },
+    { name: 'product_script', mode: 'full', cmd: `node product-runner.mjs ${S}` },
+    { name: 'env_c', mode: 'full', cmd: `env -C packages/app node --test ${S}` },
+    { name: 'loader', mode: 'full', cmd: `node --import ./setup.mjs --test ${S}` },
+    { name: 'rc_bun', mode: 'full', cmd: `node scripts/run-counted.mjs --kind bun --min 3 -- bun test ${S}` },
+    { name: 'dir_glob', mode: 'full', cmd: 'node --test scripts/*/self.test.mjs' },
+    { name: 'link_operand', mode: 'full', cmd: 'node --test links/self.test.mjs' },
+    { name: 'brace', mode: 'full', cmd: 'node --test scripts/lib/{self,two}.test.mjs' },
+    { name: 'same_name', mode: 'full', cmd: 'node --test test/self.test.mjs test/a.test.mjs' },
+    { name: 'lint', mode: 'full', cmd: 'eslint scripts && npm test' },
+  ];
+  const g = planGates(gates, [], null, top, selfTests);
+  assert.deepStrictEqual(g.drops, [
+    { gate: 'env_plain', part: null, files: 2, tests: null },
+    { gate: 'rc_eq', part: null, files: 2, tests: 12 },
+  ]);
+  assert.deepStrictEqual(g.blocked, [
+    NOT_PLAIN('symlink_cd', '../scripts/lib/self.test.mjs'),
+    `gate dir_arg runs harness self-tests and test files the manifest does not list in one command (test): ${PRODUCT_GATE}`,
+    NOT_PLAIN('product_script', S),
+    NOT_PLAIN('env_c', S),
+    NOT_PLAIN('loader', S),
+    NOT_PLAIN('rc_bun', S),
+    NOT_PLAIN('dir_glob', 'scripts/*/self.test.mjs'),
+    NOT_PLAIN('link_operand', 'links/self.test.mjs'),
+    NOT_PLAIN('brace', 'scripts/lib/{self,two}.test.mjs'),
+  ]);
+  // a test file of the same name elsewhere, and a gate that names no self-test, stay as they are
+  assert.deepStrictEqual(g.gates, gates.slice(2));
 });
 
 test('planGates (DEC-39): an env prefix with a quoted value or a variable still takes the harness run rewrite; a command substitution blocks', async () => {

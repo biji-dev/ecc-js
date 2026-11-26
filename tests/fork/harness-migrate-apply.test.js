@@ -108,9 +108,10 @@ function fakeStubs({ top }) {
  * copy (as in a v12 or v13 install). With hooksPath, core.hooksPath is set after the commit, before the
  * plan. With husky (DEC-39), husky's .husky/_ runs the hooks: .husky/pre-commit calls the provided
  * .githooks/harness-guard.sh and runs the full suite, husky wraps pre-commit, pre-push and post-merge,
- * and .githooks holds no own hook. -> { top, home, plan, v12Line }
+ * and .githooks holds no own hook. With huskyCopy (DEC-41, F-33), husky also wraps reference-transaction
+ * and .husky/reference-transaction is a provided guard copy. -> { top, home, plan, v12Line }
  */
-async function buildRepo(tag, { guardCopy = false, hooksPath = null, husky = false } = {}) {
+async function buildRepo(tag, { guardCopy = false, hooksPath = null, husky = false, huskyCopy = false } = {}) {
   const { loadHistory, grantsPresentIn } = await load('history.mjs');
   const { readManifest } = await load('manifest.mjs');
   const { planBindings } = await load('bindings-plan.mjs');
@@ -134,6 +135,7 @@ async function buildRepo(tag, { guardCopy = false, hooksPath = null, husky = fal
       { path: 'scripts/lib/run-counted-core.mjs', kind: 'generated', template: 'templates/scripts/lib/run-counted-core.mjs' },
       ...(guardCopy ? [{ path: '.githooks/pre-merge-commit', kind: 'generated', template: 'templates/harness-guard.sh' }] : []),
       ...(husky ? [{ path: '.githooks/harness-guard.sh', kind: 'generated', template: 'templates/harness-guard.sh' }] : []),
+      ...(huskyCopy ? [{ path: '.husky/reference-transaction', kind: 'generated', template: 'templates/harness-guard.sh' }] : []),
     ],
   });
   if (guardCopy) put(top, '.githooks/pre-merge-commit', lines('#!/bin/sh', '# harness-bootstrap commit guard (generated).', 'exit 0'), 0o755);
@@ -147,6 +149,10 @@ async function buildRepo(tag, { guardCopy = false, hooksPath = null, husky = fal
     put(top, '.husky/_/.gitignore', lines('*'));
     for (const n of ['pre-commit', 'pre-push', 'post-merge']) put(top, `.husky/_/${n}`, lines('#!/usr/bin/env sh', '. "$(dirname "$0")/h"'), 0o755);
     put(top, '.husky/pre-commit', lines('sh .githooks/harness-guard.sh "$@" || exit 1', 'bun test'));
+    if (huskyCopy) {
+      put(top, '.husky/_/reference-transaction', lines('#!/usr/bin/env sh', '. "$(dirname "$0")/h"'), 0o755);
+      put(top, '.husky/reference-transaction', lines('#!/bin/sh', '# harness-bootstrap commit guard (generated).', 'exec sh .githooks/harness-guard.sh "$@"'), 0o644);
+    }
   } else {
     put(top, '.githooks/pre-commit', lines(
       '#!/bin/sh',
@@ -363,6 +369,26 @@ test('apply (DEC-39): under husky each hook husky wraps calls its stub, core.hoo
   for (const n of STUBS) assert.strictEqual(read(top, `.githooks/${n}`), `exec harness git-hook ${n} "$@"\n`);
   assert.strictEqual(exists(top, '.githooks/harness-guard.sh'), false);
   // a restore removes the hook it created and puts the edited one back
+  const res = restoreSnapshot({ dir: r.snapshotDir, top });
+  assert.strictEqual(res.ok, true, res.lines.join('\n'));
+  assert.deepStrictEqual(walk(top), before);
+});
+
+test('apply (DEC-41): a harness copy at a husky stub path is replaced by the stub call, never deleted; a restore puts it back (F-33)', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { restoreSnapshot } = await load('snapshot.mjs');
+  const { top, home, plan } = await buildRepo('husky-copy', { husky: true, huskyCopy: true });
+  assert.ok(plan.files.provided.includes('.husky/reference-transaction'), plan.files.provided.join(', '));
+  const before = walk(top);
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  assert.strictEqual(read(top, '.husky/reference-transaction'), lines('# harness migrate 2026-11-26: husky runs the harness stub', '.githooks/reference-transaction "$@" || exit 1'));
+  assert.strictEqual(fs.statSync(path.join(top, '.husky/reference-transaction')).mode & 0o777, 0o755);
+  const n = plan.files.provided.length - 1;
+  for (const l of [
+    'MIGRATE hooks OK reference-transaction replaced .husky/reference-transaction (a harness copy), runs .githooks/reference-transaction',
+    `MIGRATE files OK deleted ${n}`,
+  ]) assert.ok(r.lines.includes(l), `${l}\n${r.lines.join('\n')}`);
   const res = restoreSnapshot({ dir: r.snapshotDir, top });
   assert.strictEqual(res.ok, true, res.lines.join('\n'));
   assert.deepStrictEqual(walk(top), before);

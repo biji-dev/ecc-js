@@ -534,11 +534,12 @@ test('registerRepo (F-20): two writers at once both land; the second waits for t
   fs.writeFileSync(script, RACE_WRITER);
   const url = pathToFileURL(path.join(INSTALL, 'registry.mjs')).href;
   const pause = ms => new Promise(r => setTimeout(r, ms));
+  const env = { ...process.env, HOME: dir, HARNESS_HOME: hh };
 
-  const a = run(process.execPath, [script, url, hh, ta, 'shop', dir, 'hold']);
+  const a = run(process.execPath, [script, url, hh, ta, 'shop', dir, 'hold'], { env });
   for (let i = 0; i < 500 && !fs.existsSync(path.join(dir, 'held')); i += 1) await pause(20);
   assert.ok(fs.existsSync(path.join(dir, 'held')), 'the first writer never reached its write');
-  const b = run(process.execPath, [script, url, hh, tb, 'notes', dir, 'free']);
+  const b = run(process.execPath, [script, url, hh, tb, 'notes', dir, 'free'], { env });
   await Promise.race([b, pause(1000)]); // without a lock the second writer is done by now
   fs.writeFileSync(path.join(dir, 'release'), '');
   const [ra, rb] = await Promise.all([a, b]);

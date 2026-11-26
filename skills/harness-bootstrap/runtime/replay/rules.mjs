@@ -211,7 +211,7 @@ function readAccept(text) {
   if (a.schema !== 1 || typeof a.release !== 'string' || !/^v[1-9][0-9]{0,2}$/.test(a.release)) return no;
   if (typeof a.core !== 'string' || !/^[0-9a-f]{64}$/.test(a.core)) return no;
   if (typeof a.why !== 'string' || !a.why) return no;
-  const line = (d) => typeof d === 'string' && d.startsWith('REPLAY DIFF ') && !/[\n\r]/.test(d) && !d.includes(' INTENDED ') && !d.endsWith(' ACCEPTED');
+  const line = (d) => typeof d === 'string' && d.startsWith('REPLAY DIFF ') && !/[\n\r]/.test(d) && !d.includes(' INTENDED ') && !d.endsWith(' ACCEPTED') && !/^REPLAY DIFF (cells (old|new)|gates parse|[0-9a-f]{12} (checkout|run)|merges (clone|rev-list)) old=/.test(d); // an abort line (nothing compared) is never accepted
   if (!Array.isArray(a.diffs) || !a.diffs.every(line)) return no;
   return { accept: { version: Number(a.release.slice(1)), core: a.core, diffs: [...a.diffs], why: a.why } };
 }

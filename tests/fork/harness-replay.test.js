@@ -833,7 +833,11 @@ async function main() {
       ['a diffs entry with INTENDED', text({ ...good, diffs: ['REPLAY DIFF bindings GUARDS old=1 new=2 INTENDED guard-additions'] })],
       ['a diffs entry with a LF', text({ ...good, diffs: ['REPLAY DIFF bindings CRITICAL old=1\nnew=2'] })], ['a diffs entry with a CR', text({ ...good, diffs: [`REPLAY DIFF x${String.fromCharCode(13)}`] })],
       ['a diffs entry that is no DIFF line', text({ ...good, diffs: ['REPLAY SAME 3'] })], ['an empty why', text({ ...good, why: '' })], ['a why that is no string', text({ ...good, why: 1 })],
+      // FX7 adversarial A F-3: an abort line (a comparison that never ran) is never accepted
+      ...['cells old old=error new=ok', 'cells new old=ok new=error', 'gates parse old=no-markers new=-', '0123456789ab checkout old=- new=error', '0123456789ab run old=ok new=exit2', 'merges clone old=- new=error', 'merges rev-list old=main new=error']
+        .map((l) => [`the abort line ${l}`, text({ ...good, diffs: [`REPLAY DIFF ${l}`] })]),
     ]) assert.deepStrictEqual(verdict(t, 12), unreadable, label);
+    assert.deepStrictEqual(verdict(text({ ...good, diffs: ['REPLAY DIFF cells a:b old=x new=y'] }), 12).diffs, ['REPLAY DIFF cells a:b old=x new=y'], 'a cell DIFF is accepted');
     // the claim: the --release flag's k, else the manifest's skillVersion (as chooseRelease reads it)
     assert.strictEqual(rules.claimedRelease(12, { skillVersion: 14 }), 12);
     assert.strictEqual(rules.claimedRelease(null, { skillVersion: '12' }), 12);

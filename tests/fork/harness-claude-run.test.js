@@ -181,6 +181,52 @@ test('demo: under Claude Code it refuses, pointing at codex-run', () => {
   assert.match(res.stderr, /the host is Claude Code \(CLAUDECODE\): its second family is Codex, through scripts\/codex-run\.mjs/);
 });
 
+// `harness claude-run` (runtime/commands/claude-run.mjs) runs the template script with the env as it is.
+const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
+function wrapperEnv(extra = {}) {
+  const home = tmp('claude-run-wrapper-home-');
+  cleanup.push(home);
+  return { PATH: process.env.PATH, HOME: home, ...extra };
+}
+
+test('harness claude-run --help runs the template script: its usage line and exit code come through', () => {
+  const cwd = tmp('claude-run-wrapper-cwd-');
+  cleanup.push(cwd);
+  const res = spawnSync(process.execPath, [path.join(SKILL, 'runtime', 'harness.mjs'), 'claude-run', '--help'], { cwd, encoding: 'utf8', env: wrapperEnv(), timeout: 30_000 });
+  assert.strictEqual(res.status, 0, res.stderr);
+  assert.match(res.stdout, /^usage: node scripts\/claude-run\.mjs <kind>/);
+  const refused = spawnSync(process.execPath, [path.join(SKILL, 'runtime', 'harness.mjs'), 'claude-run', 'review', '--base', 'main', '--dry-run'], {
+    cwd,
+    encoding: 'utf8',
+    env: wrapperEnv({ CLAUDECODE: '1' }),
+    timeout: 30_000,
+  });
+  assert.strictEqual(refused.status, 2, refused.stdout + refused.stderr);
+  assert.match(refused.stderr, /the host is Claude Code/);
+});
+
+test("harness claude-run never hands the script the caller's saved NODE_OPTIONS (DEC-34: no callerNodeEnv)", () => {
+  const root = tmp('claude-run-wrapper-copy-');
+  cleanup.push(root);
+  fs.cpSync(path.join(SKILL, 'runtime'), path.join(root, 'runtime'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'templates', 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(SCRIPTS, 'lib', 'bindings.mjs'), path.join(root, 'templates', 'scripts', 'lib', 'bindings.mjs'));
+  fs.writeFileSync(
+    path.join(root, 'templates', 'scripts', 'claude-run.mjs'),
+    "process.stdout.write(JSON.stringify({ NODE_OPTIONS: process.env.NODE_OPTIONS ?? null, saved: process.env.HARNESS_CALLER_NODE_OPTIONS ?? null, argv: process.argv.slice(2) }));\n",
+  );
+  const cwd = tmp('claude-run-wrapper-cwd-');
+  cleanup.push(cwd);
+  const res = spawnSync(process.execPath, [path.join(root, 'runtime', 'harness.mjs'), 'claude-run', 'review', '--base', 'main'], {
+    cwd,
+    encoding: 'utf8',
+    env: wrapperEnv({ HARNESS_CALLER_NODE_OPTIONS: '--bogus' }),
+    timeout: 30_000,
+  });
+  assert.strictEqual(res.status, 0, res.stderr);
+  assert.deepStrictEqual(JSON.parse(res.stdout), { NODE_OPTIONS: null, saved: '--bogus', argv: ['review', '--base', 'main'] });
+});
+
 for (const dir of cleanup) fs.rmSync(dir, { recursive: true, force: true });
 
 console.log(`\nPassed: ${passed}`);

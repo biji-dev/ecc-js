@@ -133,7 +133,7 @@ test('every agent() call receives model, effort and agentType', async () => {
 test('every dimension gets its own agentType, effort high and the right model per tier (tests runs on sonnet in both)', async () => {
   const all = ['quality', 'typescript', 'react', 'security', 'database', 'silentFailure', 'tests', 'conformance', 'blastRadius'];
   const expectedAgent = {
-    quality: 'code-reviewer', conformance: 'plan-conformance-auditor', blastRadius: 'blast-radius-auditor',
+    quality: 'ecc:code-reviewer', conformance: 'ecc:plan-conformance-auditor', blastRadius: 'ecc:blast-radius-auditor',
     typescript: 'ecc:typescript-reviewer', react: 'ecc:react-reviewer', security: 'ecc:security-reviewer',
     database: 'ecc:database-reviewer', silentFailure: 'ecc:silent-failure-hunter', tests: 'ecc:pr-test-analyzer'
   };
@@ -514,6 +514,66 @@ test('missing or empty diff, bad tier, or malformed optional args throw', async 
   ];
   for (const args of bad) {
     await assert.rejects(() => run(args), /harness-review/, `rejects ${JSON.stringify(args)}`);
+  }
+});
+
+// ── bindings ─────────────────────────────────────────────────────────────────
+
+console.log('\nreview workflow: bindings');
+
+test('the agents the template names are plugin-qualified (ecc:), every one of them', async () => {
+  const all = ['quality', 'typescript', 'react', 'security', 'database', 'silentFailure', 'tests', 'conformance', 'blastRadius'];
+  const { calls } = await run(
+    { diff: diffFor('src/app.tsx'), tier: 'full', dimensions: all },
+    { review: dim => ({ findings: dim === 'quality' ? [finding()] : [], checkedClean: [] }) }
+  );
+  for (const { opts } of calls) assert.match(opts.agentType, /^ecc:/, `${opts.label} agentType ${opts.agentType}`);
+  assert.strictEqual(calls.find(c => c.opts.label === 'review:quality').opts.agentType, 'ecc:code-reviewer');
+  assert.strictEqual(calls.find(c => c.opts.label === 'review:conformance').opts.agentType, 'ecc:plan-conformance-auditor');
+  assert.strictEqual(calls.find(c => c.opts.label === 'review:blastRadius').opts.agentType, 'ecc:blast-radius-auditor');
+});
+
+test('args.bindings: a bound AGENTS.quality, MODELS, EFFORT and TRIGGERS.security reach the agent calls; the rest keep the defaults', async () => {
+  const bindings = {
+    AGENTS: { quality: 'shop:reviewer' },
+    MODELS: { small: 'haiku' },
+    EFFORT: 'xhigh',
+    TRIGGERS: { security: { re: '^src/payments/', flags: 'i' }, database: 'ledger/rows/' }
+  };
+  const { calls } = await run(
+    { diff: diffFor('SRC/Payments/charge.ts', 'ledger/rows/a.ts'), tier: 'small', bindings },
+    { review: dim => ({ findings: dim === 'quality' ? [finding()] : [], checkedClean: [] }) }
+  );
+  const reviews = calls.filter(c => c.opts.phase === 'Review');
+  const byDim = Object.fromEntries(reviews.map(c => [c.opts.label.replace(/^review:/, ''), c.opts]));
+  assert.deepStrictEqual(Object.keys(byDim).sort(), ['database', 'quality', 'security']);
+  assert.strictEqual(byDim.quality.agentType, 'shop:reviewer');
+  assert.strictEqual(byDim.security.agentType, 'ecc:security-reviewer');
+  assert.strictEqual(byDim.quality.model, 'haiku');
+  for (const { opts } of calls) assert.strictEqual(opts.effort, 'xhigh', `${opts.label} effort`);
+  // the verifier keeps its own default model
+  assert.strictEqual(calls.find(c => c.opts.phase === 'Verify').opts.model, 'opus');
+  // the default security trigger is replaced, not added to: an auth path alone no longer selects it
+  assert.deepStrictEqual(await dimsOf(['src/auth/login.ts'], { bindings: { TRIGGERS: { security: '^src/payments/' } } }), ['quality']);
+  assert.ok((await dimsOf(['src/auth/login.ts'])).includes('security'), 'the default trigger selects security');
+});
+
+test('args.bindings: an unknown key or a value of the wrong type throws, naming the key', async () => {
+  const cases = [
+    [[], /args\.bindings must be an object/],
+    [{ PATHS: {} }, /args\.bindings\.PATHS/],
+    [{ AGENTS: { nope: 'x' } }, /args\.bindings\.AGENTS\.nope/],
+    [{ AGENTS: { quality: 5 } }, /args\.bindings\.AGENTS\.quality/],
+    [{ MODELS: 'opus' }, /args\.bindings\.MODELS/],
+    [{ MODELS: { verifier: '' } }, /args\.bindings\.MODELS\.verifier/],
+    [{ EFFORT: 3 }, /args\.bindings\.EFFORT/],
+    [{ TRIGGERS: { security: 5 } }, /args\.bindings\.TRIGGERS\.security/],
+    [{ TRIGGERS: { security: { re: '(' } } }, /args\.bindings\.TRIGGERS\.security/],
+    [{ TRIGGERS: { security: { re: 'a', flags: 1 } } }, /args\.bindings\.TRIGGERS\.security/],
+    [{ TRIGGERS: { nope: 'a' } }, /args\.bindings\.TRIGGERS\.nope/]
+  ];
+  for (const [bindings, message] of cases) {
+    await assert.rejects(() => run({ diff: diffFor('a.ts'), tier: 'small', bindings }), message, `rejects ${JSON.stringify(bindings)}`);
   }
 });
 

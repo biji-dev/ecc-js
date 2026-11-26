@@ -16,17 +16,56 @@ function absolute(value, what) {
   return value;
 }
 
+function isExecFile(p) {
+  try {
+    if (!fs.statSync(p).isFile()) return false;
+    fs.accessSync(p, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The node install bakes (DEC-63): the first <dir>/node on pathEnv (split on ':'; an empty or relative entry
+ * is skipped) that is an executable regular file (stat follows a link), as written, unresolved, when its
+ * realpath is execPath's; otherwise execPath. process.execPath resolves links, so a Homebrew node would
+ * bake the Cellar path an upgrade removes; the PATH link survives the upgrade.
+ */
+export function nodeToBake({ pathEnv, execPath }) {
+  let want;
+  try { want = fs.realpathSync(execPath); } catch { return execPath; }
+  for (const dir of String(pathEnv || '').split(':')) {
+    if (!dir || !path.isAbsolute(dir)) continue;
+    const p = `${dir.replace(/\/+$/, '')}/node`;
+    if (!isExecFile(p)) continue;
+    let real;
+    try { real = fs.realpathSync(p); } catch { return execPath; }
+    return real === want ? p : execPath;
+  }
+  return execPath;
+}
+
+function majorWord(nodeMajor) {
+  if (nodeMajor === undefined || nodeMajor === null) return '';
+  if (!Number.isInteger(nodeMajor) || nodeMajor < 1) throw new Error(`nodeMajor must be a positive integer: ${nodeMajor}`);
+  return String(nodeMajor);
+}
+
 /**
  * The shim text: move each NODE_<x> to HARNESS_CALLER_NODE_<x> and unset it (DEC-34: the harness's node never
  * sees the caller's NODE_*; a nested call finds none and leaves the outer HARNESS_CALLER_* alone), export
- * HARNESS_HOME and HARNESS_RUNTIME, the hook fast path, exec node. The line before exec checks the baked
- * node: when it is gone (an nvm or brew upgrade removed it) the shim prints one line and exits 127, which
- * means only that; the git stubs then take their missing-runtime path. The exec line stays as doctor's
- * bakedNode reads it.
+ * HARNESS_HOME and HARNESS_RUNTIME, the hook fast path, exec node. HARNESS_NODE_MAJOR is the major of the
+ * node install ran under, or empty when unknown; harness.mjs refuses an older node with it (DEC-63). When
+ * the baked node is gone (an nvm or brew upgrade removed it) the shim runs the node on PATH after one line;
+ * with none there it prints one line and exits 127, which means only that, and the git stubs then take
+ * their missing-runtime path. The n='...' line stays as doctor's bakedNode reads it, the export line as
+ * bakedNodeMajor reads it.
  */
-export function shimText({ node, harnessHome }) {
+export function shimText({ node, harnessHome, nodeMajor }) {
   absolute(node, 'node');
   absolute(harnessHome, 'harnessHome');
+  const major = majorWord(nodeMajor);
   const q = shQuote(node);
   // A quote inside the baked HARNESS_HOME is a literal character of the path, not shell syntax; shellcheck's
   // SC2089/SC2090 heuristic cannot tell, so the file says so only in that case.
@@ -39,6 +78,7 @@ export function shimText({ node, harnessHome }) {
     `HARNESS_HOME=${shQuote(harnessHome)}`,
     'HARNESS_RUNTIME="$HARNESS_HOME/runtime/current"',
     'export HARNESS_HOME HARNESS_RUNTIME',
+    `export HARNESS_NODE_MAJOR='${major}'`,
     '# hook fast path: no .agents/harness.json from here up to / means no harness here',
     'if [ "${1-}" = hook ]; then',
     '  d=$PWD',
@@ -46,15 +86,16 @@ export function shimText({ node, harnessHome }) {
     '    case $d in */*) d=${d%/*} ;; *) exit 0 ;; esac',
     '  done',
     'fi',
-    `[ -x ${q} ] || { printf 'harness: the node this shim runs, %s, is gone: run harness install\\n' ${q} >&2; exit 127; }`,
-    `exec ${q} "$HARNESS_RUNTIME/runtime/harness.mjs" "$@"`,
+    `n=${q}`,
+    `[ -x "$n" ] || { f=$(command -v node) && [ -x "$f" ] || { printf 'harness: the node this shim runs, %s, is gone: run harness install\\n' "$n" >&2; exit 127; }; printf 'harness: node %s is gone, using %s; run harness install\\n' "$n" "$f" >&2; n=$f; }`,
+    'exec "$n" "$HARNESS_RUNTIME/runtime/harness.mjs" "$@"',
     '',
   ].join('\n');
 }
 
 /** Write $harnessHome/bin/harness (0755, atomic); unchanged text is not rewritten. */
-export function writeShim({ harnessHome, node }) {
-  const text = shimText({ node, harnessHome });
+export function writeShim({ harnessHome, node, nodeMajor }) {
+  const text = shimText({ node, harnessHome, nodeMajor });
   const dir = path.join(harnessHome, 'bin');
   const p = path.join(dir, 'harness');
   let cur = null;

@@ -75,13 +75,19 @@ function checkRuntime(harnessHome) {
   return [ok('runtime-current')];
 }
 
-/** The node path baked into a shim's exec line, or null. */
+/** The node path baked into a shim's n='...' line, or null. */
 export function bakedNode(text) {
-  const m = String(text).match(/^exec '((?:[^']|'\\'')*)' "\$HARNESS_RUNTIME\/runtime\/harness\.mjs" "\$@"$/m);
+  const m = String(text).match(/^n='((?:[^']|'\\'')*)'$/m);
   return m ? m[1].replace(/'\\''/g, "'") : null;
 }
 
-function nodeProblems(node) {
+/** The node major baked into a shim's HARNESS_NODE_MAJOR export line: a positive integer, or null when empty or absent. */
+export function bakedNodeMajor(text) {
+  const m = String(text).match(/^export HARNESS_NODE_MAJOR='([1-9][0-9]*)'$/m);
+  return m ? Number(m[1]) : null;
+}
+
+function nodeProblems(node, major) {
   const st = (() => { try { return fs.statSync(node); } catch { return null; } })();
   if (!st || !st.isFile()) return [`the baked node ${node} does not exist`];
   try { fs.accessSync(node, fs.constants.X_OK); } catch { return [`the baked node ${node} is not executable`]; }
@@ -90,6 +96,9 @@ function nodeProblems(node) {
   const m = out.match(/^v(\d+)\./);
   if (r.status !== 0 || !m) return [`${node} --version gave ${JSON.stringify(out || String(r.error || r.status))}`];
   if (Number(m[1]) < MIN_NODE_MAJOR) return [`the baked node ${node} is ${out}, below v${MIN_NODE_MAJOR}`];
+  if (major !== null && Number(m[1]) !== major) {
+    return [`the baked node ${node} is ${out}, not the v${major} harness install used; run harness install`];
+  }
   return [];
 }
 
@@ -105,14 +114,23 @@ function checkShim(harnessHome, shim) {
   if (!text.split('\n', 3).includes(SHIM_HEADER)) problems.push('no generated header');
   const node = bakedNode(text);
   if (!node) {
-    problems.push('no baked node path in the exec line');
+    problems.push('no baked node path in the n= line');
   } else {
-    problems.push(...nodeProblems(node));
     let want = null;
-    try { want = shimText({ node, harnessHome }); } catch (err) { problems.push(err.message); }
+    try { want = shimText({ node, harnessHome, nodeMajor: bakedNodeMajor(text) }); } catch (err) { problems.push(err.message); }
     if (want !== null && text !== want) problems.push('the text differs from the generated shim; run harness install');
   }
   return [problems.length ? fail('shim', problems.join('; ')) : ok('shim')];
+}
+
+// 2b. node (DEC-63): the node the shim bakes runs, is new enough, and is the major install baked
+function checkNode(shim) {
+  let text;
+  try { text = fs.readFileSync(shim, 'utf8'); } catch { return [fail('node', `no baked node: cannot read ${shim}`)]; }
+  const node = bakedNode(text);
+  if (!node) return [fail('node', `no baked node path in ${shim}`)];
+  const problems = nodeProblems(node, bakedNodeMajor(text));
+  return [problems.length ? fail('node', problems.join('; ')) : ok('node')];
 }
 
 // 3. path-link and path
@@ -307,6 +325,7 @@ export async function doctor({ home = os.homedir(), harnessHome, hosts, now, pro
   };
   guard('runtime-current', () => checkRuntime(hh));
   guard('shim', () => checkShim(hh, shim));
+  guard('node', () => checkNode(shim));
   guard('path-link', () => checkPathLink(home, shim));
   let host = null;
   guard('host', () => { const r = checkHost(hh); host = r.host; return r.lines; });

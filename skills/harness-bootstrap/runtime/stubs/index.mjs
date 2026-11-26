@@ -18,7 +18,8 @@
 // pre-merge-commit and pre-push run .githooks/<name>.local when it is there (DEC-62): one stderr line,
 // `harness runtime missing: ran .githooks/<name>.local only; run harness install`, then the .local with the
 // same args and stdin, and its exit code; with no .local they pass with no line. The shim's exit 127 means
-// only that the node it bakes is gone (runtime/install/shim.mjs; git-hook turns a hook's own 127 into 1),
+// only that no node can run the runtime: the baked one is gone with none on PATH, or harness.mjs refused a
+// node older than install's (runtime/install/shim.mjs, DEC-63; git-hook turns a hook's own 127 into 1),
 // and a stub treats it as a missing runtime; any other shim exit is the stub's, and the runtime ran the
 // .local itself, so a .local runs at most once. pre-push reads its refs once, byte-exact, and pipes them
 // to whichever runs, the shim or the .local.
@@ -55,7 +56,7 @@ const NO_HARNESS = (name) => `[ -f .agents/harness.json ] || git cat-file -e HEA
 const MISSING_LOCAL = (name, run) => `L=${LOCAL(name)}; [ -f "$L" ] && [ -x "$L" ] || exit 0; echo 'harness runtime missing: ran ${LOCAL(name)} only; run harness install' >&2; ${run}`;
 // the stub's own mainline for the runtime (DEC-58), set here on every shim run, never the caller's value
 const STUB_ENV = 'HARNESS_STUB_MAINLINE="$MAINLINE"';
-// run the shim; its 127 (the baked node is gone) falls through to the missing-runtime path
+// run the shim; its 127 (no node can run the runtime) falls through to the missing-runtime path
 // (pre-push pipes the refs it read: c is the shim's status, the pipeline's last command)
 const RUN_SHIM = (name, feed = '') => `if ${PRESENT}; then ${feed}${STUB_ENV} "$h" git-hook ${name} "$@"; c=$?; [ "$c" = 127 ] || exit "$c"; fi`;
 const OWNER_OR = '[ "${HARNESS_LANDING-}" = owner ] ||';

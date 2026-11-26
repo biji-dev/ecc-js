@@ -158,12 +158,19 @@ export async function install({
   // 4. shim
   let shim = shimPath;
   try {
+    // DEC-63: the major of the node this process runs, when the baked node is that node; else unknown
+    let nodeMajor = null;
+    try {
+      if (fs.realpathSync(node) === fs.realpathSync(process.execPath)) nodeMajor = Number(process.versions.node.split('.')[0]);
+    } catch {
+      nodeMajor = null;
+    }
     if (dryRun) {
       const st = lstatOrNull(shimPath);
-      const same = readTextOrNull(shimPath) === shimText({ node, harnessHome: hh }) && st && (st.mode & 0o777) === 0o755;
+      const same = readTextOrNull(shimPath) === shimText({ node, harnessHome: hh, nodeMajor }) && st && (st.mode & 0o777) === 0o755;
       lines.push(`INSTALL shim ${shimPath} ${same ? 'unchanged' : 'would write'}`);
     } else {
-      const r = writeShim({ harnessHome: hh, node });
+      const r = writeShim({ harnessHome: hh, node, nodeMajor });
       shim = r.path;
       lines.push(`INSTALL shim ${r.path} ${r.changed ? 'written' : 'unchanged'}`);
     }

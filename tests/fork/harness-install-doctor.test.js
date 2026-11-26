@@ -184,10 +184,10 @@ test('a changed shim text fails shim', async () => {
   assert.match(assertOnlyFail(await runDoctor(h), 'shim'), /differs from the generated shim/);
 });
 
-test('a shim whose baked node path is missing fails shim', async () => {
+test('a shim whose baked node path is missing fails node', async () => {
   const h = makeHost();
   shimMod.writeShim({ harnessHome: h.harnessHome, node: path.join(h.home, 'no-such', 'node') });
-  assert.match(assertOnlyFail(await runDoctor(h), 'shim'), /does not exist/);
+  assert.match(assertOnlyFail(await runDoctor(h), 'node'), /does not exist/);
 });
 
 test('a shim with the wrong mode fails shim', async () => {
@@ -343,6 +343,42 @@ test('repo-unregistered (DEC-36): a harness repository repos.json lacks is one W
   writeJson(path.join(top, '.agents', 'harness.json'), { schema: 1, project: 'notes', home: 'mac' });
   assert.deepStrictEqual(lineOf(await runDoctor(h, { hosts, cwd: plain })), []);
   assert.deepStrictEqual(lineOf(await runDoctor(h, { hosts, cwd: path.join(top, 'vendor', 'inner') })), []);
+});
+
+const MAJOR = Number(process.versions.node.split('.')[0]);
+
+test('node (DEC-63): a shim baked with the running major is DOCTOR OK node, after shim', async () => {
+  const h = makeHost();
+  shimMod.writeShim({ harnessHome: h.harnessHome, node: process.execPath, nodeMajor: MAJOR });
+  const res = await runDoctor(h);
+  assert.strictEqual(res.ok, true, res.lines.join('\n'));
+  const at = res.lines.indexOf('DOCTOR OK node');
+  assert.ok(at > 0, res.lines.join('\n'));
+  assert.strictEqual(res.lines[at - 1], 'DOCTOR OK shim', res.lines.join('\n'));
+});
+
+test('node (DEC-63): a missing baked node fails node, and shim stays OK', async () => {
+  const h = makeHost();
+  const gone = path.join(h.home, 'no-such', 'node');
+  shimMod.writeShim({ harnessHome: h.harnessHome, node: gone, nodeMajor: MAJOR });
+  const line = assertOnlyFail(await runDoctor(h), 'node');
+  assert.ok(line.includes(gone), line);
+});
+
+test('node (DEC-63): a baked major above the baked node\'s fails node and names both majors', async () => {
+  const h = makeHost();
+  shimMod.writeShim({ harnessHome: h.harnessHome, node: process.execPath, nodeMajor: MAJOR + 1 });
+  const line = assertOnlyFail(await runDoctor(h), 'node');
+  assert.ok(line.includes(`v${MAJOR}.`), line);
+  assert.ok(line.includes(`v${MAJOR + 1}`), line);
+  assert.match(line, /run harness install/);
+});
+
+test('bakedNodeMajor reads the export line: a positive integer, or null when empty or absent', () => {
+  const text = shimMod.shimText({ node: '/opt/n/bin/node', harnessHome: '/tmp/hh', nodeMajor: 22 });
+  assert.strictEqual(doctorMod.bakedNodeMajor(text), 22);
+  assert.strictEqual(doctorMod.bakedNodeMajor(shimMod.shimText({ node: '/opt/n/bin/node', harnessHome: '/tmp/hh' })), null);
+  assert.strictEqual(doctorMod.bakedNodeMajor('#!/bin/sh\nexit 0\n'), null);
 });
 
 test('bakedNode reads the quoted node path back', () => {

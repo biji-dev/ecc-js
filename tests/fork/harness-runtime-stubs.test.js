@@ -103,6 +103,38 @@ function shellcheckPath() {
   return null;
 }
 
+function isExecFile(p) {
+  try {
+    if (!fs.statSync(p).isFile()) return false;
+    fs.accessSync(p, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A PATH that holds the named tools and no executable node: every real PATH dir holding one of the tools,
+ * minus every dir that holds a node; a tool whose dirs all hold a node gets a link in a temp dir.
+ * No layout is assumed (node beside git in one bin dir, in /usr/bin, or in a toolcache).
+ */
+function noNodePath(tools) {
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter((d) => d && path.isAbsolute(d));
+  const keep = [];
+  let links = null;
+  for (const t of tools) {
+    const all = dirs.filter((d) => isExecFile(path.join(d, t)));
+    assert.ok(all.length > 0, `${t} is not on PATH`);
+    const clean = all.filter((d) => !isExecFile(path.join(d, 'node')));
+    for (const d of clean) if (!keep.includes(d)) keep.push(d);
+    if (clean.length === 0) {
+      if (!links) links = tmpDir('nonode-bin');
+      fs.symlinkSync(path.join(all[0], t), path.join(links, t));
+    }
+  }
+  return [...keep, ...(links ? [links] : [])].join(path.delimiter);
+}
+
 /**
  * A fake shim at <harnessHome>/bin/harness: records argv, stdin and the NODE_ env, then exits $FAKE_RC.
  * The runtime file the real shim execs is there too: a stub counts the harness present only with both.
@@ -521,7 +553,10 @@ test('real git (A3): the node the shim bakes is gone: a feature commit and push 
   const top = tmpDir('gone-repo');
   const home = tmpDir('gone-home');
   const harnessHome = path.join(home, 'hh');
-  const env = baseEnv(home, harnessHome);
+  // no node on PATH: the shim's fallback (DEC-63) finds none, so a gone baked node stays the 127 path
+  const env = baseEnv(home, harnessHome, { PATH: noNodePath(['sh', 'git', 'env', 'sed', 'tr', 'cat']) });
+  const none = await run('/bin/sh', ['-c', 'command -v node'], { env });
+  assert.notStrictEqual(none.status, 0, `node is on the test PATH: ${none.stdout}`);
   const node = path.join(tmpDir('gone-node'), 'node');
   fs.symlinkSync(process.execPath, node);
   writeShim({ harnessHome, node });

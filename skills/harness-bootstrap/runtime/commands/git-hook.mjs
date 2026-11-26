@@ -22,7 +22,7 @@
  * file's own constant; the guard log is imported inside failSafe, and when that import fails failSafe
  * still writes its stderr line and returns the same code, with no log line.
  *
- * A hook's 127 is returned as 1: the stubs read the shim's 127 as "the node it bakes is gone" and take
+ * A hook's 127 is returned as 1: the stubs read the shim's 127 as "no node can run the runtime" and take
  * the missing-runtime path, so a .githooks/<name>.local that exits 127 must never reach them as 127.
  */
 import { execFileSync } from 'node:child_process';

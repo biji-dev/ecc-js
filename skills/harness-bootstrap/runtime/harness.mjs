@@ -16,11 +16,26 @@
  * unknown command (usage on stderr); 1 when the command throws (one line, `harness: <message>`).
  * Outside a repository and with no home it prints only what was asked for.
  */
+// Only node: modules are imported statically: ESM links every static import before this file's code runs,
+// so an older node would fail inside one of them before the major check below could say why.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { findTop, loadBindings } from './lib/bindings.mjs';
-import { COMMANDS, harnessHome, hostFile, skillRootFromUrl } from './lib/paths.mjs';
+
+// DEC-63: the shim exports the major of the node harness install ran under. An older node refuses here with
+// one line and 127 (the git stubs read it as a missing runtime). install (the remedy) and doctor (the
+// diagnosis) still run. An unset or empty HARNESS_NODE_MAJOR (a direct run) is no check.
+const bakedMajor = process.env.HARNESS_NODE_MAJOR;
+if (typeof bakedMajor === 'string' && /^[1-9][0-9]*$/.test(bakedMajor) && !['install', 'doctor'].includes(process.argv[2])
+  && Number(process.versions.node.split('.')[0]) < Number(bakedMajor)) {
+  try {
+    fs.writeSync(2, `harness: node ${process.execPath} is v${process.versions.node}, older than the v${bakedMajor} harness install used; run harness install\n`);
+  } catch { /* stderr is gone */ }
+  process.exit(127);
+}
+
+const { findTop, loadBindings } = await import('./lib/bindings.mjs');
+const { COMMANDS, harnessHome, hostFile, skillRootFromUrl } = await import('./lib/paths.mjs');
 
 const USAGE = 'usage: harness <command> [args...]';
 

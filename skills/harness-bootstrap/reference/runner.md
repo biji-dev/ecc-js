@@ -88,8 +88,8 @@ and on every resume.
 
 `[M]` **Commands come from the runtime.** `harness run <script> …` runs what an
 install before v14 ran as `node scripts/<script>.mjs …`; `harness due` is the
-due-checks, and `harness gates …` passes its flags to the runtime's `run-gates.sh`
-wherever this file writes `bash scripts/run-gates.sh …`.
+due-checks, and `harness gates …` passes its flags to the runtime's `run-gates.sh`;
+this file writes `harness gates …`, which a v13 copy runs as `bash scripts/run-gates.sh …`.
 
 ## Task type first — before the tier
 
@@ -115,7 +115,12 @@ skills and agents — are read by the agent-docs lint, so a change to them is
 It merges when its own checks pass: `run-gates.sh` prints `REUSED` for it through
 `DOCS_ONLY` (prose no gate reads) or `RECORDS` (state and steps files), so the
 mainline's check costs nothing. **A docs, records-only or harness-only diff never
-runs FULL.**
+runs FULL.** A FULL run without `--since` whose changes since the merge base each
+match `LIGHT_PATHS` (harness files: `.agents/`, `.githooks/`, `.claude/`, `.codex/`,
+`.zcode/`, `docs/harness/`, and the `.state.md` and `.steps.jsonl` records),
+`RECORDS` or `DOCS_ONLY` runs light: the `always` gates only, `SKIP <name> (light:
+…)` for the others, `SUMMARY … (light)`. A FULL record of the same key answers it
+first (`REUSED`); a light record never answers a FULL run.
 > Origin, the v12 study: one install spent four FULL starts on a change request's
 > text edits.
 
@@ -166,7 +171,11 @@ step.
 `[M]` **One FULL per unit, last.** The closing steps run before the verify, so after
 the FULL only the land commit follows, and it holds `RECORDS` paths alone (the state
 and steps files; `RECORDS` in `run-gates.sh`). Those paths leave the gate cache's
-key, so the land commit and the merge print `REUSED`. Ledgers from before v13 keep
+key, so the land commit and the merge print `REUSED`. On the mainline's tip, a merge
+commit is measured against its first parent when the mainline's reflog says that
+parent was its previous tip (`refs/heads/<MAINLINE>@{1}`), so the merge of a branch
+that ran FULL, paths-skipped or light prints `REUSED`; with no such reflog entry (a
+fresh clone, CI) or after a fast-forward, every gate runs. Ledgers from before v13 keep
 their ids: `8c` is still the claim audit.
 > Origin, the v12 study: 2–3 FULL runs per landed unit and about 30 re-runs on an
 > unchanged tree. The claim audit, comment fixes and doc sweeps changed the tree after
@@ -472,7 +481,7 @@ ledger's Gate 1 row; `Gate 1: owner — …` opens the sheet with that line
   restore, paste the green line.
 - `[M]` A slice runs its targeted tests only — **once per batch of edits**, the
   related tests of every file it touched in one command, not one run per file.
-  Executors and reviewers run `bash scripts/run-gates.sh --since <slice base>`, never
+  Executors and reviewers run `harness gates --since <slice base>`, never
   FULL: the command guard refuses it in a subagent (`full-verify-executor`) and
   `run-gates.sh` under `HARNESS_ROLE=executor`, which the wrappers set. The
   session runs a scoped verify after a slice that crossed packages, and the FULL
@@ -590,12 +599,12 @@ what lands.
   claim fixes and every test a step added: every gate, one line each, each red
   attributed against the merge base, working tree included. Only the session runs it,
   here and in step 9's re-verify. Admission holds it until the machine has room
-  (`machine.md`), else `NOT ADMITTED` and exit 97, which re-queues the run (the
-  board's queue or the state file) with no owner message; a gate past `GATE_TIMEOUT`
+  (`machine.md`), and a refusal requeues inside run-gates (97 is not used), so the
+  session never re-queues it by hand, with no owner message; a gate past `GATE_TIMEOUT`
   (3600 s) is `FAIL <name> … (timeout after <n>s)`. A FULL red is diagnosed from its
   log before any re-run, and a re-run on the same tree names its changed cause in one
   line. Where the project bound
-  `SNAPSHOT_COPY`, it is `bash scripts/run-gates.sh --snapshot` once the unit's work
+  `SNAPSHOT_COPY`, it is `harness gates --snapshot` once the unit's work
   is committed: the gates read what lands, and no scratch file or note reaches them.
   `run-gates.sh` reuses an
   all-PASS result for the same tree (`REUSED <tree>`) — and for a tree that differs
@@ -621,14 +630,16 @@ what lands.
   RETRY_FLAKY=1`): a gate that failed by its exit status (not a timeout, an instant
   exit or a missing count line), whose command is one run-counted call and whose
   every failing test sits in a file the merge base has, the diff leaves alone and
-  that spells its title, runs again. A pass prints `PASS <name> … (flaky: <ids>,
+  that spells its title, runs again, only the failing tests' files when run-counted
+  can narrow the command (`run-counted: narrowed to <n> file(s)`), else the whole
+  command; a vitest or playwright command with `--shard` is never narrowed. A pass prints `PASS <name> … (flaky: <ids>,
   retried)`, is cached, and appends a line to the flakes register
   (`<git common dir>/run-gates-cache/flakes.jsonl`, shared by the worktrees); a second
   failure is `FAIL`. The daily note turns a test that flaked 3 times in 7 days into one
   follow-up line, never a unit. A FULL red after its retry is diagnosed from its log
   before any re-run, and a flake never goes to `fix-cold`. **No record yet:** when a FULL gate
   fails only on tests in files the diff left alone and nothing printed `KNOWN`, run
-  `bash scripts/run-gates.sh --snapshot` once in a checkout at the mainline's tip
+  `harness gates --snapshot` once in a checkout at the mainline's tip
   (detached is fine), then the branch's FULL again; branches cut at or before that
   commit reuse the record, and after the next merge a red that persists needs one
   more such run.
@@ -662,7 +673,7 @@ brief goes to the digest; one that waits on the owner parks the unit.
   (`commit-guard.md`).
 - `[M]` **Re-verify if the mainline moved** since step 8d's verify, before an
   auto-merge, on the merged tree: when the mainline's delta touches none of the
-  unit's changed paths, `bash scripts/run-gates.sh --since <the unit's verified
+  unit's changed paths, `harness gates --since <the unit's verified
   commit>`, which runs every `always` gate and promotes itself to FULL when a delta
   path lies outside `SCOPED_PATHS` (the lockfile, the manifests, the build and test
   config); otherwise FULL. `run-gates.sh` reuses the step 8d result when the tree is

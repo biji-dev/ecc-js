@@ -360,8 +360,8 @@ line keeps its form (`A s2 12m · B READY q1 · C QUIET 41m`) and adds
 > times in 14 days. The v12 study: every project had a silent stall of an hour or more, the longest
 > 353 minutes.
 
-**Low memory is never an owner stop.** An admission refusal (exit 97) re-queues the
-run; two in a row go into the state line as a fact, never a question.
+**Low memory is never an owner stop.** An admission refusal requeues inside
+run-gates; a wait past 30 minutes goes into the state line as a fact, never a question.
 > Origin, the v12 study: one install turned "tell me, don't just fail on low RAM" into
 > "stop and wait for the owner's go": 6 stops, 189 minutes; another waited 2h51 on
 > "free memory, tell me go".

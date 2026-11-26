@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // harness-bootstrap codex-run (generated YYYY-MM-DD). The one entry point for every Codex call.
-// [M] mechanism (ships as-is): everything below except the two [B] constants (LEDGER_DIR, RULES_FOR);
-// the model catalog and the CLI's install paths [B] live at the top of scripts/lib/codex-run-core.mjs.
+// [M] mechanism (ships as-is): everything below except the two [B] constants (LEDGER_DIR, RULES_FOR),
+// which come from .agents/harness.json through ./lib/bindings.mjs, the template default standing when
+// unbound; the model catalog and the CLI's install paths [B] live in scripts/lib/codex-run-core.mjs.
 /**
  * Picks model + effort per task, attaches the area rules Codex never loads itself, runs it,
  * and reports an HONEST exit code with one result line.
@@ -45,6 +46,13 @@
  * by the budget guard or the owner's switch (-> do it with Claude) | 5 refused by the provider's
  * safety filter (-> rerun that one pass on Opus, ledger row `refused`).
  *
+ * Past SWITCH_PERCENT (90%) of the weekly window every kind switches family, the essential ones
+ * included, and Codex is never called: one ledger row `switched`, then, where claude-run can take
+ * the run (the host is not Claude Code, the kind is a claude-run route, every flag has a claude-run
+ * form: CLAUDE_ARGS in the core), `codex-run: switched kind=<k> to claude-run — <reason>` and
+ * claude-run.mjs beside this file runs it (its exit code is this one's); else
+ * `codex-run: switched kind=<k> to Claude (degraded) — <reason> (<why not claude-run>)` and exit 4.
+ *
  * env: CODEX_RUN=on|essential|off -- `essential` runs only the essential kinds (review,
  * adversarial, adversarial-frontier); `off` reserves every kind. CODEX_RUN_THRESHOLD=<pct>
  * moves the budget guard. The codex binary is CODEX_BIN, else the CLI installed under the
@@ -85,6 +93,7 @@ import {
   ROUTES,
   ROUTER_SCHEMA,
   buildRouterPrompt,
+  claudeArgs,
   classify,
   codexArgv,
   codexBinary,
@@ -102,18 +111,19 @@ import {
   validateRouterAnswer,
   worktreeLeftovers,
 } from './lib/codex-run-core.mjs';
+import { b } from './lib/bindings.mjs';
 import { baseTreeOf, currentBranch, rangeText, snapshotTree } from './lib/snapshot-tree.mjs';
 
 // The kinds the landing check reads (LANDING_KINDS in scripts/lib/review-gate-core.mjs).
 const LANDING_KINDS = ['review', 'adversarial', 'adversarial-frontier'];
 
 // [B] Where the ledger lives, relative to the main checkout (gitignore it).
-const LEDGER_DIR = '.codex-runs';
+const LEDGER_DIR = b('codex-run', 'LEDGER_DIR', '.codex-runs');
 // Where an ok run's verdict is copied, inside the ledger dir.
 const VERDICTS_DIR = 'verdicts';
 // [B] The project's rule resolver: [script relative to the repo this wrapper lives in, flag].
 // Run as `node <script> <flag> <changed files...>`; it prints one rule-file path per line.
-const RULES_FOR = ['scripts/check-agent-docs.mjs', '--rules-for'];
+const RULES_FOR = b('codex-run', 'RULES_FOR', ['scripts/check-agent-docs.mjs', '--rules-for']);
 
 /** True for a regular file the current user can execute; any error reads as no. */
 function isExecutable(file) {
@@ -442,6 +452,68 @@ async function askRouter(kind, brief, a, scratch, onSpawn) {
   return null;
 }
 
+/**
+ * Past SWITCH_PERCENT: claude-run.mjs beside this file takes the run when it can (claude-run-core's
+ * own hostCheck and ROUTES decide), else the line says why and the caller does it with Claude (exit 4).
+ * Codex is never called and the owner is never asked.
+ */
+async function switchFamily(a, reason) {
+  const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'claude-run.mjs');
+  const args = claudeArgs(a);
+  let why = null;
+  try {
+    const claude = await import('./lib/claude-run-core.mjs');
+    if (!claude.hostCheck(process.env).ok) why = 'Claude Code host';
+    else if (!Object.prototype.hasOwnProperty.call(claude.ROUTES, a.kind)) why = 'no claude-run route';
+    else if (!Array.isArray(args)) why = `--${args.missing} has no claude-run form`;
+    else if (!fs.existsSync(file)) why = 'claude-run not installed';
+  } catch (e) {
+    why = e?.code === 'ERR_MODULE_NOT_FOUND' ? 'claude-run not installed' : String(e?.message ?? e).split('\n')[0];
+  }
+  if (why) {
+    console.log(`codex-run: switched kind=${a.kind} to Claude (degraded) — ${reason} (${why})`);
+    return EXIT.reserved;
+  }
+  console.log(`codex-run: switched kind=${a.kind} to claude-run — ${reason}`);
+  return runClaudeRun(file, args);
+}
+
+/** claude-run in a process group of its own, stdio and env passed through; its exit code (a signal: 1). */
+function runClaudeRun(file, args) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [file, ...args], { cwd: process.cwd(), stdio: 'inherit', env: process.env, detached: GROUP });
+    const killGroup = (sig) => {
+      try {
+        if (GROUP && child.pid) process.kill(-child.pid, sig);
+        else child.kill(sig);
+      } catch {
+        // the group is gone
+      }
+    };
+    // A detached child no longer gets the terminal's signal: pass this wrapper's own stop on.
+    const forward = () => killGroup('SIGTERM');
+    process.on('SIGINT', forward);
+    process.on('SIGTERM', forward);
+    let settled = false;
+    const done = (code) => {
+      if (settled) return;
+      settled = true;
+      process.off('SIGINT', forward);
+      process.off('SIGTERM', forward);
+      resolve(code);
+    };
+    child.on('error', (e) => {
+      process.stderr.write(`codex-run: spawn claude-run: ${e.message}\n`);
+      done(EXIT.failed);
+    });
+    child.on('exit', (code, signal) => {
+      // whatever claude-run left in its group goes with it
+      if (GROUP && child.pid) killGroup('SIGTERM');
+      done(signal || code === null ? 1 : code);
+    });
+  });
+}
+
 async function main() {
   if (process.argv.slice(2).some((arg) => arg === '--help' || arg === '-h')) {
     process.stdout.write(`${USAGE}\n`);
@@ -563,6 +635,10 @@ async function main() {
       limitsBefore,
       ...snapshot,
     };
+    if (budget.switch) {
+      appendLedger(ledger, { ...base, outcome: 'switched', reason: budget.reason });
+      return await switchFamily(a, budget.reason);
+    }
     if (!budget.run) {
       appendLedger(ledger, { ...base, outcome: 'reserved', reason: budget.reason });
       console.log(`codex-run: reserved kind=${a.kind} — ${budget.reason}`);

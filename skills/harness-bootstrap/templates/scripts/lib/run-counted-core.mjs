@@ -40,6 +40,8 @@
  *   a bare file name reads the same, and the fix is to retitle it. `--test-name-pattern`,
  *   `--test-skip-pattern`, `--test-only` and `--test-shard` in a node command are a usage error,
  *   and the same flags in `NODE_OPTIONS` stop the run: each drops tests without counting them.
+ *   A vitest or playwright `--shard` (or `--shard=`) is never narrowed for the flaky retry (the
+ *   whole command runs), for the same reason.
  * - pytest: the whole line `<n> <word>, … in <t>s`, bare or between `=` rules.
  * - bun: the block of ` <n> pass`, ` <n> skip`, ` <n> todo`, ` <n> filtered out`, ` <n> fail`
  *   lines (with its `expect() calls` and `snapshots` lines) that ends at `Ran <n> tests across
@@ -609,4 +611,177 @@ export function failedLines({ ok, min, summary, ids, signal = null, spawnError =
     ids.every((id) => !id.startsWith('? :: ')) &&
     summary.passed + ids.length >= min;
   return [...ids.map((id) => `run-counted: FAILED ${id}`), ...(whole ? [] : ['run-counted: FAILED ?'])];
+}
+
+// ---- the runner's own argv: narrowing a retry to its failing files (SK7), timing a run (SK8) ----
+
+/**
+ * NARROWING (v14). run-gates' flaky retry sets RUN_COUNTED_ONLY to a file naming the failing test
+ * files, one per line, relative to the top. run-counted then runs the runner's own argv with its
+ * test-file positionals replaced by those files, and holds the run to `--min <the number of files>`.
+ * It narrows only an argv it can read whole: the runner's own command (`node --test`, `[npx|bunx|pnpm
+ * exec] vitest run`, `bun test`, `[python -m] pytest`, `[npx|bunx|pnpm exec] playwright test`), never
+ * a package-manager script or a shell, whose test files it cannot see. A flag it does not know (one
+ * without `=`) may take the next word as its value, the requested files too when it stands last, and
+ * a value flag with nothing after it would take the first requested file: such an argv is not
+ * narrowed, wherever the flag stands; nor is a vitest or playwright argv with `--shard` or `--shard=`
+ * (`--shard drops tests without counting them`). Every refusal has its why, and the whole command runs.
+ */
+export const NOT_RUNNER = "not the runner's own argv";
+
+/** Per kind: the flags that take the next word as their value, and the flags known to take none. */
+const RUNNER_FLAGS = {
+  node: {
+    value: ['--import', '--require', '-r', '--loader', '--experimental-loader', '--test-reporter', '--test-reporter-destination', '--test-concurrency', '--test-timeout', '--conditions', '-C', '--env-file'],
+    bool: ['--test', '--test-force-exit', '--test-update-snapshots', '--experimental-test-coverage', '--experimental-test-module-mocks', '--experimental-strip-types', '--experimental-transform-types', '--experimental-vm-modules', '--no-warnings', '--enable-source-maps', '--trace-warnings', '--expose-gc'],
+  },
+  vitest: {
+    value: ['--project', '--config', '-c', '--root', '-r', '--dir', '--reporter', '--outputFile', '--environment', '--pool', '--mode', '--maxWorkers', '--minWorkers', '--retry', '--testTimeout', '--exclude', '--testNamePattern', '-t'],
+    bool: ['--coverage', '--silent', '--passWithNoTests', '--no-file-parallelism', '--globals', '--allowOnly', '--no-color', '--bail'],
+  },
+  bun: {
+    value: ['--timeout', '--preload', '--test-name-pattern', '-t', '--rerun-each', '--reporter', '--reporter-outfile', '--coverage-reporter', '--coverage-dir', '--max-concurrency'],
+    bool: ['--coverage', '--bail', '--only', '--todo', '--concurrent', '--randomize', '--update-snapshots', '-u'],
+  },
+  pytest: {
+    value: ['-k', '-m', '-o', '-p', '-c', '--rootdir', '--junitxml'],
+    bool: ['-q', '-qq', '-v', '-vv', '-x', '-s', '-l', '--quiet', '--verbose', '--exitfirst', '--strict-markers', '--no-header', '--disable-warnings'],
+  },
+  playwright: {
+    value: ['--project', '--config', '-c', '--grep', '-g', '--workers', '-j', '--reporter', '--retries', '--timeout', '--max-failures'],
+    bool: ['--headed', '--forbid-only', '--fully-parallel', '--quiet', '--pass-with-no-tests', '--update-snapshots', '-u', '--debug'],
+  },
+};
+
+const base = (w) => path.basename(String(w ?? ''));
+const isNode = (w) => /^node(\.exe)?$/.test(base(w));
+/** How many words name `tool` at the start of argv: `tool` (any directory), `npx|bunx tool`, `pnpm exec tool`; 0 for none. */
+function toolWords(argv, tool) {
+  if (base(argv[0]) === tool) return 1;
+  if (['npx', 'bunx'].includes(argv[0]) && base(argv[1]) === tool) return 2;
+  if (argv[0] === 'pnpm' && argv[1] === 'exec' && base(argv[2]) === tool) return 3;
+  return 0;
+}
+
+/**
+ * The runner's own argv split into `head` (the launcher and its subcommand: `node`, `npx vitest run`,
+ * `bun test`, `python -m pytest`, `npx playwright test`) and `rest`, with vitest's subcommand as `sub`;
+ * `{ why: NOT_RUNNER }` for anything else (a package-manager script, a shell, another program).
+ */
+function runnerShape(kind, argv) {
+  const a = Array.isArray(argv) ? argv.map(String) : [];
+  let n = 0;
+  if (kind === 'node') n = isNode(a[0]) ? 1 : 0;
+  else if (kind === 'vitest') n = toolWords(a, 'vitest');
+  else if (kind === 'bun') n = base(a[0]) === 'bun' && a[1] === 'test' ? 2 : 0;
+  else if (kind === 'pytest') n = base(a[0]) === 'pytest' ? 1 : /^python[0-9.]*$/.test(base(a[0])) && a[1] === '-m' && a[2] === 'pytest' ? 3 : 0;
+  else if (kind === 'playwright') {
+    const t = toolWords(a, 'playwright');
+    n = t && a[t] === 'test' ? t + 1 : 0;
+  }
+  if (!n) return { why: NOT_RUNNER };
+  const sub = kind === 'vitest' ? a[n] : null;
+  if (sub === 'run' || sub === 'related') n += 1;
+  return { head: a.slice(0, n), rest: a.slice(n), sub };
+}
+
+/** The runner's flags (with their values) and its positionals, in order, or `{ why }`. */
+function splitRunnerArgs(kind, rest) {
+  const { value, bool } = RUNNER_FLAGS[kind];
+  const kept = [];
+  const positionals = [];
+  let sawTest = kind !== 'node';
+  for (let i = 0; i < rest.length; i++) {
+    const w = rest[i];
+    if (w === '--') return { why: 'unknown flag --' };
+    if (w.length > 1 && w.startsWith('-')) {
+      kept.push(w);
+      if (w === '--test') sawTest = true;
+      if (w.includes('=')) continue;
+      if (value.includes(w)) {
+        // the files appended after it would become its value
+        if (i + 1 >= rest.length) return { why: `flag ${w} has no value` };
+        kept.push(rest[++i]);
+        continue;
+      }
+      const known = bool.includes(w) || (kind === 'pytest' && /^-r[a-zA-Z]+$/.test(w));
+      if (!known) return { why: `unknown flag ${w}` };
+      continue;
+    }
+    // node: a word before --test is the script node runs, not a test file
+    if (!sawTest) return { why: 'no --test' };
+    positionals.push(w);
+  }
+  if (!sawTest) return { why: 'no --test' };
+  return { kept, positionals };
+}
+
+/** Why `files` cannot replace a runner's test files, or null. */
+function filesProblem(files) {
+  if (!Array.isArray(files) || files.length === 0) return 'no files';
+  for (const f of files) {
+    if (typeof f !== 'string' || f === '') return 'an empty file name';
+    if (/[\r\n]/.test(f)) return 'a file name holds a newline';
+    const norm = path.posix.normalize(f.split(path.sep).join('/'));
+    if (path.isAbsolute(f) || /^[A-Za-z]:/.test(f) || norm === '..' || norm.startsWith('../')) return `${f} is not a relative path inside the top`;
+    if (f.startsWith('-')) return `${f} reads as a flag`;
+  }
+  return null;
+}
+
+/** narrowArgv with its reason: `{ argv }`, or `{ why }` when the argv cannot be narrowed. */
+export function explainNarrow(kind, argv, files) {
+  if (!Object.hasOwn(RUNNER_FLAGS, kind)) return { why: `unknown kind ${kind}` };
+  const shape = runnerShape(kind, argv);
+  if (shape.why) return shape;
+  if (kind === 'vitest') {
+    if (shape.sub === 'related') return { why: 'vitest related' };
+    if (shape.sub !== 'run') return { why: 'vitest without run' };
+    if (shape.rest.some((w) => w === '--changed' || w.startsWith('--changed='))) return { why: 'vitest --changed' };
+  }
+  // a shard runs part of the files: narrowed, it would drop tests without counting them (node's --test-shard is a usage error)
+  if ((kind === 'vitest' || kind === 'playwright') && shape.rest.some((w) => w === '--shard' || w.startsWith('--shard='))) return { why: '--shard drops tests without counting them' };
+  const split = splitRunnerArgs(kind, shape.rest);
+  if (split.why) return split;
+  const problem = filesProblem(files);
+  if (problem) return { why: problem };
+  return { argv: [...shape.head, ...split.kept, ...files] };
+}
+
+/** The runner's argv with its own test-file positionals replaced by `files` (top-relative), or null (explainNarrow says why). */
+export function narrowArgv(kind, argv, files) {
+  return explainNarrow(kind, argv, files).argv ?? null;
+}
+
+/**
+ * TIMING (v14, `harness tests time`). The runner's own argv with a JUnit reporter writing to
+ * `outFile`, as `{ argv, env }`; null for an argv that is not the runner's own (NOT_RUNNER). The
+ * reporter flags the argv had are dropped first (a value given as the next word with them), so the
+ * JUnit one is the only reporter: node `--test-reporter*`, vitest `--reporter*` and `--outputFile*`,
+ * bun `--reporter*`, pytest `--junitxml*`, playwright `--reporter*` (its file goes in the env).
+ */
+const TIMING = {
+  node: { drop: ['--test-reporter'], add: (f) => ['--test-reporter=junit', `--test-reporter-destination=${f}`] },
+  vitest: { drop: ['--reporter', '--outputFile'], add: (f) => ['--reporter=junit', `--outputFile.junit=${f}`] },
+  bun: { drop: ['--reporter'], add: (f) => ['--reporter=junit', `--reporter-outfile=${f}`] },
+  pytest: { drop: ['--junitxml', '--junit-xml'], add: (f) => [`--junitxml=${f}`, '-o', 'junit_family=xunit1'] },
+  playwright: { drop: ['--reporter'], add: () => ['--reporter=junit'], env: (f) => ({ PLAYWRIGHT_JUNIT_OUTPUT_NAME: f }) },
+};
+
+export function timingArgv(kind, argv, outFile) {
+  if (!Object.hasOwn(TIMING, kind)) return null;
+  const shape = runnerShape(kind, argv);
+  if (shape.why) return null;
+  const t = TIMING[kind];
+  const rest = [];
+  for (let i = 0; i < shape.rest.length; i++) {
+    const w = shape.rest[i];
+    if (!t.drop.some((d) => w.startsWith(d))) {
+      rest.push(w);
+      continue;
+    }
+    const next = shape.rest[i + 1];
+    if (!w.includes('=') && next !== undefined && !next.startsWith('-')) i++;
+  }
+  return { argv: [...shape.head, ...t.add(outFile), ...rest], env: t.env ? t.env(outFile) : {} };
 }

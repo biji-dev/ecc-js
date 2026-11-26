@@ -1,6 +1,14 @@
-// harness claude-run (harness v14): a stub until slice S3 builds it. S3 owns this file.
-// It writes NOT BUILT claude-run (S3) to stderr and exits 3 (runtime/harness.mjs dispatches here).
-export async function run(_argv, _ctx) {
-  process.stderr.write('NOT BUILT claude-run (S3)\n');
-  return 3;
+// harness claude-run (harness v14, slice S3). [M] mechanism (ships as-is).
+/**
+ *   harness claude-run <kind> [args...]
+ *
+ * spawns `node <runtimeDir>/templates/scripts/claude-run.mjs args...` with cwd at the repository top
+ * (ctx.top, else the cwd) through runtime/lib/spawn.mjs, and resolves to its exit code. The env is
+ * this process's as it is: never callerNodeEnv (DEC-34: a Claude run runs no product code, so the
+ * caller's NODE_* stays away). The script's own --help prints its usage.
+ */
+import { spawnFile, templateScript } from '../lib/spawn.mjs';
+
+export async function run(argv, ctx) {
+  return spawnFile(templateScript(ctx.runtimeDir, 'claude-run'), argv, { cwd: ctx.top || process.cwd(), env: process.env, label: 'harness claude-run' });
 }

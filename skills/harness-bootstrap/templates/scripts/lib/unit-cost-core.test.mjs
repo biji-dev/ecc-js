@@ -276,6 +276,14 @@ test('summarizeLedger keeps reserved and unavailable rows out of runs and counts
   assert.equal(summarizeLedger([run()]).notRun, 0);
 });
 
+test('summarizeLedger counts a switched row (the kind went to the other family) as notRun, not a Codex run', () => {
+  const switched = { at: '2026-11-26T00:00:00Z', kind: 'review', outcome: 'switched', reason: 'weekly 134% > 90%' };
+  const s = summarizeLedger([switched]);
+  assert.deepEqual([s.runs, s.notRun, s.uncounted], [0, 1, 0]);
+  assert.deepEqual(s.byKind, {});
+  assert.deepEqual([summarizeLedger([run(), switched]).runs, summarizeLedger([run(), switched]).notRun], [1, 1]);
+});
+
 test('summarizeLedger does not count a delta across a reset (different resetsAt) or a negative delta', () => {
   const s = summarizeLedger([
     run({ limitsBefore: { usedPercent: 98, resetsAt: 111 }, limitsAfter: { usedPercent: 1, resetsAt: 222 } }),

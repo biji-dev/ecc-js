@@ -27,6 +27,12 @@
  *    A vitest path is read against the root vitest's RUN line names; another path a workspace
  *    runner prints from inside a package, which is no file at the top, is the one file git lists
  *    under the top that it is the tail of (run-counted-core.mjs › idFile).
+ * 4. RUN_COUNTED_ONLY=<file> (run-gates' flaky retry): the file names test files relative to the top,
+ *    one per line (blank lines dropped). When the runner's argv can be narrowed to them
+ *    (run-counted-core.mjs › narrowArgv), `run-counted: narrowed to <n> file(s)` is the first line,
+ *    the narrowed argv runs and `--min` is <n>. Otherwise `run-counted: cannot narrow (<why>); the
+ *    whole command runs` (an unreadable file: its error code), and the run is as without the variable.
+ *    Narrowing needs the command to run at the top (RUN_GATES_TOP, when set).
  *
  * exit: 0 when the command exited 0 and its one summary has no failed, errors, skipped, todo,
  * flaky, interrupted, not-run, cancelled, filtered-out, deselected, xfailed or xpassed count, no
@@ -48,7 +54,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { EXIT, SUMMARY_STREAM, failedLines, failingTests, nodeOptionsProblem, parseArgs, parseSummary, verdict } from './lib/run-counted-core.mjs';
+import { EXIT, SUMMARY_STREAM, explainNarrow, failedLines, failingTests, nodeOptionsProblem, parseArgs, parseSummary, verdict } from './lib/run-counted-core.mjs';
 
 const USAGE =
   'usage: node scripts/run-counted.mjs --kind <vitest|node|pytest|bun|playwright> --min <n> -- <cmd> [args...]';
@@ -150,6 +156,14 @@ async function main() {
     console.log(`run-counted: FAIL ${envProblem}`);
     return EXIT.failed;
   }
+  const top = realTop(process.env.RUN_GATES_TOP);
+  if (process.env.RUN_COUNTED_ONLY) {
+    const n = narrowTo(a, process.env.RUN_COUNTED_ONLY, top);
+    if (n.argv) {
+      console.log(`run-counted: narrowed to ${n.files} file(s)`);
+      a = { ...a, cmd: n.argv[0], args: n.argv.slice(1), min: n.files };
+    } else console.log(`run-counted: cannot narrow (${n.why}); the whole command runs`);
+  }
   const res = await run(a.cmd, a.args);
   const summary = res.spawnError ? null : parseSummary(a.kind, res[SUMMARY_STREAM[a.kind]]);
   const v = verdict({
@@ -165,11 +179,28 @@ async function main() {
   // may have ended without a newline.
   process.stdout.write('\n');
   for (const l of v.lines) console.log(l);
-  const top = realTop(process.env.RUN_GATES_TOP);
   const ids = v.ok || res.spawnError ? [] : failingTests(a.kind, `${res.stdout}\n${res.stderr}`, { cwd: process.cwd(), top, files: () => topFiles(top) });
   for (const l of failedLines({ ok: v.ok, min: a.min, summary, ids, signal: res.signal, spawnError: res.spawnError, interrupted: res.interrupted })) console.log(l);
   if (res.interrupted) return res.exitCode || 128 + os.constants.signals[res.signal ?? res.interrupted];
   return v.ok ? EXIT.ok : EXIT.failed;
+}
+
+/**
+ * RUN_COUNTED_ONLY: the files `only` names (one per line, blank lines dropped, each once) and the
+ * narrowed argv, `{ argv, files }`, or `{ why }`. The files are top-relative: a command that runs
+ * anywhere but the top is not narrowed.
+ */
+function narrowTo(a, only, top) {
+  let text;
+  try {
+    text = fs.readFileSync(only, 'utf8');
+  } catch (e) {
+    return { why: e.code ?? e.message };
+  }
+  const files = [...new Set(text.split('\n').map((l) => l.replace(/\r$/, '')).filter((l) => l.trim() !== ''))];
+  if (top && realTop(process.cwd()) !== top) return { why: 'the command does not run at the top' };
+  const n = explainNarrow(a.kind, [a.cmd, ...a.args], files);
+  return n.argv ? { argv: n.argv, files: files.length } : n;
 }
 
 /**

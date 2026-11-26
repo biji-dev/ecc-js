@@ -17,15 +17,19 @@ import { fileURLToPath } from 'node:url';
 const UNCOUNTED = [];
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SCRIPT = path.join(ROOT, 'scripts', 'run-gates.sh');
+// an install keeps scripts/run-gates.sh; the skill's templates keep run-gates.sh beside scripts/
+const SCRIPT = [path.join(ROOT, 'scripts', 'run-gates.sh'), path.join(ROOT, 'run-gates.sh')].find((f) => fs.existsSync(f)) ?? path.join(ROOT, 'scripts', 'run-gates.sh');
 const SOURCE = fs.readFileSync(SCRIPT, 'utf8');
 const BLOCK = /# >>> harness:gates[\s\S]*?# <<< harness:gates/;
 
 // HARNESS_ROLE is dropped too: under a wrapped run (HARNESS_ROLE=executor) every FULL run here would be refused.
 const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_') && !k.startsWith('RUN_GATES_') && k !== 'HARNESS_ROLE'));
 Object.assign(ENV, { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' });
+// no run reaches this host's home, its leases or a repository's bindings: a test that needs one sets it
+const HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'run-gates-home-')));
+Object.assign(ENV, { HOME, HARNESS_HOME: path.join(HOME, '.harness'), HARNESS_LEASE_DIR: path.join(HOME, 'leases'), HARNESS_BINDINGS: 'off' });
 
-const dirs = [];
+const dirs = [HOME];
 after(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
 });
@@ -75,8 +79,8 @@ const TEMPLATE_SCOPED = String.raw`^(src|apps|packages|lib|docs|tests?)/|\.md$`;
  * docs-only pattern, KEY_EXTRA, the snapshot copy and admission are off unless `env` sets them, and
  * every other binding runs at the template's value; SCOPED_PATHS is `scoped` or the template's; `admit` replaces the
  * ADMIT line in the copy (and leaves admission on); `out` ([stdout file, stderr file]) starts the
- * run in the background and returns its child. No bound value is read. Returns the spawn result
- * with `repo`, `cache` and `lines`.
+ * run in the background and returns its child (`detached`: in a process group of its own). No bound
+ * value is read. Returns the spawn result with `repo`, `cache` and `lines`.
  */
 function runCopy(lines, args, opts = {}) {
   const o = typeof opts === 'function' ? { prepare: opts } : opts;
@@ -109,17 +113,50 @@ function runCopy(lines, args, opts = {}) {
     RUN_GATES_GATE_JOBS: '1',
     RUN_GATES_SERIAL: '',
     RUN_GATES_GATE_TIMEOUT: '3600',
+    RUN_GATES_LIGHT_PATHS: String.raw`(^|/)[^/]+\.(state\.md|steps\.jsonl)$|^\.agents/|^\.githooks/|^\.claude/|^\.codex/|^\.zcode/|^docs/harness/`,
+    RUN_GATES_BUDGET_FULL_MIN: '15',
+    RUN_GATES_BUDGET_SCOPED_MIN: '3',
     ...(o.admit === undefined ? { RUN_GATES_ADMIT: '' } : {}),
     ...o.env,
   };
   if (o.out) {
     const fds = o.out.map((f) => fs.openSync(f, 'w'));
-    const child = spawn('bash', [copy, ...args], { cwd: repo, env, stdio: ['ignore', ...fds] });
+    const child = spawn('bash', [copy, ...args], { cwd: repo, env, stdio: ['ignore', ...fds], detached: Boolean(o.detached) });
     for (const fd of fds) fs.closeSync(fd);
     return { child, repo, cache };
   }
   const r = spawnSync('bash', [copy, ...args], { cwd: repo, encoding: 'utf8', env });
   return Object.assign(r, { repo, cache, lines: r.stdout.split('\n').filter(Boolean) });
+}
+
+/**
+ * runCopy in the background, in a process group of its own, stdout and stderr to files: `during(r)`
+ * (r with `out` and `err`, the two files) runs while it does. Resolves once it exits with `status` (its
+ * code, or the signal), `stdout`, `stderr`, `lines`, `repo` and `cache`. The group is killed then, and
+ * after `timeoutMs` (default 90 s).
+ */
+async function runGroupCopy(lines, args, opts = {}) {
+  const dir = tmp('run-gates-group-');
+  const [out, err] = ['out', 'err'].map((f) => path.join(dir, f));
+  const r = runCopy(lines, args, { ...opts, out: [out, err], detached: true });
+  const exited = new Promise((resolve) => r.child.on('exit', (code, sig) => resolve(code ?? sig)));
+  const killGroup = () => {
+    try {
+      process.kill(-r.child.pid, 'SIGKILL');
+    } catch {
+      // the group is gone
+    }
+  };
+  const timer = setTimeout(killGroup, opts.timeoutMs ?? 90000);
+  try {
+    if (opts.during) await opts.during({ ...r, out, err });
+    const status = await exited;
+    const stdout = fs.readFileSync(out, 'utf8');
+    return { status, stdout, stderr: fs.readFileSync(err, 'utf8'), lines: stdout.split('\n').filter(Boolean), repo: r.repo, cache: r.cache };
+  } finally {
+    clearTimeout(timer);
+    killGroup();
+  }
 }
 
 const REUSED_RX = /^REUSED [0-9a-f]{40,64} \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
@@ -143,10 +180,14 @@ function waitFor(file, text) {
   }
 }
 
-test('--list names every bound gate with its mode, in order', () => {
+test('--list names every bound gate with its mode, in order (the unbound template: 99, no gates bound)', () => {
   const bound = gates();
-  assert.ok(bound.length > 0, 'no gate is bound');
   const r = spawnSync('bash', [SCRIPT, '--list'], { cwd: ROOT, encoding: 'utf8', env: ENV });
+  if (bound.length === 0) {
+    assert.equal(r.status, 99, r.stdout + r.stderr);
+    assert.match(r.stderr, /^run-gates: no gates bound/m);
+    return;
+  }
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.stdout.trim().split('\n'), bound.map((g) => `${g.name} ${g.mode}`));
 });
@@ -157,8 +198,10 @@ test("every counted gate runs through run-counted, and its regex takes run-count
   for (const g of counted.filter((c) => !UNCOUNTED.includes(c.name))) {
     const kind = /--kind (\S+)/.exec(g.cmd)?.[1];
     const min = /--min (\d+)/.exec(g.cmd)?.[1];
-    assert.ok(g.cmd.includes('run-counted.mjs') && kind && min, `${g.name} counts without run-counted --kind --min: ${g.cmd}`);
-    fs.accessSync(path.join(ROOT, 'scripts', 'run-counted.mjs'));
+    const runtime = /\bharness run run-counted\b/.test(g.cmd);
+    assert.ok((runtime || g.cmd.includes('run-counted.mjs')) && kind && min, `${g.name} counts without run-counted --kind --min: ${g.cmd}`);
+    // `harness run run-counted` is the runtime's; a v13 copy's `node scripts/run-counted.mjs` ships beside this test
+    if (!runtime) fs.accessSync(path.join(ROOT, 'scripts', 'run-counted.mjs'));
     assert.ok(grepMatches(g.rx, `COUNTED ${kind} ${min} passed (min ${min})\n`), `${g.name}: '${g.rx}' misses run-counted's COUNTED line`);
     for (const bad of [`run-counted: FAIL 1 skipped (must be 0)\n`, `run-counted: FAIL no ${kind} summary line\n`, `COUNTED ${kind} 0 passed (min ${min})\n`]) {
       assert.ok(!grepMatches(g.rx, bad), `${g.name}: '${g.rx}' takes ${bad.trim()}`);
@@ -331,6 +374,44 @@ test('timeout: RUN_GATES_GATE_TIMEOUT=0 sets no limit', () => {
   assert.match(r.stdout, /^PASS slow \d+s \S+$/m);
 });
 
+/** The gate log `name`.log of a run, from its `logs:` line. */
+const gateLog = (r, name) => fs.readFileSync(path.join(r.lines[0].replace(/^logs: /, ''), `${name}.log`), 'utf8');
+
+test('heartbeat: RUN_GATES_HEARTBEAT_SECS=1 writes HEARTBEAT <gate> <m> min to stderr while a gate runs, never to its log or stdout; 0 writes none', async () => {
+  const r = await runGroupCopy(["gate slow always 'sleep 3'"], ['--no-cache'], { env: { RUN_GATES_HEARTBEAT_SECS: '1' } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const beats = r.stderr.split('\n').filter((l) => l.startsWith('HEARTBEAT'));
+  assert.ok(beats.length >= 2, `fewer than two heartbeats: ${r.stderr}`);
+  for (const b of beats) assert.equal(b, 'HEARTBEAT slow 0 min');
+  assert.doesNotMatch(r.stdout, /HEARTBEAT/);
+  assert.doesNotMatch(gateLog(r, 'slow'), /HEARTBEAT/);
+  const off = await runGroupCopy(["gate slow always 'sleep 2'"], ['--no-cache'], { env: { RUN_GATES_HEARTBEAT_SECS: '0' } });
+  assert.equal(off.status, 0, off.stdout + off.stderr);
+  assert.doesNotMatch(off.stderr + off.stdout, /HEARTBEAT/);
+});
+
+test('heartbeat: with GATE_JOBS=2 each running gate beats on its own; the timeout still FAILs a gate with the heartbeat on', async () => {
+  const par = await runGroupCopy(["gate slow1 always 'sleep 3'", "gate slow2 always 'sleep 3'"], ['--no-cache'], { env: { RUN_GATES_HEARTBEAT_SECS: '1', RUN_GATES_GATE_JOBS: '2' } });
+  assert.equal(par.status, 0, par.stdout + par.stderr);
+  for (const name of ['slow1', 'slow2']) assert.match(par.stderr, new RegExp(`^HEARTBEAT ${name} 0 min$`, 'm'), `${name} did not beat: ${par.stderr}`);
+  assert.doesNotMatch(par.stdout, /HEARTBEAT/);
+  try {
+    const t = await runGroupCopy(["gate hang always 'sleep 71'"], ['--no-cache'], { env: { RUN_GATES_HEARTBEAT_SECS: '1', RUN_GATES_GATE_TIMEOUT: '2' } });
+    assert.equal(t.status, 1, t.stdout + t.stderr);
+    assert.match(t.stdout, /^FAIL hang \d+s \S+ \(timeout after 2s\)$/m);
+    assert.match(t.stderr, /^HEARTBEAT hang 0 min$/m);
+    noSleepers(71, 'the timed-out gate outlived its timeout');
+  } finally {
+    for (const pid of sleepersOf(71)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+    }
+  }
+});
+
 test('HARNESS_ROLE=executor: a FULL run (no arguments, --snapshot) exits 99 before anything runs; --since and --list run', () => {
   const c = counter();
   const env = { HARNESS_ROLE: 'executor' };
@@ -387,21 +468,179 @@ function admitter(code) {
   return { cmd: `sh ${script}`, calls, n };
 }
 
-test('admission: a refused FULL run prints NOT ADMITTED (exit <n>) and exits 97, with no gate run and no SUMMARY', () => {
+/**
+ * An admission stand-in run by sh: appends its arguments to `calls`, sets $n (this call's number) and $h
+ * (its --holder), then runs `body` (sh lines). `n()` counts the calls.
+ */
+function admitStub(body) {
+  const dir = tmp('run-gates-admit-');
+  const calls = path.join(dir, 'calls');
+  const script = path.join(dir, 'admit.sh');
+  fs.writeFileSync(script, [`echo "$*" >> ${calls}`, `n=$(grep -c . ${calls})`, "h=''; p=''", 'for a in "$@"; do [ "$p" = --holder ] && h=$a; p=$a; done', ...body, ''].join('\n'));
+  const n = () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').split('\n').filter(Boolean).length : 0);
+  return { cmd: `sh ${script}`, calls, n, dir };
+}
+/** The sh lines that write slot-1 in `dir` naming the stub's --holder and print `LEASE <slot>`. */
+const leaseLines = (dir) => [`mkdir -p ${dir}`, `printf '{"pid":%s,"top":"/repo/shop","at":"2026-01-15T10:00:00Z"}\\n' "$h" > ${dir}/slot-1`, `echo "LEASE ${dir}/slot-1"`];
+
+test('admission: a refusal (NOT ADMITTED <reason>) requeues in-process: the requeued line, admission again, then the gates (exit 0)', async () => {
   const c = counter();
-  const a = admitter(1);
-  const r = runCopy([c.gate()], [], { admit: a.cmd });
-  assert.equal(r.status, 97, r.stdout + r.stderr);
-  assert.ok(r.lines.includes('NOT ADMITTED (exit 1)'), r.stdout);
-  assert.doesNotMatch(r.stdout, /^(SUMMARY|PASS|FAIL|logs:) /m);
-  assert.equal(c.n(), 0, 'a gate ran in a refused run');
+  const a = admitStub(['if [ "$n" -eq 1 ]; then echo "NOT ADMITTED disk 1.0 GB free < 5; free: x"; exit 1; fi', 'echo "ADMISSION admitted - ok"']);
+  const r = await runGroupCopy([c.gate()], [], { admit: a.cmd, env: { RUN_GATES_REQUEUE_SECS: '0' } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stderr, /^run-gates: requeued \(disk 1\.0 GB free < 5\)$/m);
+  assert.ok(r.lines.includes('NOT ADMITTED disk 1.0 GB free < 5; free: x'), `the refusal was not passed through: ${r.stdout}`);
+  assert.equal(r.lines.at(-1), 'SUMMARY 1 passed, 0 failed, 0 skipped (full)');
+  assert.equal(c.n(), 1, 'the gate did not run once after the requeue');
   const calls = fs.readFileSync(a.calls, 'utf8').trim().split('\n');
-  assert.equal(calls.length, 1, 'the bound ADMIT was not run once');
-  assert.match(calls[0], /^--holder [1-9][0-9]* --top (\S+)$/);
-  assert.equal(calls[0].replace(/^--holder \d+ --top /, ''), r.repo, 'not run with --holder <pid> --top <repo top>');
-  const env = runCopy([c.gate()], [], { repo: r.repo, cache: r.cache, env: { RUN_GATES_ADMIT: admitter(3).cmd } });
-  assert.equal(env.status, 97, env.stdout + env.stderr);
-  assert.ok(env.lines.includes('NOT ADMITTED (exit 3)'), `RUN_GATES_ADMIT does not override ADMIT: ${env.stdout}`);
+  assert.equal(calls.length, 2, 'admission did not run again after the refusal');
+  for (const call of calls) {
+    assert.match(call, /^--holder [1-9][0-9]* --top (\S+)$/);
+    assert.equal(call.replace(/^--holder \d+ --top /, ''), r.repo, 'not run with --holder <pid> --top <repo top>');
+  }
+});
+
+test('admission: a requeue waits RUN_GATES_REQUEUE_SECS before admission runs again (two refusals at 2 s: at least 4 s)', async () => {
+  const c = counter();
+  const a = admitStub(['if [ "$n" -le 2 ]; then echo "NOT ADMITTED memory 1.0 GB available < 4; free: x"; exit 1; fi', 'echo "ADMISSION admitted - ok"']);
+  const t0 = Date.now();
+  const r = await runGroupCopy([c.gate()], [], { admit: a.cmd, env: { RUN_GATES_REQUEUE_SECS: '2' } });
+  const ms = Date.now() - t0;
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(a.n(), 3, 'not two refusals and one admission');
+  assert.equal(r.stderr.split('\n').filter((l) => l === 'run-gates: requeued (memory 1.0 GB available < 4)').length, 2, r.stderr);
+  assert.ok(ms >= 4000, `two requeues at 2 s took ${ms} ms`);
+  assert.equal(c.n(), 1);
+});
+
+test('admission: a failed admission command (exit 2, exit 7 printing nothing) exits 99 naming it, no gate run; RUN_GATES_ADMIT overrides ADMIT', async () => {
+  const c = counter();
+  for (const code of [2, 7]) {
+    const a = admitter(code);
+    const r = await runGroupCopy([c.gate()], [], { admit: a.cmd });
+    assert.equal(r.status, 99, r.stdout + r.stderr);
+    assert.ok(r.stderr.includes(`run-gates: the admission command failed (exit ${code}): ${a.cmd}\n`), r.stderr);
+    assert.doesNotMatch(r.stdout, /^(SUMMARY|PASS|FAIL|logs:) /m);
+    assert.doesNotMatch(r.stderr, /requeued/);
+    assert.equal(a.n(), 1, 'a failed admission command was run again');
+  }
+  assert.equal(c.n(), 0, 'a gate ran after a failed admission command');
+  const bound = admitter(0);
+  const over = admitter(2);
+  const env = await runGroupCopy([c.gate()], [], { admit: bound.cmd, env: { RUN_GATES_ADMIT: over.cmd } });
+  assert.equal(env.status, 99, env.stdout + env.stderr);
+  assert.ok(env.stderr.includes(`(exit 2): ${over.cmd}\n`), `RUN_GATES_ADMIT does not override ADMIT: ${env.stderr}`);
+  assert.equal(bound.n(), 0, 'the bound ADMIT ran under RUN_GATES_ADMIT');
+});
+
+test('admission: an admission that exits 130 or 143 (interrupted) ends run-gates with 130, no gate run, never 99', async () => {
+  const c = counter();
+  for (const code of [143, 130]) {
+    const r = await runGroupCopy([c.gate()], [], { admit: admitter(code).cmd });
+    assert.equal(r.status, 130, `exit ${code}: ${r.stdout}${r.stderr}`);
+    assert.doesNotMatch(r.stdout, /^(SUMMARY|PASS|FAIL|logs:) /m);
+    assert.doesNotMatch(r.stderr, /admission command failed|requeued/);
+  }
+  assert.equal(c.n(), 0, 'a gate ran after an interrupted admission');
+});
+
+test('admission: TERM to the admission while it waits ends run-gates with 130 and leaves no lease slot', async () => {
+  const c = counter();
+  const leases = path.join(tmp('run-gates-leases-'), 'leases');
+  const pidFile = path.join(tmp('run-gates-admit-pid-'), 'pid');
+  // a bounded wait (30 s) in short sleeps: a kill of the stub leaves at most one 0.1 s sleep behind
+  const a = admitStub([...leaseLines(leases), `echo $$ > ${pidFile}`, 'i=0; while [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done']);
+  let pid = 0;
+  try {
+    const r = await runGroupCopy([c.gate()], ['--no-cache'], {
+      admit: a.cmd,
+      env: { HARNESS_LEASE_DIR: leases },
+      during: () => {
+        waitFor(pidFile, '\n');
+        pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+        assert.ok(fs.existsSync(path.join(leases, 'slot-1')), 'the stub took no slot');
+        process.kill(pid, 'SIGTERM');
+      },
+    });
+    assert.equal(r.status, 130, r.stdout + r.stderr);
+    assert.doesNotMatch(r.stdout, /^(SUMMARY|PASS|FAIL|logs:) /m);
+    assert.equal(c.n(), 0, 'a gate ran after the admission was stopped');
+    assert.deepEqual(fs.readdirSync(leases).filter((f) => f.startsWith('slot-')), [], 'a lease slot was left');
+  } finally {
+    if (pid) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+    }
+  }
+});
+
+test('admission: a refusal at the in-lock re-check (--wait 0) releases the lock and the slot, requeues, and the run goes on', async () => {
+  const c = counter();
+  const dir = tmp('run-gates-recheck-');
+  const [started, go, refused, seen] = ['started', 'go', 'refused', 'seen'].map((f) => path.join(dir, f));
+  const leases = path.join(dir, 'leases');
+  const repo = newRepo();
+  const cache = tmp('run-gates-cache-');
+  // the first run holds the FULL lock until `go` (cap 60 s); --no-cache, so the second's wait is no hit
+  const lines = [c.gate('slow', 'always', `touch ${started}; i=0; while [ ! -f ${go} ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i + 1)); done; `)];
+  const a = admitStub([
+    `if [ -e ${leases}/slot-1 ]; then echo "slot $n" >> ${seen}; fi`,
+    `echo "locks $n $(ls -A ${cache}/locks | grep -c .)" >> ${seen}`,
+    ...leaseLines(leases),
+    `case " $* " in *" --wait 0 "*) if [ ! -e ${refused} ]; then : > ${refused}; echo "NOT ADMITTED load 9.0 per CPU > 1; free: x"; exit 1; fi ;; esac`,
+    'echo "ADMISSION admitted - ok"',
+  ]);
+  try {
+    const first = runGroupCopy(lines, ['--no-cache'], { repo, cache });
+    waitFor(started);
+    const second = runGroupCopy(lines, ['--no-cache'], {
+      repo,
+      cache,
+      admit: a.cmd,
+      env: { RUN_GATES_LOCK_POLL: '1', HARNESS_LEASE_DIR: leases, RUN_GATES_REQUEUE_SECS: '0' },
+      during: (r) => {
+        waitFor(r.err, 'WAITING for run');
+        fs.writeFileSync(go, '');
+      },
+    });
+    const [r1, r2] = await Promise.all([first, second]);
+    assert.equal(r1.status, 0, r1.stdout + r1.stderr);
+    assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+    assert.match(r2.stderr, /^run-gates: requeued \(load 9\.0 per CPU > 1\)$/m);
+    assert.equal(r2.lines.at(-1), 'SUMMARY 1 passed, 0 failed, 0 skipped (full)');
+    const calls = fs.readFileSync(a.calls, 'utf8').trim().split('\n');
+    assert.equal(calls.length, 3, `admission, the re-check, admission again: ${calls.join(' | ')}`);
+    assert.match(calls[1], /^--wait 0 --holder \d+ --top /);
+    assert.doesNotMatch(calls[2], /--wait/, 'the requeued admission was bounded');
+    const s = fs.readFileSync(seen, 'utf8').split('\n');
+    assert.ok(s.includes('slot 2'), `the re-check ran without the slot: ${s.join(', ')}`);
+    assert.ok(!s.includes('slot 3'), `the requeue kept the slot: ${s.join(', ')}`);
+    assert.ok(s.includes('locks 2 1'), `the re-check ran without the lock: ${s.join(', ')}`);
+    assert.ok(s.includes('locks 3 0'), `the requeue kept the lock: ${s.join(', ')}`);
+    assert.equal(c.n(), 2, 'each run did not run its gate once');
+    assert.ok(!fs.existsSync(path.join(leases, 'slot-1')), 'the run left its slot');
+  } finally {
+    fs.writeFileSync(go, ''); // first, so no gate shell lingers for the cap after a failure
+  }
+});
+
+test('queue: the EXIT trap removes the queue tickets naming this run; one naming another pid stays', async () => {
+  const leases = path.join(tmp('run-gates-leases-'), 'leases');
+  const queue = path.join(leases, 'queue');
+  fs.mkdirSync(queue, { recursive: true });
+  const other = path.join(queue, '0000000000001-000001-1');
+  fs.writeFileSync(other, '{"pid":1,"top":"/repo/ledger","at":1}\n');
+  const holder = path.join(tmp('run-gates-holder-'), 'holder');
+  const a = admitStub([`printf '{"pid":%s,"top":"/repo/shop","at":1}\\n' "$h" > ${queue}/0000000000001-000000-$h`, `echo "$h" > ${holder}`, 'exit 0']);
+  const r = await runGroupCopy(["gate t always 'true'"], ['--no-cache'], { admit: a.cmd, env: { HARNESS_LEASE_DIR: leases } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const pid = fs.readFileSync(holder, 'utf8').trim();
+  assert.match(pid, /^[1-9][0-9]*$/);
+  assert.ok(!fs.existsSync(path.join(queue, `0000000000001-000000-${pid}`)), 'the ticket naming the run was left');
+  assert.ok(fs.existsSync(other), "another run's ticket was removed");
 });
 
 test('admission: a scoped run, RUN_GATES_ADMIT=\'\' and a cache hit never call it; an admitted FULL run runs its gates', () => {
@@ -449,7 +688,7 @@ function leaser(dir, { code = 0, print = true } = {}) {
   return { cmd: `sh ${script}`, slot };
 }
 
-test('lease: a FULL run holds its slot while its gates run and removes it at exit, passed, failed or refused', () => {
+test('lease: a FULL run holds its slot while its gates run and removes it at exit, passed, failed or ended by a failed admission', () => {
   const dir = path.join(tmp('run-gates-leases-'), 'leases');
   const seen = path.join(tmp('run-gates-seen-'), 'seen');
   const l = leaser(dir);
@@ -462,9 +701,10 @@ test('lease: a FULL run holds its slot while its gates run and removes it at exi
   const fail = runCopy(["gate t always 'exit 1'"], ['--no-cache'], { admit: l.cmd, env });
   assert.equal(fail.status, 1, fail.stdout + fail.stderr);
   assert.ok(!fs.existsSync(l.slot), 'a failing run left its slot');
-  const refused = runCopy(["gate t always 'true'"], ['--no-cache'], { admit: leaser(dir, { code: 1 }).cmd, env });
-  assert.equal(refused.status, 97, refused.stdout + refused.stderr);
-  assert.ok(!fs.existsSync(l.slot), 'a refused run left its slot');
+  // exit 1 with no NOT ADMITTED line is no refusal: the admission command failed (99)
+  const failed = runCopy(["gate t always 'true'"], ['--no-cache'], { admit: leaser(dir, { code: 1 }).cmd, env });
+  assert.equal(failed.status, 99, failed.stdout + failed.stderr);
+  assert.ok(!fs.existsSync(l.slot), 'a run whose admission failed left its slot');
 });
 
 test('lease: a slot naming this run that admission never printed is removed; one naming another pid is left', () => {
@@ -1084,7 +1324,7 @@ test('watchdog: a run-gates killed with KILL (no trap runs) still has its gate s
   }
 });
 
-test('usage: a gate name registered twice, and a PRODUCT_PATHS or RECORDS that matches an empty path, exit 99 before anything runs', () => {
+test('usage: a gate name registered twice, and a PRODUCT_PATHS, RECORDS or DOCS_ONLY that matches an empty path or does not read, exit 99 before anything runs', () => {
   const h = counter();
   const twice = runCopy([h.gate('t'), h.gate('t')], ['--no-cache']);
   assert.equal(twice.status, 99, twice.stdout + twice.stderr);
@@ -1093,11 +1333,15 @@ test('usage: a gate name registered twice, and a PRODUCT_PATHS or RECORDS that m
     ['RECORDS', { RUN_GATES_RECORDS: '.*' }],
     ['RECORDS', { RUN_GATES_RECORDS: '(\\.state\\.md)?$' }],
     ['PRODUCT_PATHS', { RUN_GATES_PRODUCT_PATHS: 'x*' }],
+    ['DOCS_ONLY', { RUN_GATES_DOCS_ONLY: '.*' }],
   ]) {
     const r = runCopy([h.gate('t')], ['--no-cache'], { env });
     assert.equal(r.status, 99, `${JSON.stringify(env)}: ${r.stdout}${r.stderr}`);
     assert.match(r.stderr, new RegExp(`${name} matches an empty path, so every path`));
   }
+  const bad = runCopy([h.gate('t')], ['--no-cache'], { env: { RUN_GATES_DOCS_ONLY: '(' } });
+  assert.equal(bad.status, 99, bad.stdout + bad.stderr);
+  assert.match(bad.stderr, /DOCS_ONLY is not a valid extended regex/);
   assert.equal(h.n(), 0, 'a gate ran');
 });
 
@@ -1118,4 +1362,82 @@ test('paths: --snapshot decides on the commit: a product-only commit skips the p
   assert.equal(run.status, 0, run.stdout + run.stderr);
   assert.doesNotMatch(run.stdout, /^SKIP /m);
   assert.equal(h.n(), 1);
+});
+
+test('known reds and the flaky retry: one call is `run-counted.mjs` or `harness run run-counted`; two in any mix are two', () => {
+  const ONE = ['tests/a.test.mjs :: one'];
+  const once = (why, cmd, retried) => {
+    const f = flaky(ONE);
+    f.setFails(1);
+    const bin = tmp('run-gates-bin-');
+    // a stand-in `harness`: every call is one call of the stand-in run-counted
+    fs.writeFileSync(path.join(bin, 'harness'), `#!/bin/bash\nexec bash ${f.fake}\n`, { mode: 0o755 });
+    const r = runCopy([`gate_counted t always '^COUNTED node [1-9][0-9]* passed' '${cmd(f)}'`], ['--no-cache'], {
+      repo: flakyRepo(),
+      env: { ...FLAKY_ENV, PATH: `${bin}:${ENV.PATH}` },
+    });
+    assert.equal(f.n(), retried ? 2 : 1, `${why}: ${r.stdout}${r.stderr}`);
+    assert.equal(/flaky/.test(r.stdout), retried, `${why}: ${r.stdout}`);
+  };
+  once('harness run run-counted', () => 'harness run run-counted --kind node --min 1 -- node --test', true);
+  once('run-counted.mjs', (f) => `bash ${f.fake}`, true);
+  once('two harness run run-counted calls', () => 'harness run run-counted --kind node -- a && harness run run-counted --kind node -- b', false);
+  once('one of each', (f) => `harness run run-counted --kind node -- bash ${f.fake}`, false);
+});
+
+/** The rows in <cache>/runs.jsonl. */
+function runRows(cache) {
+  const file = path.join(cache, 'runs.jsonl');
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+}
+const ROW_KEYS = ['at', 'mode', 'top', 'tree', 'secs', 'passed', 'failed', 'skipped', 'known', 'budgetMin', 'breach'];
+
+test('run rows: a run past its budget prints BUDGET after the SUMMARY, exit unchanged, one row with breach true; a REUSED run adds none', () => {
+  const r = runCopy(["gate slow always 'sleep 2'", "gate bad always 'exit 1'"], [], { env: { RUN_GATES_BUDGET_FULL_MIN: '0.01' } });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const at = r.lines.findIndex((l) => l.startsWith('SUMMARY '));
+  assert.match(r.lines[at + 1] ?? '', /^BUDGET full \d+\.\d\d min over 0\.01 min$/, r.stdout);
+  const rows = runRows(r.cache);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(Object.keys(rows[0]), ROW_KEYS);
+  assert.match(rows[0].at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  assert.equal(rows[0].mode, 'full');
+  assert.equal(rows[0].top, r.repo);
+  assert.match(rows[0].tree, /^[0-9a-f]{40,64}$/);
+  assert.ok(rows[0].secs >= 2, JSON.stringify(rows[0]));
+  assert.deepEqual([rows[0].passed, rows[0].failed, rows[0].skipped, rows[0].known, rows[0].budgetMin, rows[0].breach], [1, 1, 0, 0, 0.01, true]);
+  // the BUDGET line is in the record: a REUSED run prints it again, and adds no row
+  const c = counter();
+  const slow = (body) => c.gate('t', 'always', `sleep 2; ${body}`);
+  const pass = runCopy([slow('')], [], { env: { RUN_GATES_BUDGET_FULL_MIN: '0.01' } });
+  assert.equal(pass.status, 0, pass.stdout + pass.stderr);
+  const again = runCopy([slow('')], [], { repo: pass.repo, cache: pass.cache, env: { RUN_GATES_BUDGET_FULL_MIN: '0.01' } });
+  assert.match(again.lines[0], REUSED_RX, again.stdout);
+  assert.match(again.lines.at(-1), /^BUDGET full \d+\.\d\d min over 0\.01 min$/, again.stdout);
+  assert.equal(runRows(pass.cache).length, 1, 'a REUSED run added a row');
+});
+
+test('run rows: a fast run prints no BUDGET line (breach false); scoped and snapshot rows carry their own budget; a light row has budgetMin null; no gate run, no row', () => {
+  const c = counter();
+  const fast = runCopy([c.gate()], ['--no-cache']);
+  assert.equal(fast.status, 0, fast.stdout + fast.stderr);
+  assert.doesNotMatch(fast.stdout, /^BUDGET /m);
+  const shared = { repo: fast.repo, cache: fast.cache };
+  runCopy([c.gate()], ['--since', 'HEAD', '--no-cache'], shared);
+  runCopy([c.gate()], ['--snapshot', '--no-cache'], shared);
+  gitOk(fast.repo, 'checkout', '-q', '-b', 'unit');
+  commitFile(fast.repo, '.agents/x.json', '{}\n');
+  const light = runCopy([c.gate(), c.gate('f', 'full')], ['--no-cache'], shared);
+  assert.equal(light.lines.at(-1), 'SUMMARY 1 passed, 0 failed, 1 skipped (light)', light.stdout);
+  // every gate skipped: none ran, no row
+  const skipped = runCopy([c.gate('f', 'full')], ['--no-cache'], shared);
+  assert.equal(skipped.lines.at(-1), 'SUMMARY 0 passed, 0 failed, 1 skipped (light)', skipped.stdout);
+  const rows = runRows(fast.cache).map((w) => [w.mode, w.budgetMin, w.breach, w.passed, w.skipped]);
+  assert.deepEqual(rows, [
+    ['full', 15, false, 1, 0],
+    ['scoped', 3, false, 1, 0],
+    ['snapshot', 15, false, 1, 0],
+    ['light', null, false, 1, 1],
+  ]);
 });

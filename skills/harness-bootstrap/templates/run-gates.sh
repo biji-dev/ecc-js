@@ -4,12 +4,13 @@
 #     format, exit status = number of failed gates, the --since scoped mode, the --snapshot
 #     commit mode, the result cache keyed by tree, the single-flight lock, the
 #     instant-failure note, the per-gate timeout, the admission step and its host lease, the
-#     executor refusal, the known-red baseline, the paths mode, the flaky retry and its register.
-# [B] binding, re-derived per project: the gate list between the harness:gates markers,
-#     the SCOPED_PATHS, SNAPSHOT_COPY, ADMIT, GATE_TIMEOUT, MAINLINE, PRODUCT_PATHS, RECORDS,
-#     RETRY_FLAKY, GATE_JOBS and SERIAL lines.
-#
-# Usage: bash scripts/run-gates.sh [--since <ref> | --snapshot] [--no-cache] | --list
+#     executor refusal, the known-red baseline, the paths mode, the light run, the flaky retry, the run rows.
+# [B] binding, re-derived per project: the gate list between the harness:gates markers and the [B]
+#     lines after it. With .agents/harness.json (or HARNESS_BINDINGS naming a file) the bound values
+#     and gate list replace this block's, through `harness bindings --sh run-gates`; the env still
+#     wins over both; a v13 copy without the file reads this block.
+# Usage: bash scripts/run-gates.sh [--since <ref> | --snapshot] [--no-cache] | --list | --help
+#   or, where the harness runtime is installed: harness gates [the same arguments].
 #   Invoke it with bash (`bash scripts/run-gates.sh`), not sh or dash: it uses arrays.
 #   (no args)        FULL run: every gate, on the working tree.
 #   --since <ref>    SCOPED run: skips `full` gates. The changed files are worked out
@@ -27,6 +28,7 @@
 #   --no-cache       run the gates even when a cached all-PASS result exists for this tree
 #                    (RUN_GATES_NO_CACHE=1 does the same). A passing run still refreshes the cache.
 #   --list           print "<name> <mode>" per gate and exit 0.
+#   --help           print the usage line on stdout and exit 0.
 #   With HARNESS_ROLE=executor (codex-run and claude-run set it for every run they start) a run
 #   with neither --since nor --list exits 99 before anything runs, saying on stderr: "run-gates:
 #   FULL is the session's, once at landing; an executor runs bash scripts/run-gates.sh --since
@@ -35,36 +37,64 @@
 #   the lock or a gate (and so does one promoted after a lock or machine wait), saying on stderr:
 #   "run-gates: PROMOTED to FULL by <path>, outside SCOPED_PATHS: FULL is the session's, once at
 #   landing; an executor stops and reports the path".
-#   A gate name registered twice, a PRODUCT_PATHS or RECORDS grep -E cannot read or that matches an
-#   empty path (so every path: '.*'), and a SERIAL name that is no gate exit 99 before anything runs.
+#   A gate name registered twice, a PRODUCT_PATHS, RECORDS, LIGHT_PATHS or DOCS_ONLY grep -E cannot read or that
+#   matches an empty path (so every path: '.*'), and a SERIAL name that is no gate exit 99 before
+#   anything runs.
+# Bindings: with HARNESS_BINDINGS naming a file (set, not empty, not off), or with it unset or empty and
+#   .agents/harness.json at the repo top, `harness bindings --sh run-gates <the [B] names>` runs once,
+#   in the repo top, before any value is used, and its output is read: a bound value replaces the [B]
+#   line's (a RUN_GATES_* env value still wins), and a bound gate list (HARNESS_GATES_BOUND=1) replaces
+#   the gates between the markers whole. No harness on PATH: "run-gates: .agents/harness.json is here
+#   but harness is not on PATH (run it as: harness gates)", exit 99. A non-zero exit of it: its stderr,
+#   then "run-gates: the bindings have problems (harness bindings --check)", exit 99: no gate runs on
+#   bindings the loader rejected. HARNESS_BINDINGS=off, or no such file: this file's own block.
 # Gates: `gate <name> <always|full|paths> '<command>'` passes when the command exits 0.
 #   `gate_counted <name> <always|full|paths> '<regex>' '<command>'` also needs the command's
 #   combined output, colour codes stripped, to match the extended regex, so a runner that
 #   ran zero tests (or skipped them all) and exited 0 is a FAIL, not a PASS. Run a test
-#   runner through scripts/run-counted.mjs: it reads the runner's own summary and prints
+#   runner through `harness run run-counted` (scripts/run-counted.mjs in a v13 copy without the
+#   runtime): it reads the runner's own summary and prints
 #   `COUNTED <kind> <n> passed (min <m>)` only when nothing failed, was skipped or went
 #   unrun, so the regex is '^COUNTED <kind> [1-9][0-9]* passed'.
-# Paths mode: a `paths` gate is for tests that read only the harness (or any part that is not the
-#   product), so a change that touches only the product need not run them. [B] PRODUCT_PATHS is an
+# Paths mode: a `paths` gate is for tests that read no product path (docs checks, the repository's
+#   own tooling), so a change that touches only the product need not run them. [B] PRODUCT_PATHS is an
 #   extended regex of the product's paths (env RUN_GATES_PRODUCT_PATHS overrides); empty = off, and a
 #   `paths` gate then runs as `full`. A FULL run prints
-#     SKIP <name> (no path outside PRODUCT_PATHS changed since <12-hex merge base>)
-#   only when the paths changed since merge-base(refs/heads/<MAINLINE>, HEAD) (committed, staged,
-#   unstaged and untracked; for --snapshot, the commit against merge-base(<MAINLINE>, <commit>)),
-#   minus .review-work/, the log dir and RECORDS, are not none and every one matches PRODUCT_PATHS. It
-#   runs the gate on the mainline's tip itself (HEAD there), with no mainline or no merge base, with
-#   nothing changed and when a git command fails. A scoped run runs it when a changed path is outside
-#   PRODUCT_PATHS, and prints the SKIP line with the --since commit otherwise (nothing changed too).
+#     SKIP <name> (no path outside PRODUCT_PATHS changed since <12-hex R>)
+#   only when the paths changed since the reference commit R (committed, staged, unstaged and
+#   untracked; for --snapshot, the commit against R), minus .review-work/, the log dir and RECORDS,
+#   are not none and every one matches PRODUCT_PATHS. R is merge-base(refs/heads/<MAINLINE>, HEAD) (for
+#   --snapshot, merge-base(<MAINLINE>, <commit>)); on the mainline's tip itself (HEAD there) it is
+#   HEAD^1 when HEAD is a merge commit (what the merge brought) and the mainline's reflog says HEAD^1
+#   was its previous tip (refs/heads/<MAINLINE>@{1}), else none: a fast-forward onto a branch that
+#   merged the mainline, or no such reflog entry (fresh clone, CI, core.logAllRefUpdates false), has
+#   no R. It runs the gate with no R (no mainline, no merge base, the tip of a commit that is no merge
+#   or whose HEAD^1 the reflog does not name), with nothing changed and when a git command fails. A scoped run runs it when a changed path is outside PRODUCT_PATHS, and prints
+#   the SKIP line with the --since commit otherwise (nothing changed too).
 #   The run-or-skip decision joins the cache variant, so a skipped run never answers one that runs it.
+# Light run: a FULL run without --since (a --since run promoted to FULL never is) is light when the paths changed since R,
+#   as above but with RECORDS kept, are not none and each matches [B] LIGHT_PATHS (an extended regex,
+#   env RUN_GATES_LIGHT_PATHS overrides; empty = off: never light), RECORDS or DOCS_ONLY (each only
+#   when not empty). A light run runs the `always` gates and prints, for each `full` and `paths` gate,
+#     SKIP <name> (light: only docs, records or harness paths changed since <12-hex R>)
+#   and ends its SUMMARY with (light). Its gates still see RUN_GATES_MODE=full; it never records the
+#   known-red baseline. It is cached under a mode of its own (light:<R>; snapshot-light:<R> for
+#   --snapshot), so a light record never answers a FULL run, nor the reverse; but before it runs, a
+#   record of the FULL run of its key (the same reuse, docs-only included) answers it with REUSED.
+#   A --no-ff merge onto an unmoved mainline has its branch's tree and, by R = HEAD^1 (the mainline's
+#   reflog says HEAD^1 was its previous tip), its branch's variant (full, a paths skip or light), so
+#   the mainline's run after the merge prints REUSED; with no such reflog entry it runs FULL.
 # Output: one line per gate, in registration order, then a SUMMARY line:
 #   PASS <name> <secs>s <logpath> | FAIL <name> <secs>s <logpath> (exit <n>)
 #   | FAIL <name> <secs>s <logpath> (no count line matched)
 #   | FAIL <name> <secs>s <logpath> (timeout after <n>s) | SKIP <name> (full only)
 #   | SKIP <name> (no path outside PRODUCT_PATHS changed since <12-hex commit>)
+#   | SKIP <name> (light: only docs, records or harness paths changed since <12-hex commit>)
 #   | KNOWN <name> <secs>s <logpath> (<n> failing test(s) in the <mainline> baseline, their files untouched)
 #   | PASS <name> <secs>s <retry logpath> (flaky: <id>[; <id>...], retried)
-#   SUMMARY <p> passed, <f> failed, <s> skipped[, <k> known] (<full|scoped>)
-#   A refused admission prints "NOT ADMITTED (exit <n>)" instead and exits 97: no gate ran, no SUMMARY.
+#   SUMMARY <p> passed, <f> failed, <s> skipped[, <k> known] (<full|scoped|light>)
+#   [BUDGET <full|light|scoped|snapshot> <m> min over <budget> min]          (see Budgets)
+#   A refused admission prints "run-gates: requeued (<reason>)" on stderr and is run again (see Admission).
 #   A FAIL in under RUN_GATES_INSTANT_SECS seconds (default 10) ends with
 #   " (instant: if the log shows no real failure, check the command/env before re-running)":
 #   a gate that dies at once is often the command or the environment, not the code (a
@@ -99,10 +129,24 @@
 #   that did not change since it (committed, uncommitted or untracked; no mainline or no merge base:
 #   no retry) and that holds the test's title, as for a known red. A red the branch causes in a test
 #   file it did not touch is retried too: a second fail prints FAIL; a pass is a flake in the register.
+#   The retry's gate sees RUN_COUNTED_ONLY=<the absolute path of $LOG/<name>.only>, the failing tests'
+#   files (each id's part before ` :: `, each once, sorted), a line each; the first run never sees it.
+#   The retry so runs only the failing files when run-counted can narrow the runner's command
+#   (`run-counted: narrowed to <n> file(s)` in the retry log), else the whole command (`run-counted:
+#   cannot narrow (<why>); the whole command runs`).
 #   A pass on the retry prints the flaky PASS line above, with the retry's log and both runs' time,
 #   appends {"at","gate","ids","tree","top"} as one JSON line to <cache dir>/flakes.jsonl (shared by
 #   every worktree) and counts as a PASS, so the run can be cached. A second fail prints FAIL, as the
 #   first would have.
+# Budgets and run rows: after the SUMMARY of a run that ran at least one gate (never REUSED, never
+#   --list), one JSON line {"at","mode","top","tree","secs","passed","failed","skipped","known",
+#   "budgetMin","breach"} is appended to <cache dir>/runs.jsonl (no cache dir: none; a write error is
+#   one stderr line): mode full|light|scoped|snapshot, tree the cache key or null, secs the wall
+#   seconds from the first gate's start to the SUMMARY, budgetMin [B] BUDGET_FULL_MIN (full and
+#   snapshot; env RUN_GATES_BUDGET_FULL_MIN overrides) or BUDGET_SCOPED_MIN (scoped; env
+#   RUN_GATES_BUDGET_SCOPED_MIN overrides), decimal minutes allowed, null for light, and breach
+#   secs > budgetMin*60. A breach also prints "BUDGET <mode> <secs/60, 2 decimals> min over <budget>
+#   min" after the SUMMARY (in the record, so a REUSED run prints it again). The exit is unchanged.
 # Timeout: each gate runs in a process group of its own (set -m around its launch; the group id is
 #   its pid). Past GATE_TIMEOUT seconds ([B], default 3600; env RUN_GATES_GATE_TIMEOUT overrides,
 #   0 = no limit) the group gets TERM, then KILL 10 s later, and the gate is a FAIL ending
@@ -111,7 +155,11 @@
 #   gate's group the same way before the EXIT cleanup (snapshot, lock). With no group (set -m made
 #   none) the signals go to the gate's pid alone, never to run-gates' own group. A run-gates killed
 #   with KILL runs no trap: each gate's watchdog sees it gone within a second and stops the gate's
-#   group the same way (GATE_TIMEOUT 0 starts no watchdog, so nothing does).
+#   group the same way (with GATE_TIMEOUT 0 and the heartbeat off no watchdog starts, so nothing does).
+# Heartbeat: while a gate runs, every RUN_GATES_HEARTBEAT_SECS seconds (default 300; 0 = off; not a
+#   number: 300) its watchdog writes "HEARTBEAT <gate> <m> min" (m = whole minutes since the gate
+#   started) to run-gates' own stderr: never the gate's log, a result line or a record. The watchdog
+#   runs when the timeout or the heartbeat is on; with parallel gates each running gate beats on its own.
 # Parallel gates: [B] GATE_JOBS (env RUN_GATES_GATE_JOBS overrides; default 1 = one gate at a time,
 #   in the run-gates shell) gates run at once, each in a background worker of its own with its own
 #   process group, watchdog, log and retry. The result lines still print in registration order, each
@@ -126,7 +174,8 @@
 #   <repo top>` runs ([B] ADMIT, scripts/lib/admission.mjs: memory, disk, load and the host lease, one of
 #   LEASE_SLOTS slot files in ~/.harness/leases, HARNESS_LEASE_DIR overrides, printed `LEASE <path>`;
 #   with every slot held by a live run it waits as for memory). The EXIT trap removes the slot (the one
-#   printed and any naming this pid), and a run a wait turns scoped removes it then: a scoped run never
+#   printed and any naming this pid) and the queue tickets naming this pid (<lease dir>/queue/*-<pid>:
+#   an admission KILLed meanwhile leaves none), and a run a wait turns scoped removes it then: a scoped run never
 #   holds one; a slot whose run died is taken over by the next. A run that then waits for this
 #   worktree's lock keeps its slot through the wait, so a FULL run in another worktree may wait on
 #   "lease held" meanwhile: the slots bound FULL runs admitted, not only those running gates. Its
@@ -137,23 +186,36 @@
 #   ADMIT's node, not only the bash wrapping it), or the admission's pid alone when set -m made no
 #   group, the group and the pid are checked every 0.1 s and get KILL when either is still there
 #   after 100 sleeps, only then is the admission reaped, and what it printed (the CLI's closing pair
-#   included) is passed through. A non-zero exit prints "NOT ADMITTED (exit <n>)" and exits 97. After
-#   a wait the changed files, the mode, the variant and the tree are worked out again and the cache
-#   is read again, as after a lock wait. A cache hit never runs it. After a lock wait that is not a
-#   cache hit, a FULL run runs it once more, given `--wait 0 --holder <pid> --top <repo top>`, while it holds the
-#   lock: the machine may have gone short meanwhile; a refusal exits 97 (the EXIT trap releases the
-#   lock); it never waits for the machine holding the lock. So an ADMIT override must not fix its
-#   own --wait (the CLI refuses a repeated flag: exit 2, so 97).
+#   included) is passed through. Its exit: 0 goes on. A non-zero exit whose output holds a
+#   `NOT ADMITTED <reason>` line (a refusal at a --wait bound: an install's own in ADMIT, or the
+#   re-check below) requeues in-process: the slot is released, "run-gates: requeued (<reason>)" goes
+#   to stderr (<reason> up to `; free:`) and admission runs again, until admitted; 97 is not used.
+#   A requeue (this one, and the in-lock re-check's below) waits RUN_GATES_REQUEUE_SECS seconds
+#   (default 30; 0 = no pause; not a number: 30) before admission runs again.
+#   Exit 130 or 143 (the CLI's 128 + SIGINT or SIGTERM: interrupted) ends the run as INT does: exit
+#   130, the EXIT trap releasing the lock, the lease and the snapshot. Any other non-zero exit (a
+#   broken ADMIT: usage 2, a missing script) prints "run-gates: the admission command failed (exit
+#   <n>): <ADMIT>" on stderr and exits 99: fail closed, never a loop. After a wait or a requeue the
+#   changed files, the mode, the variant and the tree are worked out again and the cache is read
+#   again, as after a lock wait. A cache hit never runs it. After a lock wait that is not a cache
+#   hit, a FULL run runs it once more, given `--wait 0 --holder <pid> --top <repo top>`, while it holds the
+#   lock: the machine may have gone short meanwhile; a refusal releases the lock and the slot, prints
+#   the requeued line, waits RUN_GATES_REQUEUE_SECS as above, runs admission again (with no bound of
+#   its own: it waits in the host queue)
+#   and goes back to the lock and these checks; it never waits for the machine holding the lock. So
+#   an ADMIT override must not fix its own --wait (the CLI refuses a repeated flag: usage exit 2, so
+#   run-gates exits 99).
 # Reuse: the working tree (tracked, staged, unstaged and untracked files, minus
 #   .review-work/, the log dir and every path RECORDS matches) is hashed with `git write-tree` into a
 #   temporary index; the real index is never touched. [B] RECORDS (an extended regex, env
 #   RUN_GATES_RECORDS overrides, empty = off) names the run's own records, the state files and step
 #   ledgers a land commit adds: they leave the key, the scoped changed list and the paths diff, so the
-#   land commit and the merge after a FULL run print REUSED (not the run on the mainline after the
-#   merge when a `paths` gate skipped on the branch: the mainline's tip runs it, another variant, and
-#   every gate runs). Bind it only to files no gate's result depends on (the agent-docs gate's
-#   state-file budget only warns). A run with every gate PASS is recorded under that tree,
-#   the mode (full or scoped:<since-sha>), the bound gate list, the KEY_EXTRA output and
+#   land commit and the merge after a FULL run print REUSED (the run on the mainline after a --no-ff
+#   merge onto an unmoved mainline too: R = HEAD^1 there when the mainline's reflog says HEAD^1 was
+#   its previous tip, see Light run). Bind it only to files no
+#   gate's result depends on (the agent-docs gate's state-file budget only warns). A run with every
+#   gate PASS is recorded under that tree,
+#   the mode (full, light:<R> or scoped:<since-sha>), the bound gate list, the KEY_EXTRA output and
 #   NODE_OPTIONS (hashed, never stored; unset = empty: it changes what every node child runs).
 #   The next run for the same tree, mode, gates, extra and NODE_OPTIONS prints, instead of
 #   running anything:
@@ -170,7 +232,8 @@
 #   one only in matching paths then reuses the newest such record with the first line
 #   "REUSED <tree> docs-only change since <time of the original run>". Bind it only when no
 #   gate reads the matched paths: a gate that reads .md files (a docs linter, an agent-doc
-#   check, a grep over README.md) would be answered by a stale PASS.
+#   check, a grep over README.md) would be answered by a stale PASS. A DOCS_ONLY that matches
+#   an empty path ('.*') or does not read is a usage error (exit 99), as for PRODUCT_PATHS.
 #   [B] The key covers tracked, staged, unstaged and untracked-not-ignored files; ignored
 #   inputs (node_modules, .env, build output) and refs are NOT in it unless KEY_EXTRA names
 #   them. KEY_EXTRA is a shell command whose stdout is hashed into the key (env
@@ -192,9 +255,10 @@
 #   the new mode's lock (waiting as usual), then makes these checks again. A lock whose pid is dead
 #   is taken over (only while it still names that pid); a lock is removed only by its owner;
 #   after the wait limit the run goes ahead without the lock.
-# Exit status = number of FAIL lines (capped at 98; KNOWN lines do not count); 97 = not admitted (no SUMMARY line);
-#   99 = usage error (including no gates bound, a refused --snapshot, a snapshot that could
-#   not be built and a FULL run under HARNESS_ROLE=executor, a promoted one included).
+# Exit status = number of FAIL lines, 98 for 97 or more (KNOWN lines do not count); 97 is not used (a
+#   refused admission requeues in-process); 99 = usage error (including no gates bound, a refused --snapshot,
+#   a snapshot that could not be built, a failed admission command and a FULL run under
+#   HARNESS_ROLE=executor, a promoted one included); 130 = INT, or an admission ended by a signal.
 # Known limits: a gate's child that starts its own session (setsid, a daemon) outlives the gate:
 #   the gate must stop what it starts. --snapshot does not see an edit to a file whose index entry
 #   has the skip-worktree bit (git status hides it): a sparse checkout sets that bit on every file
@@ -208,10 +272,12 @@
 #      common dir, which worktrees of one repository share). RUN_GATES_NO_CACHE,
 #      RUN_GATES_DOCS_ONLY, RUN_GATES_KEY_EXTRA, RUN_GATES_LOCK_WAIT, RUN_GATES_LOCK_POLL,
 #      RUN_GATES_INSTANT_SECS: above. RUN_GATES_ADMIT overrides ADMIT (empty = no admission).
-#      RUN_GATES_GATE_TIMEOUT overrides GATE_TIMEOUT (seconds; 0 = no limit).
+#      RUN_GATES_GATE_TIMEOUT overrides GATE_TIMEOUT (seconds; 0 = no limit). RUN_GATES_HEARTBEAT_SECS:
+#      see Heartbeat. RUN_GATES_REQUEUE_SECS: see Admission.
 #      RUN_GATES_MAINLINE overrides MAINLINE (empty = no known-red baseline, no paths skip and no
 #      flaky retry). RUN_GATES_PRODUCT_PATHS, RUN_GATES_RECORDS, RUN_GATES_RETRY_FLAKY,
-#      RUN_GATES_GATE_JOBS, RUN_GATES_SERIAL: above.
+#      RUN_GATES_GATE_JOBS, RUN_GATES_SERIAL, RUN_GATES_LIGHT_PATHS, RUN_GATES_BUDGET_FULL_MIN,
+#      RUN_GATES_BUDGET_SCOPED_MIN: above. HARNESS_BINDINGS: see Bindings.
 #      HARNESS_ROLE=executor refuses a FULL run, a promoted one included (see Usage).
 
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -221,23 +287,38 @@ fi
 
 set -u
 
+USAGE_LINE="usage: run-gates.sh [--since <ref> | --snapshot] [--no-cache] | --list | --help"
 usage() {
   echo "run-gates: $1" >&2
-  echo "usage: run-gates.sh [--since <ref> | --snapshot] [--no-cache] | --list" >&2
+  echo "$USAGE_LINE" >&2
   exit 99
 }
+
+# The helpers this script starts are found from its own directory first: the runtime keeps
+# templates/scripts/ beside templates/run-gates.sh, a v13 copy keeps scripts/lib/ beside
+# scripts/run-gates.sh; else the repository's scripts/lib/ (the ADMIT default below).
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)
+if [ -n "$HERE" ] && [ -f "$HERE/scripts/lib/admission.mjs" ]; then
+  ADMIT_DEFAULT="node $(printf '%q' "$HERE/scripts/lib/admission.mjs")"
+elif [ -n "$HERE" ] && [ -f "$HERE/lib/admission.mjs" ]; then
+  ADMIT_DEFAULT="node $(printf '%q' "$HERE/lib/admission.mjs")"
+else
+  ADMIT_DEFAULT='node scripts/lib/admission.mjs'
+fi
 
 GATE_NAMES=()
 GATE_MODES=()
 GATE_CMDS=()
 GATE_RXS=()
 # A gate's log, timeout mark and retry log are named after it, so a name is registered once.
+# shellcheck disable=SC2329 # called from the gates block, an eval or a trap
 new_gate_name() {
   local gn
   [ "${#GATE_NAMES[@]}" -gt 0 ] || return 0
   for gn in "${GATE_NAMES[@]}"; do [ "$gn" != "$1" ] || usage "gate '$1' is registered twice"; done
 }
 # gate <name> <always|full|paths> '<command>' only registers; the runner executes after the block.
+# shellcheck disable=SC2329 # called from the gates block, an eval or a trap
 gate() {
   [ "$#" -eq 3 ] && [ -n "$3" ] || usage "gate '${1:-}': expected exactly: gate <name> <always|full|paths> '<command>' (quote the command, and do not leave it empty)"
   case "${2:-}" in
@@ -252,7 +333,8 @@ gate() {
 }
 # gate_counted <name> <always|full|paths> '<regex>' '<command>' registers a gate that passes only when
 # the command exits 0 AND its combined output, colour stripped, matches the extended regex
-# (with scripts/run-counted.mjs as the command: '^COUNTED vitest [1-9][0-9]* passed').
+# (with `harness run run-counted` as the command: '^COUNTED vitest [1-9][0-9]* passed').
+# shellcheck disable=SC2329 # called from the gates block, an eval or a trap
 gate_counted() {
   [ "$#" -eq 4 ] && [ -n "$3" ] && [ -n "$4" ] || usage "gate '${1:-}': expected exactly: gate_counted <name> <always|full|paths> '<regex>' '<command>' (quote both, and do not leave either empty)"
   case "${2:-}" in
@@ -279,11 +361,12 @@ gate_counted() {
 # A runner's own cache (turbo, nx) only hides a stale result, as run-gates already reuses by tree: turbo run <task> --force, nx run-many … --skip-nx-cache.
 # A test gate counts what ran: run-counted fails on a skip, a filter that matched nothing or a
 # pass count under the floor (--min: today's count; it prints the raise when the count grows).
-# gate_counted test always '^COUNTED vitest [1-9][0-9]* passed' 'node scripts/run-counted.mjs --kind vitest --min 1 -- npx vitest run'
-# the harness's own tests skip a FULL run whose every change is in PRODUCT_PATHS (see Paths mode)
-# gate_counted harness paths '^COUNTED node [1-9][0-9]* passed' 'node scripts/run-counted.mjs --kind node --min 1 -- node --test --test-reporter=tap scripts/lib/*.test.mjs'
+# A v13 copy without the harness runtime keeps `node scripts/run-counted.mjs` in place of `harness run run-counted`.
+# gate_counted test always '^COUNTED vitest [1-9][0-9]* passed' 'harness run run-counted --kind vitest --min 1 -- npx vitest run'
+# the harness's own tests run with the runtime, never as a product gate
+# gate_counted docs paths '^COUNTED node [1-9][0-9]* passed' 'harness run run-counted --kind node --min 1 -- node --test --test-reporter=tap tests/docs/*.test.mjs'
 # a scoped run may run only the tests related to the changed files (vitest related, jest --findRelatedTests)
-# gate_counted test always '^COUNTED vitest [1-9][0-9]* passed' 'if [ "$RUN_GATES_MODE" = scoped ]; then node scripts/run-counted.mjs --kind vitest --min 1 -- npx vitest related --run $(cat "$RUN_GATES_CHANGED_FILE"); else node scripts/run-counted.mjs --kind vitest --min 1 -- npx vitest run; fi'
+# gate_counted test always '^COUNTED vitest [1-9][0-9]* passed' 'if [ "$RUN_GATES_MODE" = scoped ]; then harness run run-counted --kind vitest --min 1 -- npx vitest related --run $(cat "$RUN_GATES_CHANGED_FILE"); else harness run run-counted --kind vitest --min 1 -- npx vitest run; fi'
 # <<< harness:gates
 
 # [B] extended regex for the paths a scoped run may cover; a change outside it runs FULL.
@@ -298,7 +381,9 @@ KEY_EXTRA=''
 # A name with no glob character that is missing is a usage error.
 SNAPSHOT_COPY='node_modules .env*'
 # [B] admission: the command run before a FULL run's gates (see Admission above), given --top <repo
-# top>; a non-zero exit refuses the run (97). Its floors are the [B] block of scripts/lib/admission-core.mjs.
+# top>; a refusal requeues the run (see Admission above). Its floors are the [B] block of scripts/lib/admission-core.mjs.
+# This value means the admission.mjs beside this script (see HERE above) when there is one, else the
+# repository's scripts/lib/admission.mjs; any other value runs as it is; empty = no admission.
 ADMIT='node scripts/lib/admission.mjs'
 # [B] seconds a gate may run before its process group is stopped (see Timeout above); 0 = no limit.
 GATE_TIMEOUT=3600
@@ -315,6 +400,12 @@ RETRY_FLAKY=1
 GATE_JOBS=1
 # [B] gates, space-separated, that run alone when GATE_JOBS is above 1.
 SERIAL=''
+# [B] the light run: extended regex of paths no `full` or `paths` gate reads (see Light run above); empty = off.
+LIGHT_PATHS='(^|/)[^/]+\.(state\.md|steps\.jsonl)$|^\.agents/|^\.githooks/|^\.claude/|^\.codex/|^\.zcode/|^docs/harness/'
+# [B] minutes a FULL (or --snapshot) run may take before it prints a BUDGET line (see Budgets above).
+BUDGET_FULL_MIN=15
+# [B] minutes a scoped run may take before it prints a BUDGET line.
+BUDGET_SCOPED_MIN=3
 
 SINCE=""
 LIST=0
@@ -340,6 +431,10 @@ while [ $# -gt 0 ]; do
       LIST=1
       shift
       ;;
+    --help | -h)
+      echo "$USAGE_LINE"
+      exit 0
+      ;;
     *) usage "unknown argument: $1" ;;
   esac
 done
@@ -350,11 +445,39 @@ if [ "${HARNESS_ROLE:-}" = executor ] && [ "$LIST" -eq 0 ] && { [ -z "$SINCE" ] 
   exit 99
 fi
 
-[ "${#GATE_NAMES[@]}" -gt 0 ] || usage "no gates bound - edit the [B] block between the harness:gates markers"
-[ "$SNAPSHOT" -eq 0 ] || [ -z "$SINCE" ] || usage "--snapshot is a FULL run on the commit; it does not take --since"
-
 TOP=$(git rev-parse --show-toplevel 2>/dev/null) || usage "not inside a git repository"
 cd "$TOP" || usage "cannot enter $TOP"
+
+# The bindings (see Bindings above): read once, here in the top, before any [B] value is used; the
+# RUN_GATES_* env lines below still win over them.
+BIND_READ=0
+case "${HARNESS_BINDINGS:-}" in
+  off) ;;
+  '') [ ! -f "$TOP/.agents/harness.json" ] || BIND_READ=1 ;;
+  *) BIND_READ=1 ;;
+esac
+if [ "$BIND_READ" -eq 1 ]; then
+  command -v harness >/dev/null 2>&1 || usage ".agents/harness.json is here but harness is not on PATH (run it as: harness gates)"
+  bind_rc=0
+  BOUND=$(harness bindings --sh run-gates SCOPED_PATHS DOCS_ONLY KEY_EXTRA SNAPSHOT_COPY ADMIT GATE_TIMEOUT MAINLINE PRODUCT_PATHS RECORDS RETRY_FLAKY GATE_JOBS SERIAL LIGHT_PATHS BUDGET_FULL_MIN BUDGET_SCOPED_MIN </dev/null) || bind_rc=$?
+  if [ "$bind_rc" -ne 0 ]; then
+    echo "run-gates: the bindings have problems (harness bindings --check)" >&2
+    exit 99
+  fi
+  # a bound gate list replaces the inline one whole; gate and gate_counted check each bound line again
+  if printf '%s\n' "$BOUND" | grep -qx 'HARNESS_GATES_BOUND=1'; then
+    GATE_NAMES=()
+    GATE_MODES=()
+    GATE_CMDS=()
+    GATE_RXS=()
+  fi
+  eval "$BOUND"
+fi
+# The [B] ADMIT literal (inline or bound) is the admission.mjs beside this script; any other value runs as it is.
+[ "$ADMIT" != 'node scripts/lib/admission.mjs' ] || ADMIT=$ADMIT_DEFAULT
+
+[ "${#GATE_NAMES[@]}" -gt 0 ] || usage "no gates bound - edit the [B] block between the harness:gates markers"
+[ "$SNAPSHOT" -eq 0 ] || [ -z "$SINCE" ] || usage "--snapshot is a FULL run on the commit; it does not take --since"
 
 if [ "$LIST" -eq 1 ]; then
   i=0
@@ -391,15 +514,28 @@ DOCS_RX="${RUN_GATES_DOCS_ONLY-$DOCS_ONLY}"
 KEY_EXTRA_CMD="${RUN_GATES_KEY_EXTRA-$KEY_EXTRA}"
 ADMIT_CMD="${RUN_GATES_ADMIT-$ADMIT}"
 GATE_TIMEOUT_S=$(num_or "${RUN_GATES_GATE_TIMEOUT:-}" "$(num_or "$GATE_TIMEOUT" 3600)")
+HEARTBEAT_S=$(num_or "${RUN_GATES_HEARTBEAT_SECS:-}" 300)
+REQUEUE_S=$(num_or "${RUN_GATES_REQUEUE_SECS:-}" 30)
 MAINLINE_B="${RUN_GATES_MAINLINE-$MAINLINE}"
 PRODUCT_RX="${RUN_GATES_PRODUCT_PATHS-$PRODUCT_PATHS}"
 RECORDS_RX="${RUN_GATES_RECORDS-$RECORDS}"
+LIGHT_RX="${RUN_GATES_LIGHT_PATHS-$LIGHT_PATHS}"
+# Non-negative decimal minutes from an env value, else the default ($1 = value, $2 = default).
+min_or() {
+  case "$1" in
+    '' | .* | *. | *[!0-9.]* | *.*.*) echo "$2" ;;
+    *) awk -v m="$1" 'BEGIN { print m + 0 }' ;;
+  esac
+}
+BUDGET_FULL=$(min_or "${RUN_GATES_BUDGET_FULL_MIN:-}" "$(min_or "$BUDGET_FULL_MIN" 15)")
+BUDGET_SCOPED=$(min_or "${RUN_GATES_BUDGET_SCOPED_MIN:-}" "$(min_or "$BUDGET_SCOPED_MIN" 3)")
 RETRY_ON=0
 [ "${RUN_GATES_RETRY_FLAKY-$RETRY_FLAKY}" = 1 ] && RETRY_ON=1
 # A pattern grep -E cannot read would match nothing: a paths gate would always run (safe), but the
 # records would silently stay in the key. One that matches an empty line ('.*', 'x?$') matches every
-# path: every tree would hash alike, every paths gate would skip. Both are usage errors instead.
-for rx_pair in "PRODUCT_PATHS:$PRODUCT_RX" "RECORDS:$RECORDS_RX"; do
+# path: every tree would hash alike, every paths gate would skip, every run would be light, every
+# change would be docs-only. Both are usage errors instead.
+for rx_pair in "PRODUCT_PATHS:$PRODUCT_RX" "RECORDS:$RECORDS_RX" "LIGHT_PATHS:$LIGHT_RX" "DOCS_ONLY:$DOCS_RX"; do
   rx_val=${rx_pair#*:}
   [ -n "$rx_val" ] || continue
   rx_rc=0
@@ -467,7 +603,7 @@ compute_scope() {
   if [ -z "$CHANGED" ]; then
     NOTE="SCOPED: nothing changed since $SINCE"
   else
-    outside=$(printf '%s\n' "$CHANGED" | grep -vE "$SCOPED_PATHS" | head -n 1)
+    outside=$(printf '%s\n' "$CHANGED" | grep -vE -- "$SCOPED_PATHS" | head -n 1)
     if [ -n "$outside" ]; then
       NOTE="PROMOTED to FULL: $outside"
       MODE=full
@@ -509,37 +645,83 @@ if [ "$SNAPSHOT" -eq 1 ]; then
   shopt -u nullglob
 fi
 
-# Sets PATHS_DECISION (off | run | skip) and PATHS_BASE, the commit a skip is measured from (see Paths
-# mode in the header). Every case it cannot decide, a failing git command included, is run. Called
-# from compute_variant (the decision joins the cache variant) and once more right before the gates.
+# Sets REF_R, the reference commit of a FULL run (see Paths mode and Light run in the header), and
+# REF_LIST, the paths changed since it (committed, staged, unstaged and untracked; for --snapshot the
+# commit against it), minus .review-work/ and the log dir, RECORDS kept. 1 = no R: no mainline, no
+# merge base, the mainline's tip on a commit that is no merge or whose HEAD^1 is not the mainline's
+# previous tip by its reflog (refs/heads/<MAINLINE>@{1}; none: fresh clone, CI, core.logAllRefUpdates
+# false), or a failing git command.
+REF_R=""
+REF_LIST=""
+compute_ref() {
+  local tip head r p d1 d2
+  REF_R=""
+  REF_LIST=""
+  [ -n "$MAINLINE_B" ] || return 1
+  tip=$(git rev-parse -q --verify "refs/heads/$MAINLINE_B^{commit}" 2>/dev/null) || return 1
+  if [ "$SNAPSHOT" -eq 1 ]; then head=$SNAP_COMMIT; else head=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || return 1; fi
+  [ -n "$head" ] || return 1
+  if [ "$head" = "$tip" ]; then
+    # the mainline's tip itself: what its merge brought (the first parent), only when the mainline's
+    # reflog says that first parent was its previous tip; else every gate runs
+    git rev-parse -q --verify "$head^2^{commit}" >/dev/null 2>&1 || return 1
+    r=$(git rev-parse -q --verify "$head^1^{commit}" 2>/dev/null) || return 1
+    p=$(git rev-parse -q --verify "refs/heads/$MAINLINE_B@{1}^{commit}" 2>/dev/null) || return 1
+    [ "$p" = "$r" ] || return 1
+  else
+    r=$(git merge-base "$tip" "$head" 2>/dev/null) || return 1
+  fi
+  [ -n "$r" ] || return 1
+  if [ "$SNAPSHOT" -eq 1 ]; then
+    d1=$(git -c core.quotePath=false diff --name-only --no-renames "$r" "$head" --) || return 1
+    d2=""
+  else
+    d1=$(git -c core.quotePath=false diff --name-only --no-renames "$r" --) || return 1
+    d2=$(git -c core.quotePath=false ls-files --others --exclude-standard) || return 1
+  fi
+  REF_R=$r
+  REF_LIST=$(printf '%s\n%s\n' "$d1" "$d2" | filter_changed | sort -u)
+}
+
+# Reads paths on stdin; prints those the extended regex $1 does not match. 1 = grep failed.
+drop_rx() {
+  local rc=0
+  grep -vE -- "$1" || rc=$?
+  [ "$rc" -le 1 ]
+}
+
+# Sets LIGHT (1 = a light run, see Light run in the header) from REF_R and REF_LIST, and
+# PATHS_DECISION (off | run | skip) and PATHS_BASE, the commit a skip is measured from (see Paths
+# mode in the header). Every case it cannot decide, a failing git command included, is run (and
+# not light). Called from compute_variant (both join the cache variant) and once more right before
+# the gates.
 PATHS_DECISION=off
 PATHS_BASE=""
+LIGHT=0
 compute_paths() {
-  local tip head mb d1 d2 list
+  local mb list rest
   PATHS_DECISION=off
   PATHS_BASE=""
+  LIGHT=0
+  REF_R=""
+  REF_LIST=""
+  if [ "$MODE" = full ] && compute_ref && [ "$SCOPED_REQ" -eq 0 ] && [ -n "$LIGHT_RX" ] && [ -n "$REF_LIST" ]; then
+    if rest=$(printf '%s\n' "$REF_LIST" | drop_rx "$LIGHT_RX"); then
+      [ -z "$rest" ] || [ -z "$RECORDS_RX" ] || rest=$(printf '%s\n' "$rest" | drop_rx "$RECORDS_RX") || rest=x
+      [ -z "$rest" ] || [ -z "$DOCS_RX" ] || rest=$(printf '%s\n' "$rest" | drop_rx "$DOCS_RX") || rest=x
+      [ -n "$rest" ] || LIGHT=1
+    fi
+  fi
   [ "$HAS_PATHS" -eq 1 ] && [ -n "$PRODUCT_RX" ] || return 0
   PATHS_DECISION=run
   if [ "$MODE" = scoped ]; then
     mb=$(git rev-parse --verify --quiet "$SINCE^{commit}") || return 0
     list=$CHANGED
   else
-    [ -n "$MAINLINE_B" ] || return 0
-    tip=$(git rev-parse -q --verify "refs/heads/$MAINLINE_B^{commit}" 2>/dev/null) || return 0
-    if [ "$SNAPSHOT" -eq 1 ]; then head=$SNAP_COMMIT; else head=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null) || return 0; fi
-    # the mainline's tip itself always runs every gate
-    [ -n "$head" ] && [ "$head" != "$tip" ] || return 0
-    mb=$(git merge-base "$tip" "$head" 2>/dev/null) || return 0
-    [ -n "$mb" ] || return 0
-    if [ "$SNAPSHOT" -eq 1 ]; then
-      d1=$(git -c core.quotePath=false diff --name-only --no-renames "$mb" "$head" --) || return 0
-      d2=""
-    else
-      d1=$(git -c core.quotePath=false diff --name-only --no-renames "$mb" --) || return 0
-      d2=$(git -c core.quotePath=false ls-files --others --exclude-standard) || return 0
-    fi
-    list=$(printf '%s\n%s\n' "$d1" "$d2" | filter_changed | drop_records | sort -u)
-    # nothing changed since the merge base: run
+    [ -n "$REF_R" ] || return 0
+    mb=$REF_R
+    list=$(printf '%s\n' "$REF_LIST" | drop_records)
+    # nothing changed since R: run
     [ -n "$list" ] || return 0
   fi
   PATHS_BASE=$mb
@@ -575,6 +757,7 @@ release_lock() {
 }
 # Removes this run's snapshot: only the temp dir it made. --force because the copied entries
 # are untracked there; nothing in a snapshot is anyone's work.
+# shellcheck disable=SC2329 # called from the gates block, an eval or a trap
 remove_snapshot() {
   [ -n "$SNAP_DIR" ] || return 0
   if [ -e "$SNAP_DIR/tree" ] && ! git -C "$TOP" worktree remove --force "$SNAP_DIR/tree" >/dev/null 2>&1; then
@@ -595,6 +778,7 @@ remove_snapshot() {
 # block it, and with it the lock this run may hold), and the output is passed through.
 ADMIT_PID=""
 ADMIT_OUT=""
+# shellcheck disable=SC2329 # called from the gates block, an eval or a trap
 stop_admit() {
   local n=0
   if [ -n "$ADMIT_PID" ]; then
@@ -618,13 +802,16 @@ stop_admit() {
 # Runs $ADMIT_CMD given "$@", --holder <this run's pid> and --top <repo top>, in the background under wait
 # (a trap interrupts wait, and the INT or TERM trap stops it), in a process group of its own (set -m: the
 # group id is its pid). Passes its stdout through once it ends and keeps it in ADMIT_TEXT, and the slot
-# its `LEASE <path>` line names in LEASE_PATH; a non-zero exit prints NOT ADMITTED (exit <n>) and exits 97.
-# Its lines go through echo, never emit, so no record carries a wait.
+# its `LEASE <path>` line names in LEASE_PATH. Its exit (see Admission in the header): 0 returns 0; a
+# refusal (a `NOT ADMITTED <reason>` line) returns 1 with the reason in ADMIT_REASON; 130 or 143 ends the
+# run as INT does; any other exits 99. Its lines go through echo, never emit, so no record carries a wait.
 ADMIT_TEXT=""
+ADMIT_REASON=""
 LEASE_PATH=""
 LEASE_ASKED=0
 run_admission() {
-  local rc=0 l
+  local rc=0 l reason
+  ADMIT_REASON=""
   ADMIT_OUT=$(mktemp "${TMPDIR:-/tmp}/run-gates-admit.XXXXXX") || usage "cannot create a temp file for the admission output"
   LEASE_ASKED=1
   set -m
@@ -639,10 +826,19 @@ run_admission() {
   [ -z "$ADMIT_TEXT" ] || printf '%s\n' "$ADMIT_TEXT"
   l=$(printf '%s\n' "$ADMIT_TEXT" | sed -n 's/^LEASE //p' | tail -n 1)
   [ -z "$l" ] || LEASE_PATH=$l
-  if [ "$rc" -ne 0 ]; then
-    echo "NOT ADMITTED (exit $rc)"
-    exit 97
+  [ "$rc" -ne 0 ] || return 0
+  # interrupted: never a requeue
+  case "$rc" in
+    130 | 143) on_signal 130 ;;
+  esac
+  reason=$(printf '%s\n' "$ADMIT_TEXT" | sed -n 's/^NOT ADMITTED //p' | tail -n 1)
+  reason=${reason%%; free:*}
+  if [ -n "$reason" ]; then
+    ADMIT_REASON=$reason
+    return 1
   fi
+  echo "run-gates: the admission command failed (exit $rc): $ADMIT_CMD" >&2
+  exit 99
 }
 # The running gate (see Timeout in the header): GATE_PID is its pid and its process group's id, WATCH_PID
 # its watchdog's. kill_gate <signal> signals the gate's group, or its pid alone when there is no such group
@@ -651,16 +847,19 @@ GATE_PID=""
 WATCH_PID=""
 kill_gate() { kill -"$1" -- -"$GATE_PID" 2>/dev/null || kill -"$1" "$GATE_PID" 2>/dev/null; }
 alive_gate() { kill -0 -- -"$GATE_PID" 2>/dev/null || kill -0 "$GATE_PID" 2>/dev/null; }
-# The watchdog, started in the background in a group of its own: after GATE_TIMEOUT_S seconds it creates
-# the timeout mark ($1), sends the gate TERM and, 10 s later, KILL. It sleeps a second at a time and
-# stops the gate the same way, with no mark, once run-gates ($RUN_PID) is gone (KILLed: no trap ran).
+# The watchdog, started in the background in a group of its own: after GATE_TIMEOUT_S seconds (0: never)
+# it creates the timeout mark ($1), sends the gate TERM and, 10 s later, KILL. It sleeps a second at a
+# time and stops the gate the same way, with no mark, once run-gates ($RUN_PID) is gone (KILLed: no trap
+# ran). Every HEARTBEAT_S of those seconds (0: never) it writes `HEARTBEAT <gate ($2)> <m> min` to fd 3,
+# run-gates' own stderr; PIPE is ignored, so a closed stderr never ends the watchdog before its gate.
 # TERM ends it at once, its sleep with it: the trap kills the sleep it knows and flags the rest, so a
 # TERM that lands between a sleep's start and `s=$!` (an instant gate's end_gate) still ends that sleep.
 watch_gate() {
-  local s="" stop="" left=$GATE_TIMEOUT_S
+  local s="" stop="" left=$GATE_TIMEOUT_S beat=0 t0=$SECONDS
   trap 'stop=1; [ -z "$s" ] || kill "$s" 2>/dev/null' TERM
+  trap '' PIPE
   while :; do
-    if [ "$left" -le 0 ]; then
+    if [ "$GATE_TIMEOUT_S" -gt 0 ] && [ "$left" -le 0 ]; then
       : >"$1"
       break
     fi
@@ -672,6 +871,11 @@ watch_gate() {
     s=""
     left=$((left - 1))
     kill -0 "$RUN_PID" 2>/dev/null || break
+    beat=$((beat + 1))
+    if [ "$HEARTBEAT_S" -gt 0 ] && [ "$beat" -ge "$HEARTBEAT_S" ]; then
+      beat=0
+      echo "HEARTBEAT $2 $(((SECONDS - t0) / 60)) min" >&3
+    fi
   done
   kill_gate TERM
   sleep 10 &
@@ -715,6 +919,7 @@ JOB_DONE=()
 # INT or TERM with workers running: each gets TERM (its trap ends its gate's group), they are checked
 # every 0.1 s, and after 120 checks (12 s: end_gate's own KILL comes at 10 s) the groups a worker
 # recorded and the worker itself get KILL. Then every worker is reaped.
+# shellcheck disable=SC2329 # called from the gates block, an eval or a trap
 stop_jobs() {
   local i n=${#JOB_PIDS[@]} k=0 alive g gp wp
   [ "$n" -gt 0 ] || return 0
@@ -758,6 +963,7 @@ stop_jobs() {
 }
 # INT or TERM: the admission, the running gate and any parallel workers are stopped first, then the
 # EXIT trap removes the snapshot, releases the lock and the lease.
+# shellcheck disable=SC2329 # called from the gates block, an eval or a trap
 on_signal() {
   trap '' INT TERM
   stop_admit
@@ -766,7 +972,8 @@ on_signal() {
   exit "$1"
 }
 # Removes the host lease slot this run holds: the one the admission named, and any slot in the lease dir
-# that names this run's pid (an admission stopped after it took one). A slot naming another pid is left.
+# that names this run's pid (an admission stopped after it took one), and the queue tickets naming this
+# pid (<lease dir>/queue/*-<pid>). A slot or a ticket naming another pid is left.
 release_lease() {
   local f
   [ "$LEASE_ASKED" -eq 1 ] || return 0
@@ -774,6 +981,8 @@ release_lease() {
     [ -n "$f" ] && [ -f "$f" ] || continue
     if grep -Eq "\"pid\":$$[,}]" "$f" 2>/dev/null; then rm -f "$f"; fi
   done
+  # and the queue tickets naming this run (an admission KILLed while it queued left its own)
+  rm -f "${HARNESS_LEASE_DIR:-${HOME:-/nonexistent}/.harness/leases}"/queue/*-"$$" 2>/dev/null
   LEASE_PATH=""
   return 0
 }
@@ -784,9 +993,13 @@ trap 'on_signal 143' TERM
 
 # Sets MODE_ID, VARIANT and REC_DIR: the mode, the bound gates, the KEY_EXTRA output and
 # NODE_OPTIONS (what every node child runs; unset = empty) decide which records can answer this
-# run. Called again after a lock wait (the mode may have changed).
+# run. A light run's MODE_ID is light:<R> (snapshot-light:<R> for --snapshot), and FULL_REC_DIR is
+# then the records of the FULL run it would be without LIGHT_PATHS (try_reuse reads them first);
+# else FULL_REC_DIR is empty. Called again after a lock wait (the mode may have changed).
+FULL_REC_DIR=""
 compute_variant() {
-  local extra=""
+  local extra="" rest
+  compute_paths
   MODE_ID=full
   if [ "$MODE" = scoped ]; then
     MODE_ID="scoped:$(git rev-parse --verify --quiet "$SINCE^{commit}")"
@@ -794,8 +1007,15 @@ compute_variant() {
     MODE_ID=snapshot
   fi
   if [ -n "$KEY_EXTRA_CMD" ]; then extra=$(bash -c "$KEY_EXTRA_CMD" 2>/dev/null </dev/null); fi
-  compute_paths
-  VARIANT=$(hash_str "$MODE_ID|$(hash_str "$GATES_SIG")|$(hash_str "$extra")|$(hash_str "${NODE_OPTIONS:-}")")
+  rest="$(hash_str "$GATES_SIG")|$(hash_str "$extra")|$(hash_str "${NODE_OPTIONS:-}")"
+  FULL_REC_DIR=""
+  if [ "$LIGHT" -eq 1 ]; then
+    VARIANT=$(hash_str "$MODE_ID|$rest")
+    [ "$HAS_PATHS" -eq 0 ] || VARIANT=$(hash_str "$VARIANT|paths:$PATHS_DECISION")
+    [ -z "$VARIANT" ] || FULL_REC_DIR="$CACHE_DIR/records/$VARIANT"
+    if [ "$SNAPSHOT" -eq 1 ]; then MODE_ID="snapshot-light:$REF_R"; else MODE_ID="light:$REF_R"; fi
+  fi
+  VARIANT=$(hash_str "$MODE_ID|$rest")
   # a run that skips its paths gates never answers one that runs them, nor the other way
   [ "$HAS_PATHS" -eq 0 ] || VARIANT=$(hash_str "$VARIANT|paths:$PATHS_DECISION")
   REC_DIR="$CACHE_DIR/records/$VARIANT"
@@ -903,26 +1123,32 @@ print_reused() {
 }
 
 # Prints the reused result and returns 0 on a hit: an all-PASS record for KEY, else the newest
-# all-PASS record whose tree differs from KEY only in docs paths.
+# all-PASS record whose tree differs from KEY only in docs paths. $1 = the records dir; none given:
+# a light run's FULL_REC_DIR first, then REC_DIR.
 try_reuse() {
   local rec t diff bad
+  local dir=${1-}
+  if [ -z "$dir" ]; then
+    if [ -n "$FULL_REC_DIR" ] && try_reuse "$FULL_REC_DIR"; then return 0; fi
+    dir=$REC_DIR
+  fi
   [ -n "$KEY" ] || return 1
-  rec="$REC_DIR/$KEY"
+  rec="$dir/$KEY"
   if [ -f "$rec" ] && grep -Eq '^SUMMARY [0-9]+ passed, 0 failed' "$rec"; then
     print_reused "$rec" "$KEY" ""
     return 0
   fi
   [ -n "$DOCS_RX" ] || return 1
   # shellcheck disable=SC2012 # record names are 40-64 hex chars
-  for t in $(ls -t "$REC_DIR" 2>/dev/null | head -n 30); do
+  for t in $(ls -t "$dir" 2>/dev/null | head -n 30); do
     # A record name goes to git unquoted below: only a tree id (lowercase hex) may.
     case "$t" in *[!0-9a-f]*) continue ;; esac
     [ "${#t}" -ge 40 ] && [ "${#t}" -le 64 ] && [ "$t" != "$KEY" ] || continue
-    rec="$REC_DIR/$t"
+    rec="$dir/$t"
     grep -Eq '^SUMMARY [0-9]+ passed, 0 failed' "$rec" 2>/dev/null || continue
     diff=$(git diff-tree -r --name-only "$t" "$KEY" 2>/dev/null) || continue
     [ -n "$diff" ] || continue
-    bad=$(printf '%s\n' "$diff" | grep -Ev "$DOCS_RX" | head -n 1)
+    bad=$(printf '%s\n' "$diff" | grep -Ev -- "$DOCS_RX" | head -n 1)
     if [ -z "$bad" ]; then
       print_reused "$rec" "$t" "docs-only change since "
       return 0
@@ -932,12 +1158,30 @@ try_reuse() {
 }
 
 # Admission (see the header) for a FULL run: after the cache check (a hit needs no machine), before the
-# lock, so its wait (up to an hour) is never held against another run's lock wait (30 minutes). After a
-# machine wait the tree may have changed and may be a hit, as after a lock wait.
+# lock, so its wait is never held against another run's lock wait (30 minutes). A refusal (an install's
+# own --wait bound in ADMIT) releases the slot, prints the requeued line and runs admission again, until
+# admitted. After a machine wait or a requeue the tree may have changed and may be a hit, as after a
+# lock wait.
+# The pause after each requeued line: a refusal that comes back at once must not spin on a short host.
+# REQUEUE_S seconds (0 = no pause) in 1 s steps, so INT or TERM acts within a second.
+requeue_pause() {
+  local n=0
+  while [ "$n" -lt "$REQUEUE_S" ]; do
+    sleep 1
+    n=$((n + 1))
+  done
+}
 admit_full() {
+  local waited=0
   [ -n "$ADMIT_CMD" ] && [ "$MODE" = full ] || return 0
-  run_admission
-  printf '%s\n' "$ADMIT_TEXT" | grep -q '^MACHINE WAIT ' || return 0
+  until run_admission; do
+    release_lease
+    echo "run-gates: requeued ($ADMIT_REASON)" >&2
+    waited=1
+    requeue_pause
+  done
+  printf '%s\n' "$ADMIT_TEXT" | grep -q '^MACHINE WAIT ' && waited=1
+  [ "$waited" -eq 1 ] || return 0
   if [ "$CACHE_ON" -eq 1 ]; then
     refresh_state || CACHE_ON=0
     if [ "$CACHE_ON" -eq 1 ] && [ "$NO_CACHE" -eq 0 ] && try_reuse; then exit 0; fi
@@ -1031,8 +1275,16 @@ if [ "$CACHE_ON" -eq 1 ]; then
       fi
       # Not a hit: the machine may have gone short while this run waited. A FULL run is checked once
       # more, holding the lock, and never waits for it here (a wait would hold the lock against the
-      # next run's lock wait).
-      if [ -n "$ADMIT_CMD" ] && [ "$MODE" = full ]; then run_admission --wait 0; fi
+      # next run's lock wait): a refusal releases the lock and the slot, waits in the host queue
+      # (admit_full) and goes back to the lock and these checks.
+      if [ -n "$ADMIT_CMD" ] && [ "$MODE" = full ] && ! run_admission --wait 0; then
+        release_lock
+        release_lease
+        echo "run-gates: requeued ($ADMIT_REASON)" >&2
+        requeue_pause
+        admit_full
+        continue
+      fi
       break
     done
   else
@@ -1107,7 +1359,9 @@ if [ "$CACHE_ON" -eq 1 ] && [ -n "$MAINLINE_B" ] && git check-ref-format --branc
   # HEAD at the mainline's tip, on the branch or detached at it (a worktree cannot check the branch out twice)
   if [ "$MODE" = full ] && BASE_HEAD=$(git rev-parse -q --verify HEAD 2>/dev/null) &&
     [ "$BASE_HEAD" = "$(git rev-parse -q --verify "refs/heads/$MAINLINE_B" 2>/dev/null)" ] && tree_clean; then
-    BASE_REC=1
+    # a light run there (its merge brought only light paths), or one whose paths gates skip
+    # (PATHS_DECISION=skip), runs too few gates to record them
+    [ "$LIGHT" -eq 1 ] || [ "$PATHS_DECISION" = skip ] || BASE_REC=1
   elif KNOWN_MB=$(git merge-base "refs/heads/$MAINLINE_B" HEAD 2>/dev/null) &&
     d1=$(git diff --name-only -z --no-renames "$KNOWN_MB" -- 2>/dev/null | tr '\000' '\n'; exit "${PIPESTATUS[0]}") &&
     d2=$(git ls-files -z --others --exclude-standard 2>/dev/null | tr '\000' '\n'; exit "${PIPESTATUS[0]}"); then
@@ -1163,10 +1417,11 @@ EOF
 }
 # 0 when a gate's command is one run-counted call and nothing else, so the gate's exit and its
 # FAILED block are that call's: a list (`;`, `&&`, `||`, `&`, a pipe, a newline) or a second call
-# can fail on a step the last block does not name.
+# can fail on a step the last block does not name. A call is `run-counted.mjs` (a v13 copy) or
+# `harness run run-counted`; two in any mix are two.
 single_counted() {
   case "$1" in *';'* | *'&'* | *'|'* | *$'\n'*) return 1 ;; esac
-  [ "$(printf '%s\n' "$1" | grep -o 'run-counted\.mjs' | grep -c .)" -eq 1 ]
+  [ "$(printf '%s\n' "$1" | grep -oE 'run-counted\.mjs|harness[[:space:]]+run[[:space:]]+run-counted([^[:alnum:]_.-]|$)' | grep -c .)" -eq 1 ]
 }
 # The words a test's title must show in its file: the last ` > ` or ` › ` part, then the last
 # `::` part (pytest), without a [project] lead or a [param] tail.
@@ -1270,9 +1525,14 @@ EOF
 
 # -- the gates ------------------------------------------------------------------------------------
 # Prints gate $1's SKIP line and returns 0 when this run skips it: a full-only gate in a scoped run,
-# or a paths gate the paths decision skips (with PRODUCT_PATHS empty a paths gate is a full one).
+# a paths gate the paths decision skips (with PRODUCT_PATHS empty a paths gate is a full one), or a
+# full or paths gate in a light run.
 skip_line() {
   local gmode=${GATE_MODES[$1]}
+  if [ "$LIGHT" -eq 1 ] && [ "$gmode" != always ]; then
+    echo "SKIP ${GATE_NAMES[$1]} (light: only docs, records or harness paths changed since ${REF_R:0:12})"
+    return 0
+  fi
   if [ "$gmode" = paths ]; then
     case "$PATHS_DECISION" in
       skip)
@@ -1289,17 +1549,21 @@ skip_line() {
   return 1
 }
 # Runs gate $1 (its index) once, its output in log $2: the gate and its watchdog in a process group of
-# their own, under wait, so a trap can stop them. Sets G_SECS and G_WHY ("" = it passed).
+# their own, under wait, so a trap can stop them. The gate sees RUN_COUNTED_ONLY=$GATE_ONLY when the
+# flaky retry set GATE_ONLY, and no RUN_COUNTED_ONLY otherwise. Sets G_SECS and G_WHY ("" = it passed).
+GATE_ONLY=""
 launch_gate() {
   local logfile=$2 rx=${GATE_RXS[$1]} mark="$2.timeout" t0 rc=0
   rm -f "$mark"
   t0=$SECONDS
   set -m
-  (cd "$GATE_DIR" && RUN_GATES_MODE="$MODE" RUN_GATES_SINCE="$SINCE" RUN_GATES_CHANGED_FILE="$CHANGED_FILE" \
+  (cd "$GATE_DIR" && if [ -n "$GATE_ONLY" ]; then export RUN_COUNTED_ONLY="$GATE_ONLY"; else unset RUN_COUNTED_ONLY; fi &&
+    RUN_GATES_MODE="$MODE" RUN_GATES_SINCE="$SINCE" RUN_GATES_CHANGED_FILE="$CHANGED_FILE" \
     RUN_GATES_TOP="$GATE_DIR" exec bash -c "${GATE_CMDS[$1]}") >"$2" 2>&1 </dev/null &
   GATE_PID=$!
-  if [ "$GATE_TIMEOUT_S" -gt 0 ]; then
-    watch_gate "$mark" </dev/null >/dev/null 2>&1 &
+  if [ "$GATE_TIMEOUT_S" -gt 0 ] || [ "$HEARTBEAT_S" -gt 0 ]; then
+    # fd 3: run-gates' own stderr, for the heartbeat; the watchdog's own output goes nowhere
+    watch_gate "$mark" "${GATE_NAMES[$1]}" 3>&2 </dev/null >/dev/null 2>&1 &
     WATCH_PID=$!
   fi
   set +m
@@ -1335,7 +1599,11 @@ run_gate_job() {
     R_STATUS=FAIL
     if ids=$(flaky_ids "$G_WHY" "$log" "$cmd" "$secs"); then
       log="$LOG/$name.retry.log"
+      # the failing ids' files, for run-counted to narrow the retry to (RUN_COUNTED_ONLY, absolute)
+      case "$LOG" in /*) GATE_ONLY="$LOG/$name.only" ;; *) GATE_ONLY="$TOP/$LOG/$name.only" ;; esac
+      printf '%s\n' "$ids" | sed 's/ :: .*//' | LC_ALL=C sort -u >"$GATE_ONLY"
       launch_gate "$1" "$log"
+      GATE_ONLY=""
       secs=$((secs + G_SECS))
       if [ -z "$G_WHY" ]; then
         R_STATUS=PASS
@@ -1481,6 +1749,9 @@ run_parallel() {
 }
 
 compute_paths
+# the decision the gates run by: a run it now finds light or skipping its paths gates records no baseline (see above)
+[ "$LIGHT" -eq 0 ] && [ "$PATHS_DECISION" != skip ] || BASE_REC=0
+RUN_START=$SECONDS
 if [ "$JOBS" -gt 1 ]; then
   run_parallel
 else
@@ -1500,7 +1771,34 @@ fi
 [ "$BASE_REC" -eq 1 ] && commit_base
 known_part=""
 [ "$known" -eq 0 ] || known_part=", $known known"
-emit "SUMMARY $passed passed, $failed failed, $skipped skipped$known_part ($MODE)"
+SUMMARY_MODE=$MODE
+[ "$LIGHT" -eq 0 ] || SUMMARY_MODE=light
+emit "SUMMARY $passed passed, $failed failed, $skipped skipped$known_part ($SUMMARY_MODE)"
+
+# The run row and the budget line (see Budgets and run rows in the header): only a run that ran a gate.
+RUN_SECS=$((SECONDS - RUN_START))
+if [ $((passed + failed + known)) -gt 0 ]; then
+  ROW_MODE=$MODE
+  if [ "$LIGHT" -eq 1 ]; then ROW_MODE=light; elif [ "$SNAPSHOT" -eq 1 ]; then ROW_MODE=snapshot; fi
+  ROW_BUDGET=""
+  case "$ROW_MODE" in
+    full | snapshot) ROW_BUDGET=$BUDGET_FULL ;;
+    scoped) ROW_BUDGET=$BUDGET_SCOPED ;;
+  esac
+  ROW_BREACH=false
+  if [ -n "$ROW_BUDGET" ] && awk -v s="$RUN_SECS" -v b="$ROW_BUDGET" 'BEGIN { exit !(s > b * 60) }'; then
+    ROW_BREACH=true
+    emit "BUDGET $ROW_MODE $(awk -v s="$RUN_SECS" 'BEGIN { printf "%.2f", s / 60 }') min over $ROW_BUDGET min"
+  fi
+  if [ -n "$CACHE_DIR" ]; then
+    ROW_TREE=null
+    [ -z "$KEY" ] || ROW_TREE="\"$KEY\""
+    mkdir -p "$CACHE_DIR" 2>/dev/null
+    printf '{"at":"%s","mode":"%s","top":%s,"tree":%s,"secs":%s,"passed":%s,"failed":%s,"skipped":%s,"known":%s,"budgetMin":%s,"breach":%s}\n' \
+      "$(iso_now)" "$ROW_MODE" "$(json_str "$TOP")" "$ROW_TREE" "$RUN_SECS" "$passed" "$failed" "$skipped" "$known" "${ROW_BUDGET:-null}" "$ROW_BREACH" \
+      >>"$CACHE_DIR/runs.jsonl" 2>/dev/null || echo "run-gates: could not append to $CACHE_DIR/runs.jsonl" >&2
+  fi
+fi
 
 # Only an all-PASS run is recorded, under the tree it started from and only if the tree (and
 # the KEY_EXTRA output) is still the same now; a FAIL or a KNOWN is never cached.
@@ -1527,5 +1825,6 @@ if [ "$RECORD" -eq 1 ]; then
   fi
 fi
 
-[ "$failed" -gt 98 ] && failed=98
+# 97 is never an exit (see Exit status above)
+[ "$failed" -gt 96 ] && failed=98
 exit "$failed"

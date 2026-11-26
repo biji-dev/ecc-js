@@ -38,11 +38,38 @@ const boundName = (kind, name) => (kind === 'sh' && /^[a-z_][a-z0-9_]*$/.test(na
 // v14 reads models from host.json; harness.json `models` holds only a repository's own choices.
 const MODELS_TEMPLATE = 'templates/harness-models.json';
 
+// A line break or a control character that would split or hide one report line (TAB stays).
+const BREAKS = /\r\n|[\n\r\u2028\u2029\u0085\u0000-\u0008\u000b-\u001f\u007f]/g;
+const breakEscape = (c) => {
+  if (c === '\r\n' || c === '\n') return '\\n';
+  if (c === '\r') return '\\r';
+  return `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+};
+/**
+ * `s` as one physical line: CRLF and LF as \n, a lone CR as \r, U+2028, U+2029 and U+0085 as \u2028,
+ * \u2029 and \u0085, every other C0 control but TAB, and DEL, as \u00XX; everything else unchanged.
+ */
+export const oneLine = (s) => String(s).replace(BREAKS, breakEscape);
+
 const REGION_TEXT_MAX = 160;
-/** A refused binding's source as one line (a newline as \n), cut to 160 characters with `...` when longer. */
+// One piece of a preview: CRLF, a surrogate pair, or one code unit.
+const PIECE = /\r\n|[\ud800-\udbff][\udc00-\udfff]|[\s\S]/g;
+const LONE_SURROGATE = /^[\ud800-\udfff]$/;
+/**
+ * A refused binding's source as one line (oneLine), cut to at most 160 code units with `...` when longer.
+ * The cut keeps whole pieces only: a code point, or one escape; a lone surrogate reads as \uXXXX.
+ */
 export const regionText = (source) => {
-  const s = String(source ?? '').replace(/\r?\n/g, '\\n');
-  return s.length > REGION_TEXT_MAX ? `${s.slice(0, REGION_TEXT_MAX)}...` : s;
+  const pieces = (String(source ?? '').match(PIECE) || [])
+    .map((p) => (LONE_SURROGATE.test(p) ? `\\u${p.charCodeAt(0).toString(16).toUpperCase()}` : oneLine(p)));
+  const whole = pieces.join('');
+  if (whole.length <= REGION_TEXT_MAX) return whole;
+  let out = '';
+  for (const p of pieces) {
+    if (out.length + p.length > REGION_TEXT_MAX) break;
+    out += p;
+  }
+  return `${out}...`;
 };
 const atLine = (path, line) => (line ? `${path}:${line}` : path);
 

@@ -2,10 +2,10 @@
 // files plan (files-plan.mjs, null until built) into `MIGRATE <step> OK|DIFF|FAIL|CARRY|LOCALFIX ...` lines, then
 // `MIGRATE READY` or `MIGRATE BLOCKED <reason>`. Plain data in, plain data out: nothing here reads,
 // writes or spawns.
+import { oneLine as one } from './bindings-plan.mjs';
 import { dropLine } from './files-plan.mjs';
 
-// One line of text: a newline inside a value reads as \n.
-const one = (s) => String(s).replace(/\r?\n/g, '\\n');
+// One line of text is oneLine: a line break or control character inside a value reads as its escape.
 const json = (v) => one(JSON.stringify(v));
 const at = (path, line) => (line ? `${path}:${line}` : path);
 const list = (v) => (Array.isArray(v) ? v : []);

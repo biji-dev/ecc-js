@@ -377,16 +377,146 @@ function entrySource(lines, r, line, nextLine) {
   return out.join('\n');
 }
 
-// The first b() call in `source` whose module (a string first argument) is not `module`, or null.
+// Why the first b() call in `source` that does not plainly name `module` is refused, or null (DEC-66, R1).
+// A call is `b` not after an identifier character or `.`, then `(`, with whitespace and comments allowed
+// between `b`, `(` and the first argument (strictB's tokenizer drops them). Its first argument must be a
+// plain quoted string with no backslash. A `b(` inside a string or comment of the source counts too, which
+// fails closed.
 function otherModule(source, module) {
-  for (const m of source.matchAll(/\bb\s*\(\s*(['"])([^'"\n]*)\1/g)) if (m[2] !== module) return m[2];
+  for (let i = source.indexOf('b'); i >= 0; i = source.indexOf('b', i + 1)) {
+    if (i > 0 && /[\w$.]/.test(source[i - 1])) continue;
+    const open = nextSignificant(source, i + 1);
+    if (source[open] !== '(') continue;
+    const m = /^(?:'([^'\\\n]*)'|"([^"\\\n]*)")/.exec(source.slice(nextSignificant(source, open + 1)));
+    if (!m) return 'b() names a module this cannot read';
+    const named = m[1] ?? m[2];
+    if (named !== module) return `b() names module ${named}, not ${module}`;
+  }
   return null;
+}
+
+const JOINED_CONST = /(?:^|[^\w$.])(?:export\s+)?const\s+/g;
+const DECLARATOR = new RegExp(`^(${NAME})\\s*=(?![=>])`);
+const FALLBACK_DECLARATOR = new RegExp(`,\\s*(${NAME})\\s*=(?![=>])`, 'g');
+const JOINED_FUNCTION = /^\s*(?:export\s+)?(?:async\s+)?function\b/;
+
+// The index after a quoted string or template that starts at `i`, or -1 when it does not end. A template's
+// substitutions are skipped as code up to their own closing brace.
+function skipQuoted(src, i) {
+  const q = src[i];
+  for (let p = i + 1; p < src.length;) {
+    const d = src[p];
+    if (d === '\\') { p += 2; continue; }
+    if (d === q) return p + 1;
+    if (q !== '`' && d === '\n') return -1;
+    if (q === '`' && d === '$' && src[p + 1] === '{') {
+      p = skipCode(src, p + 2);
+      if (p < 0) return -1;
+      continue;
+    }
+    p += 1;
+  }
+  return -1;
+}
+
+// The index after the `}` that closes code starting at `i` (a template substitution), or -1.
+function skipCode(src, i) {
+  let depth = 0;
+  for (let p = i; p < src.length;) {
+    const c = src[p];
+    if (c === '\'' || c === '"' || c === '`') {
+      p = skipQuoted(src, p);
+      if (p < 0) return -1;
+    } else if (src.startsWith('//', p) || src.startsWith('/*', p)) {
+      p = nextSignificant(src, p);
+    } else {
+      if (c === '{') depth += 1;
+      else if (c === '}' && depth-- === 0) return p + 1;
+      p += 1;
+    }
+  }
+  return -1;
+}
+
+// The further declarators of the const whose initializer starts at `start`: {names: [{name, index}], placed}.
+// Depth counts () [] {}; strings, templates and comments are skipped. The declaration ends at a top-level
+// `;`, at the end of `src`, or at a newline at depth 0 with no `,` as the last significant character before
+// it or the first after it. `placed` is false when the scan lost its place (unbalanced brackets, a
+// string that does not end, a regex literal holding a bracket).
+function declarators(src, start) {
+  const names = [];
+  let depth = 0;
+  let last = null; // the last significant character
+  for (let i = start; i < src.length;) {
+    const c = src[i];
+    if (c === '\n') {
+      if (depth === 0 && last !== null && last !== ',' && src[nextSignificant(src, i)] !== ',') return { names, placed: true };
+      i += 1;
+    } else if (/\s/.test(c)) {
+      i += 1;
+    } else if (src.startsWith('//', i)) {
+      const nl = src.indexOf('\n', i);
+      i = nl < 0 ? src.length : nl;
+    } else if (src.startsWith('/*', i)) {
+      const end = src.indexOf('*/', i + 2);
+      if (end < 0) return { names, placed: false };
+      i = end + 2;
+    } else if (c === '\'' || c === '"' || c === '`') {
+      i = skipQuoted(src, i);
+      if (i < 0) return { names, placed: false };
+      last = c;
+    } else {
+      if (c === '(' || c === '[' || c === '{') depth += 1;
+      else if ((c === ')' || c === ']' || c === '}') && depth-- === 0) return { names, placed: false };
+      else if (c === ';' && depth === 0) return { names, placed: true };
+      else if (c === ',' && depth === 0) {
+        const at = nextSignificant(src, i + 1);
+        const m = DECLARATOR.exec(src.slice(at));
+        if (m) names.push({ name: m[1], index: at });
+      }
+      last = c;
+      i += 1;
+    }
+  }
+  return { names, placed: depth === 0 };
+}
+
+// DEC-71: the names every const declaration in `source` declares, in order and once each: [{name, index,
+// first}] (`first` the declaration's first NAME). A declaration's text is not parsed: a const inside a
+// function body, or text in a string or comment that looks like a declaration, is named too, which fails
+// closed (it blocks only when v14 reads that name). When the scan cannot place a comma, every `, NAME =`
+// after that `const` counts as well.
+function constNames(source) {
+  const out = [];
+  const add = (name, index, first) => { if (!out.some((n) => n.name === name)) out.push({ name, index, first }); };
+  for (const c of source.matchAll(JOINED_CONST)) {
+    const after = c.index + c[0].length;
+    const m = DECLARATOR.exec(source.slice(after));
+    if (!m) continue;
+    add(m[1], after, m[1]);
+    const d = declarators(source, after + m[0].length);
+    for (const n of d.names) add(n.name, n.index, m[1]);
+    if (!d.placed) for (const f of source.slice(after).matchAll(FALLBACK_DECLARATOR)) add(f[1], after + f.index + f[0].indexOf(f[1]), m[1]);
+  }
+  return out;
 }
 
 // Every JS [B] value comes from strictB, never from evaluating the install's text here (DEC-57).
 function extractJs(text, lines, regions, module, out) {
   const entries = strictB(text, regions);
   const regionOf = (line) => regions.find((r) => line - 1 >= r.start && line - 1 <= r.end);
+  const named = new Set(entries.filter((e) => e.name !== null).map((e) => e.name));
+  const joined = new Set(); // DEC-71: each NAME is added at most once per file
+  // a const strictB joined into a nameless entry, or a further declarator of a refused one, is refused by its NAME
+  const refuseJoined = (e, source) => {
+    const error = e.name === null ? (JOINED_FUNCTION.test(source) ? 'joined to a function statement' : 'joined to a statement') : `declared in the same const as ${e.name}`;
+    for (const n of constNames(source)) {
+      if (named.has(n.name) || joined.has(n.name)) continue;
+      joined.add(n.name);
+      const line = e.line + (source.slice(0, n.index).match(/\n/g) || []).length;
+      out.unparsed.push({ name: n.name, line, source, error, refused: true });
+    }
+  };
   entries.forEach((e, k) => {
     const r = regionOf(e.line);
     let nextLine = null;
@@ -396,12 +526,16 @@ function extractJs(text, lines, regions, module, out) {
     const source = r ? entrySource(lines, r, e.line, nextLine) : lines[e.line - 1] ?? '';
     if (e.name === null) {
       out.lines.push({ line: e.line, source, why: e.why });
+      refuseJoined(e, source);
       return;
     }
     const other = e.ok && module ? otherModule(source, module) : null;
-    if (other !== null) out.unparsed.push({ name: e.name, line: e.line, source, error: `b() names module ${other}, not ${module}`, refused: true });
+    if (other !== null) out.unparsed.push({ name: e.name, line: e.line, source, error: other, refused: true });
     else if (e.ok) out.values[e.name] = toCarried(e.value);
-    else out.unparsed.push({ name: e.name, line: e.line, source, error: e.why, refused: true });
+    else {
+      out.unparsed.push({ name: e.name, line: e.line, source, error: e.why, refused: true });
+      refuseJoined(e, source);
+    }
   });
 }
 
@@ -424,7 +558,7 @@ function extractGates(lines, r, out) {
     try {
       words = shellWords(stmt);
     } catch (error) {
-      out.unparsed.push({ name: 'gates', line: first + 1, source: line.trim(), error: error.message });
+      out.unparsed.push({ name: 'gates', line: first + 1, source: stmt.trim(), error: error.message });
       continue;
     }
     const t = words.map((w) => w.text);
@@ -435,7 +569,7 @@ function extractGates(lines, r, out) {
       const error = SH_ASSIGN.test(line) ? 'an assignment inside the gates block'
         : bad && /^gate(_counted)?$/.test(t[0]) ? 'a gate line with an expansion outside single quotes'
           : 'not a gate or gate_counted line';
-      out.unparsed.push({ name: 'gates', line: first + 1, source: line.trim(), error });
+      out.unparsed.push({ name: 'gates', line: first + 1, source: stmt.trim(), error });
     }
   }
 }
@@ -467,7 +601,7 @@ function extractStack(lines, r, out) {
     }
     const end = shellEnd(lines, i, r.end - 1);
     if (SH_ASSIGN.test(line)) assignInto(lines.slice(i, end + 1).join('\n'), i, out);
-    else out.lines.push({ line: i + 1, source: line.trim(), why: 'not an assignment or a function' });
+    else out.lines.push({ line: i + 1, source: lines.slice(i, end + 1).join('\n').trim(), why: 'not an assignment or a function' });
     i = end + 1;
   }
 }
@@ -476,7 +610,8 @@ function extractStack(lines, r, out) {
  * The [B] bindings of `text`: { values, functions, gates, unparsed, regions, stray, lines }. Never throws on
  * content. `functions` is always {} (strictB refuses a function). A refused JS binding is an `unparsed` entry
  * {name, line, source, error, refused: true}; a thing in a region with no name (a function statement, a stray
- * expression) is a `lines` entry {line, source, why}, never in `unparsed`.
+ * expression) is a `lines` entry {line, source, why}, never in `unparsed`. A const strictB joined into such a
+ * thing, or a further declarator of a refused const, is also an `unparsed` entry under its own NAME (DEC-71).
  */
 export function extractBindings(text, { kind, module } = {}) {
   const lines = norm(text).split('\n');

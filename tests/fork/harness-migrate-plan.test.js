@@ -338,6 +338,100 @@ test('a refused binding v14 does not read never blocks: unread, a LOCALFIX line 
   assert.strictEqual(JSON.parse(JSON.stringify(p)).unread[0].source, source, 'the full source survives into the plan as JSON');
 });
 
+// The v12 session-resume line that starts with `start`, replaced whole by `to`.
+const srLine = (start, to) => ({ 'templates/session-resume.mjs': (t) => once(t, t.split('\n').find((l) => l.startsWith(start)), to) });
+const inBlock = (...decl) => ['// ---- [B] project bindings', ...decl, '// ---- end [B]'].join('\n');
+
+test('DEC-71: a REGISTRY joined to a helper function on its line blocks by its NAME; on its own line it is carried', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const joined = "function helper() { return 1 } export const REGISTRY = 'qzx/registry.md';";
+  const top = makeInstall(tpl, { edit: srLine('export const REGISTRY = ', inBlock(joined)) });
+  const [line, source] = lineAt(top, SR, 'function helper() ');
+  assert.strictEqual(source, joined);
+  const p = await plan(top);
+  assert.deepStrictEqual(p.blocked, [`bind session-resume.REGISTRY by hand in .agents/harness.json: the install's code was ${joined} at ${SR}:${line}`]);
+  assert.deepStrictEqual(p.localLines.map((l) => [l.line, l.source]), [[line, joined]], 'the nameless entry stays');
+  const bound = await plan(top, { existing: { registry: 'qzx/registry.md' } });
+  assert.deepStrictEqual(bound.blocked, []);
+  assert.deepStrictEqual(bound.handBound, [{ module: 'session-resume', name: 'REGISTRY', field: 'registry', path: SR, line, why: 'joined to a function statement', source: joined }]);
+
+  const own = await plan(makeInstall(tpl, { edit: srLine('export const REGISTRY = ', inBlock('function helper() {', '  return 1;', '}', "export const REGISTRY = 'qzx/registry.md';")) }));
+  assert.deepStrictEqual(own.blocked, []);
+  assert.deepStrictEqual(own.unparsed, []);
+  const reg = find(own.carried, 'session-resume', 'REGISTRY');
+  assert.deepStrictEqual([reg.value, reg.field], ['qzx/registry.md', 'registry']);
+});
+
+test('R1: a comment before b()\'s module argument still names that module, so the binding blocks (Codex B-1)', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { regionText } = await load('bindings-plan.mjs');
+  const existing = { schema: 1, bindings: { 'unit-step-core': { STEPS_DIR: 'docs/custom-units' } } };
+  for (const call of ["b(/* use the step directory */ 'unit-step-core', 'STEPS_DIR', 'docs/plans')", "b('unit-step-core', 'STEPS_DIR', 'docs/plans')"]) {
+    const top = makeInstall(tpl, { edit: { 'templates/session-resume.mjs': (t) => once(t, "export const STATE_DIR = 'docs/plans';", `export const STATE_DIR = ${call};`) } });
+    const [line, source] = lineAt(top, SR, 'export const STATE_DIR = ');
+    const p = await plan(top, { existing });
+    assert.deepStrictEqual(p.unparsed.map((u) => [u.name, u.error, u.read, u.resolved]), [['STATE_DIR', 'b() names module unit-step-core, not session-resume', true, null]], call);
+    assert.deepStrictEqual(p.blocked, [`bind session-resume.STATE_DIR by hand in .agents/harness.json: the install's code was ${regionText(source)} at ${SR}:${line}`], call);
+    assert.strictEqual(find(p.defaults, 'session-resume', 'STATE_DIR'), undefined, call);
+  }
+});
+
+test('R2: a lone CR, U+2028 or U+2029 in a refused source never reaches a report or checklist line raw (Codex B-2)', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { checklist } = await load('checklist.mjs');
+  const raw = /[\r\u2028\u2029]/;
+  for (const [sep, shown] of [['\r', '\\r'], ['\u2028', '\\u2028'], ['\u2029', '\\u2029']]) {
+    const decl = `export const REGISTRY = process.cwd(); /* owner note${sep}continued */`;
+    const top = makeInstall(tpl, { edit: srLine('export const REGISTRY = ', inBlock(decl)) });
+    const p = await plan(top);
+    assert.strictEqual(p.blocked.length, 1, JSON.stringify(p.blocked));
+    assert.ok(p.blocked[0].includes(`owner note${shown}continued`), p.blocked[0]);
+    assert.ok(!raw.test(p.blocked[0]), JSON.stringify(p.blocked[0]));
+    const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: p, files: null });
+    assert.deepStrictEqual(r.lines.filter((l) => raw.test(l)), [], shown);
+    assert.ok(r.lines.includes(`MIGRATE BLOCKED ${p.blocked[0]}`), r.lines.join('\n'));
+    const bound = await plan(top, { existing: { registry: 'qzx/registry.md' } });
+    assert.deepStrictEqual(bound.blocked, []);
+    for (const q of [p, bound]) {
+      const ls = checklist({ plan: { bindings: q, files: {} }, top, snapshotDir: '/snap', runtimeDir: '/rt' });
+      assert.deepStrictEqual(ls.filter((l) => raw.test(l)), [], shown);
+      assert.ok(ls.some((l) => l.includes(`owner note${shown}continued`)), ls.join('\n'));
+    }
+  }
+});
+
+test('R2: oneLine renders each line break and control character as an escape, TAB and the rest unchanged', async () => {
+  const { oneLine } = await load('bindings-plan.mjs');
+  assert.strictEqual(typeof oneLine, 'function');
+  for (const [from, to] of [
+    ['a\r\nb', 'a\\nb'], ['a\nb', 'a\\nb'], ['a\rb', 'a\\rb'], ['a\r\rb', 'a\\r\\rb'],
+    ['\u2028', '\\u2028'], ['\u2029', '\\u2029'], ['\u0085', '\\u0085'],
+    ['\u0000', '\\u0000'], ['\u0008', '\\u0008'], ['\u000b', '\\u000B'], ['\u000c', '\\u000C'], ['\u001b', '\\u001B'], ['\u001f', '\\u001F'], ['\u007f', '\\u007F'],
+    ['a\tb', 'a\tb'], ['\u00e9 \u{1F6AB} ~', '\u00e9 \u{1F6AB} ~'], [7, '7'],
+  ]) assert.strictEqual(oneLine(from), to, JSON.stringify(from));
+});
+
+test('R4: regionText cuts at 160 code units on whole pieces, never inside a surrogate pair or an escape', async () => {
+  const { oneLine, regionText } = await load('bindings-plan.mjs');
+  const x159 = 'x'.repeat(159);
+  const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+  const emoji = regionText(`${x159}\u{1F6AB}${'y'.repeat(39)}`);
+  assert.strictEqual(emoji, `${x159}...`);
+  assert.ok(!lone.test(emoji.slice(0, -3)));
+  const newline = regionText(`${x159}\n${'y'.repeat(40)}`);
+  assert.strictEqual(newline, `${x159}...`);
+  assert.ok(!/(^|[^\\])(\\\\)*\\$/.test(newline.slice(0, -3)), 'no lone backslash before ...');
+  const x160 = 'x'.repeat(160);
+  assert.strictEqual(regionText(x160), x160);
+  assert.strictEqual(regionText('a\nb\r\u2028'), oneLine('a\nb\r\u2028'));
+  assert.strictEqual(regionText(`${'x'.repeat(158)}\u{1F6AB}${'y'.repeat(40)}`), `${'x'.repeat(158)}\u{1F6AB}...`, 'a pair that fits is kept whole');
+  assert.strictEqual(regionText(`a\ud800${'y'.repeat(200)}`), `a\\uD800${'y'.repeat(153)}...`, 'a lone surrogate is an escape');
+});
+
 test('two copies of one template with different values are a conflict; equal copies give one item', async () => {
   const tpl = templates();
   if (!tpl) return;

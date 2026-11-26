@@ -4,7 +4,7 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OWN_AGENTS } from '../install/copy.mjs';
-import { regionText } from './bindings-plan.mjs';
+import { oneLine as one, regionText } from './bindings-plan.mjs';
 
 export const PAGE = '.agents/skills/task-runner/SKILL.md';
 export const PROCESS = '.agents/skills/task-runner/process.md';
@@ -21,7 +21,6 @@ export const POINTER_BLOCK = {
   names: [PAGE, 'reference/runner.md'],
 };
 
-const one = (s) => String(s).replace(/\r?\n/g, '\\n');
 const list = (v) => (Array.isArray(v) ? v : []);
 const at = (path, line) => (line ? `${path}:${line}` : path);
 

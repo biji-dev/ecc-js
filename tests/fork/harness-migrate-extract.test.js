@@ -201,11 +201,12 @@ test('JS: a value strictB refuses goes to unparsed, a statement with no name to 
   ].join('\n');
   const x = extractBindings(text, { kind: 'js' });
   assert.deepStrictEqual(x.values, { AFTER: 2 });
-  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.refused]), [['FROM_IMPORT', 2, true], ['LOOP', 3, true]]);
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.refused]), [['FROM_IMPORT', 2, true], ['LOOP', 3, true], ['inner', 5, true]]);
   assert.strictEqual(x.unparsed[0].error, 'holds a function');
   assert.strictEqual(x.unparsed[1].error, 'holds a function');
+  assert.strictEqual(x.unparsed[2].error, 'joined to a function statement');
   assert.deepStrictEqual(x.lines, [{ line: 4, source: text.split('\n').slice(3, 7).join('\n'), why: 'not a const declaration' }],
-    'a function in a block is one entry, its inner declarations are not read');
+    'a function in a block is one entry; its inner const is refused by name (DEC-71)');
   assert.deepStrictEqual(x.stray, [11, 13, 14]);
 });
 
@@ -278,6 +279,102 @@ test('the two fx6 variants a closure trusted are refused on the strict side, wit
     assert.ok(!('CRITICAL' in x.values), `${line}: a value`);
     assert.deepStrictEqual(x.unparsed, [{ name: 'CRITICAL', line: 2, source: line, error: 'not a literal value', refused: true }], line);
   }
+});
+
+// DEC-71: a const strictB joins into a nameless statement is refused by its own NAME.
+const FN = 'joined to a function statement';
+const STMT = 'joined to a statement';
+const SWALLOWED = [
+  ['after a function on its line', ['function f() {} export const CRITICAL = [/^src\\/core\\//];'], 2, FN],
+  ['after a function with a body on its line', ['function f() { return 1 } export const CRITICAL = [/a/];'], 2, FN],
+  ['after a class on its line', ['class K {} export const CRITICAL = [/a/];'], 2, STMT],
+  ['inside an if block', ['if (a) {', 'export const CRITICAL = [/a/];', '}'], 3, STMT],
+  ['inside an unclosed function', ['function f() {', 'export const CRITICAL = [/a/];', '}'], 3, FN],
+  ['after a template with a substitution', ['function f() { return `${"}"}`; }', 'export const CRITICAL = [/a/];'], 3, FN],
+];
+
+test('DEC-71: a const swallowed into a nameless statement is refused by its NAME; the nameless entry stays in lines', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  for (const [shape, decl, line, error] of SWALLOWED) {
+    const x = extractBindings(block(...decl), { kind: 'js', module: 'review-gate-core' });
+    assert.ok(!('CRITICAL' in x.values), `${shape}: a value`);
+    assert.ok(x.lines.length >= 1 && x.lines[0].line === 2 && x.lines[0].source.includes('export const CRITICAL'), `${shape}: lines ${JSON.stringify(x.lines)}`);
+    assert.deepStrictEqual(x.unparsed.filter((u) => u.name === 'CRITICAL'), [{ name: 'CRITICAL', line, source: x.lines[0].source, error, refused: true }], shape);
+  }
+});
+
+test('DEC-71: two consts after a function on one line: the swallowed one is refused, the one strictB names is not added twice', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const text = block("function f() {} export const CRITICAL = [/a/]; export const MAINLINE = ['main'];");
+  const x = extractBindings(text, { kind: 'js', module: 'review-gate-core' });
+  assert.deepStrictEqual(x.values, { MAINLINE: ['main'] });
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['CRITICAL', 2, FN, true]]);
+  assert.strictEqual(x.lines.length, 1);
+});
+
+test('DEC-71: a const inside a function body is refused by its NAME; the value after the function is unchanged', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const text = block('function helper() {', '  const CRITICAL = [/x/];', '  return CRITICAL;', '}', 'export const OTHER = 1;');
+  const x = extractBindings(text, { kind: 'js', module: 'review-gate-core' });
+  assert.deepStrictEqual(x.values, { OTHER: 1 });
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['CRITICAL', 3, FN, true]]);
+  assert.deepStrictEqual(x.lines.map((l) => l.line), [2]);
+});
+
+test('DEC-71: every declarator of a const is named, split or swallowed, across a comma at a line end, once per file', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const { strictB } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'replay', 'strict-b.mjs')).href);
+  const read = (...decl) => {
+    const text = block(...decl);
+    const x = extractBindings(text, { kind: 'js', module: 'shop' });
+    return { x, first: strictB(text, x.regions).find((e) => e.name === 'A') };
+  };
+  const same = 'declared in the same const as A';
+
+  const split = read("export const A = [1, 2], B = { x: 1, y: 2 }, C = 'a,b';");
+  assert.deepStrictEqual(split.x.values, {});
+  assert.deepStrictEqual(split.x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['A', 2, split.first.why, true], ['B', 2, same, true], ['C', 2, same, true]]);
+
+  const swallowed = read('function f() {} export const A = 1, B = [/a/];');
+  assert.deepStrictEqual(swallowed.x.values, {});
+  assert.deepStrictEqual(swallowed.x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['A', 2, FN, true], ['B', 2, FN, true]]);
+
+  for (const first of ['export const A = 1,', 'export const A = 1, // the first']) {
+    const atEnd = read(first, '  B = 2;');
+    assert.deepStrictEqual(atEnd.x.values, {}, first);
+    assert.deepStrictEqual(atEnd.x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['A', 2, atEnd.first.why, true], ['B', 3, same, true]], first);
+  }
+
+  const k = extractBindings(block('function f() { return `${"}"}`; }', 'export const CRITICAL = [/a/];'), { kind: 'js', module: 'shop' });
+  assert.strictEqual(k.lines.length, 2, 'strictB gives two nameless entries on the function line');
+  assert.strictEqual(k.unparsed.filter((u) => u.name === 'CRITICAL').length, 1, 'a NAME is added once per file');
+});
+
+test('R1: every b() call counts, with a comment before its first argument; a module it cannot read is refused', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const other = 'b() names module unit-step-core, not session-resume';
+  for (const [decl, error] of [
+    [["export const STATE_DIR = b(/* use the step directory */ 'unit-step-core', 'STEPS_DIR', 'docs/plans');"], other],
+    [['export const STATE_DIR = b(// why', " 'unit-step-core', 'STEPS_DIR', 'docs/plans');"], other],
+    [["export const STATE_DIR = b /* c */ ('unit-step-core', 'STEPS_DIR', 'docs/plans');"], other],
+    [["export const STATE_DIR = b('session\\x2dresume', 'STATE_DIR', 'docs/plans');"], 'b() names a module this cannot read'],
+    [["export const STATE_DIR = b(`session-resume`, 'STATE_DIR', 'docs/plans');"], null],
+  ]) {
+    const x = extractBindings(block(...decl), { kind: 'js', module: 'session-resume' });
+    assert.ok(!('STATE_DIR' in x.values), `${decl.join('\n')}: a value`);
+    assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.source, u.refused]), [['STATE_DIR', 2, decl.join('\n'), true]], decl.join('\n'));
+    if (error !== null) assert.strictEqual(x.unparsed[0].error, error, decl.join('\n'));
+  }
+  const own = extractBindings(block("export const STATE_DIR = b(/* c */ 'session-resume', 'STATE_DIR', 'docs/plans');"), { kind: 'js', module: 'session-resume' });
+  assert.deepStrictEqual([own.values, own.unparsed], [{ STATE_DIR: 'docs/plans' }, []], 'the own module with a comment is carried');
+});
+
+test('R3: a nameless shell statement and a refused gates statement keep every line they continue over', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const stack = extractBindings(['# >>> unit-stack [B] - the slot range', 'source \\', '  scripts/project-stack.env', '# <<< unit-stack'].join('\n'), { kind: 'sh' });
+  assert.deepStrictEqual(stack.lines, [{ line: 2, source: 'source \\\n  scripts/project-stack.env', why: 'not an assignment or a function' }]);
+  const gates = extractBindings(['# >>> harness:gates [B]', 'gate env always \\', '  "run $LOCAL"', '# <<< harness:gates'].join('\n'), { kind: 'sh' });
+  assert.deepStrictEqual(gates.unparsed, [{ name: 'gates', line: 2, source: 'gate env always \\\n  "run $LOCAL"', error: 'a gate line with an expansion outside single quotes' }]);
 });
 
 test('toCarried: RegExp -> {re, flags}, deep; other values as they are', async () => {

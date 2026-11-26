@@ -20,9 +20,13 @@
 // own failure. Codex loads a project's .codex/hooks.json only once its .codex/ layer is trusted;
 // ZCode runs the hooks in .zcode/config.json only with hooks.enabled: true.
 // A PostToolUse formatter reads the same paths: import { editedPaths } from this file.
+// The root the patterns read against: the nearest directory up from the input's cwd holding
+// .agents/harness.json (never past a .git), else two directories up from this file (a project copy at
+// .claude/hooks/). The runtime's hooks/edit-guard.mjs calls answer() with that root and logs each hit.
 import { lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { b, findTop, usableEntries } from './scripts/lib/bindings.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -30,10 +34,17 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 // installed packages. An env file is `.env` or `.envrc`, either with a suffix after `.`, `-`, `_` or
 // `~` (.env.local, .env-local, .env~, .envrc.local), or any `<name>.env` (prod.env); a committed
 // template whose last suffix is example, sample or template (.env.example, .env.production.example)
-// stays editable. A project adds its own: a lock file, an auth-state directory, generated code. Every
-// pattern takes `i`, a project's own too: macOS and Windows volumes are case-insensitive by default,
-// so `.ENV` is `.env` there and `NODE_MODULES/x` writes into node_modules.
-export const PROTECTED = [/(^|\/)(?:\.env(?:rc)?(?:[.~_-](?!(?:[^/]*\.)?(?:example|sample|template)$)[^/]*)?|[^/]+\.env)$/i, /(^|\/)node_modules(\/|$)/i];
+// stays editable. A project adds its own (a lock file, an auth-state directory, generated code) in
+// .agents/harness.json as `"bindings": {"edit-guard": {"PROTECTED": [{"re": "^generated/", "flags": "i"}]}}`;
+// the two built-in patterns always stay. Every pattern takes `i`, a project's own too: macOS and
+// Windows volumes are case-insensitive by default, so `.ENV` is `.env` there and `NODE_MODULES/x`
+// writes into node_modules.
+export const PROTECTED = [/(^|\/)(?:\.env(?:rc)?(?:[.~_-](?!(?:[^/]*\.)?(?:example|sample|template)$)[^/]*)?|[^/]+\.env)$/i, /(^|\/)node_modules(\/|$)/i, ...b('edit-guard', 'PROTECTED', [])];
+
+// DEC-44(1): a project entry that is not a usable pattern is dropped (the hook logs it), never thrown.
+const OWN = usableEntries('edit-guard', 'PROTECTED', PROTECTED.splice(2));
+PROTECTED.push(...OWN.kept);
+export const DROPPED = OWN.dropped;
 
 /** `p` relative to `root` with `/` separators when inside it, else `p` itself. */
 function repoRel(root, p) {
@@ -76,12 +87,17 @@ function physicalPath(written) {
   }
 }
 
+/** The repository top for a call: findTop(input.cwd) when the input names a cwd and one is found, else ROOT. */
+export function rootFor(input) {
+  return (typeof input?.cwd === 'string' && input.cwd !== '' ? findTop(input.cwd) : null) ?? ROOT;
+}
+
 /**
  * Every path one tool call writes, moves or deletes: `{ abs, rel, real }`, rel repo-relative when
  * inside `root`, real the same for the path the file system writes. Both are checked: resolve() and
  * relative() only normalise text, so `deps/x` with `deps -> node_modules` reads as an ordinary path.
  */
-export function editedPaths(input, root = ROOT) {
+export function editedPaths(input, root = rootFor(input)) {
   const toolInput = input?.tool_input ?? {};
   const base = typeof input?.cwd === 'string' && input.cwd !== '' ? input.cwd : root;
   const raw = [];
@@ -122,17 +138,23 @@ export function editedPaths(input, root = ROOT) {
 }
 
 /** The first protected path the call edits, or null. */
-export function protectedHit(input, root = ROOT) {
+export function protectedHit(input, root = rootFor(input)) {
   return editedPaths(input, root).find(({ rel, real }) => PROTECTED.some((re) => re.test(rel) || re.test(real))) ?? null;
+}
+
+/** The hook's answer for one call: `{ exit: 0, stderr: '', hit: null }`, or exit 2 with the BLOCKED line and the hit. */
+export function answer(input, root = rootFor(input)) {
+  const hit = protectedHit(input, root);
+  if (!hit) return { exit: 0, stderr: '', hit: null };
+  const via = hit.real === hit.rel ? '' : ` (it writes ${hit.real})`;
+  return { exit: 2, stderr: `BLOCKED (protected-path): ${hit.rel}${via} is a path an agent never edits (secrets or installed packages); ask the owner.\n`, hit };
 }
 
 function main() {
   try {
-    const hit = protectedHit(JSON.parse(readFileSync(0, 'utf8') || '{}'));
-    if (!hit) return 0;
-    const via = hit.real === hit.rel ? '' : ` (it writes ${hit.real})`;
-    process.stderr.write(`BLOCKED (protected-path): ${hit.rel}${via} is a path an agent never edits (secrets or installed packages); ask the owner.\n`);
-    return 2;
+    const a = answer(JSON.parse(readFileSync(0, 'utf8') || '{}'));
+    if (a.stderr) process.stderr.write(a.stderr);
+    return a.exit;
   } catch {
     return 0; // never block on a parse failure
   }

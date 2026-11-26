@@ -18,7 +18,7 @@ const TEMPLATES = path.join(ROOT, 'skills', 'harness-bootstrap', 'templates');
 // The number of tests in each shipped suite. Adding or removing a test changes this on purpose.
 const SUITES = {
   'command-guard': 25,
-  'edit-guard': 9,
+  'edit-guard': 12,
   'harness-guard': 64,
   'context-budget': 8,
   'session-resume': 20,

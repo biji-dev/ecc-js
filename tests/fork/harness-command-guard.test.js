@@ -246,6 +246,88 @@ async function main() {
     for (const c of [undefined, null, {}, 42, '', '"', "'", '$(', '`', 'a <<', '((((', '\\']) assert.strictEqual(guard.check(c), null, String(c));
   });
 
+  console.log('\nedit-guard adapter');
+  const EDIT_ADAPTER = path.join(SKILL, 'runtime', 'hooks', 'edit-guard.mjs');
+  const editAt = (top, rel, tool = 'Edit') => ({ tool_name: tool, tool_input: { file_path: path.join(top, rel) }, cwd: top, session_id: 'sess-2' });
+  const addFile = (top, rel) => ({ tool_name: 'apply_patch', tool_input: { command: `*** Begin Patch\n*** Add File: ${rel}\n+x\n*** End Patch\n` }, cwd: top, session_id: 'sess-3' });
+
+  await test('a Claude Code Edit of .env in a harness repo exits 2 with BLOCKED and logs one deny line with exactly the log keys', async () => {
+    const top = repo({ schema: 1, project: 'shop' });
+    const home = harnessHome();
+    const r = adapter({ cwd: top, input: editAt(top, '.env'), home, file: EDIT_ADAPTER });
+    assert.strictEqual(r.status, 2, r.err);
+    assert.strictEqual(r.out, '');
+    assert.match(r.err, /^BLOCKED \(protected-path\): \.env is /);
+    const lines = await logLines(home);
+    assert.strictEqual(lines.length, 1, JSON.stringify(lines));
+    assert.deepStrictEqual(Object.keys(lines[0]), KEYS);
+    const { at, ...rest } = lines[0];
+    assert.match(at, /^\d{4}-\d\d-\d\dT/);
+    assert.deepStrictEqual(rest, {
+      project: 'shop', top, session: 'sess-2', host: 'alpha', decision: 'deny', rule: 'protected-path',
+      reason: 'a path an agent never edits (secrets or installed packages)', cmd: 'Edit .env',
+    });
+  });
+
+  await test('a Codex apply_patch adding node_modules/x/index.js exits 2 and is logged', async () => {
+    const top = repo({ schema: 1, project: 'shop' });
+    const home = harnessHome();
+    const r = adapter({ cwd: top, input: addFile(top, 'node_modules/x/index.js'), home, file: EDIT_ADAPTER });
+    assert.strictEqual(r.status, 2, r.err);
+    assert.match(r.err, /^BLOCKED \(protected-path\): node_modules\/x\/index\.js is /);
+    const lines = await logLines(home);
+    assert.deepStrictEqual(lines.map((l) => [l.decision, l.rule, l.session, l.cmd]), [['deny', 'protected-path', 'sess-3', 'apply_patch node_modules/x/index.js']]);
+  });
+
+  await test('an edit of .env with no .agents/harness.json up from input.cwd: exit 0, no output, no guard-log directory', async () => {
+    const plain = repo(null, 'edit-guard-plain-');
+    const home = harnessHome();
+    const r = adapter({ cwd: plain, input: editAt(plain, '.env'), home, file: EDIT_ADAPTER });
+    assert.deepStrictEqual([r.status, r.out, r.err], [0, '', '']);
+    assert.ok(!fs.existsSync(path.join(home, 'guard-log')), 'a guard-log directory was made');
+  });
+
+  await test('edit-guard hook input that does not parse: exit 0, no output, no log', async () => {
+    const top = repo({ schema: 1, project: 'shop' });
+    const home = harnessHome();
+    const r = adapter({ cwd: top, input: 'not json {', home, file: EDIT_ADAPTER });
+    assert.deepStrictEqual([r.status, r.out, r.err], [0, '', '']);
+    assert.deepStrictEqual(await logLines(home), []);
+  });
+
+  await test('a runtime copy whose templates/edit-guard.mjs throws on import: exit 0, no output, one failopen guard-error line', async () => {
+    const copy = tmp('edit-guard-runtime-');
+    fs.cpSync(path.join(SKILL, 'runtime'), path.join(copy, 'runtime'), { recursive: true });
+    fs.mkdirSync(path.join(copy, 'templates', 'scripts', 'lib'), { recursive: true });
+    fs.copyFileSync(path.join(SKILL, 'templates', 'scripts', 'lib', 'bindings.mjs'), path.join(copy, 'templates', 'scripts', 'lib', 'bindings.mjs'));
+    fs.writeFileSync(path.join(copy, 'templates', 'edit-guard.mjs'), "throw new Error('broken template\\nsecond line');\n");
+    const top = repo({ schema: 1, project: 'shop' });
+    const home = harnessHome();
+    const r = adapter({ cwd: top, input: editAt(top, '.env'), home, file: path.join(copy, 'runtime', 'hooks', 'edit-guard.mjs') });
+    assert.deepStrictEqual([r.status, r.out, r.err], [0, '', '']);
+    const lines = await logLines(home);
+    assert.deepStrictEqual(lines.map((l) => [l.decision, l.rule, l.reason, l.cmd]), [['failopen', 'guard-error', 'broken template', 'Edit']]);
+  });
+
+  await test('DEC-44(1): a PROTECTED entry that does not compile is dropped and logged once per run; the good pattern still blocks', async () => {
+    const top = repo({ schema: 1, project: 'shop', bindings: { 'edit-guard': { PROTECTED: [{ re: '(' }, { re: '^gen/' }] } } });
+    const home = harnessHome();
+    const r = adapter({ cwd: top, input: editAt(top, 'gen/a.ts'), home, file: EDIT_ADAPTER });
+    assert.strictEqual(r.status, 2, r.err);
+    assert.match(r.err, /^BLOCKED \(protected-path\): gen\/a\.ts is /);
+    const lines = await logLines(home);
+    assert.deepStrictEqual(lines.map((l) => [l.decision, l.rule]), [['failopen', 'guard-error'], ['deny', 'protected-path']]);
+    assert.ok(lines[0].reason.startsWith('bad binding: bindings.edit-guard.PROTECTED[0]: does not compile:'), lines[0].reason);
+    assert.strictEqual(lines[0].cmd, 'Edit');
+    assert.strictEqual(lines[1].cmd, 'Edit gen/a.ts');
+    const s = adapter({ cwd: top, input: editAt(top, 'src/a.ts'), home, file: EDIT_ADAPTER });
+    assert.deepStrictEqual([s.status, s.out, s.err], [0, '', '']);
+    const after = (await logLines(home)).slice(lines.length);
+    assert.strictEqual(after.length, 1, JSON.stringify(after));
+    assert.deepStrictEqual([after[0].decision, after[0].rule, after[0].cmd], ['failopen', 'guard-error', 'Edit']);
+    assert.ok(after[0].reason.startsWith('bad binding: bindings.edit-guard.PROTECTED[0]: does not compile:'), after[0].reason);
+  });
+
   for (const dir of created.reverse()) fs.rmSync(dir, { recursive: true, force: true });
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);

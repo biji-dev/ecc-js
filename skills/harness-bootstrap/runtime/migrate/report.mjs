@@ -51,7 +51,9 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
   for (const u of list(b.unparsed)) {
     if (u.name === null || u.name === undefined) continue; // a whole-file throw: its blocker says it
     const unread = u.resolved === 'unread' ? `; v14 does not read ${u.module}.${u.name}` : '';
-    localfix(`${u.path} ${u.name} (${u.error}${unread})`);
+    // DEC-73: a [B] reader's refusal names its rule (token, scanner, strictB)
+    const rule = u.rule ? `; refused by ${u.rule}` : '';
+    localfix(`${u.path} ${u.name} (${u.error}${unread}${rule})`);
     if (u.resolved === 'existing') diff('bindings', `${u.key || `${u.module}.${u.name}`} unparsed at ${at(u.path, u.line)}, resolved by existing`);
   }
   for (const x of list(b.localLines)) localfix(`${x.path} line ${x.line} (${x.why})`);

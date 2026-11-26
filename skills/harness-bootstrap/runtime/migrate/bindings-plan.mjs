@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { ALIASES, bindingErrors, bindingFrom, revive, validateBindings } from '../lib/bindings.mjs';
-import { extractBindings, kindOf, maskedSha } from './extract.mjs';
+import { countName, extractBindings, kindOf, maskedSha } from './extract.mjs';
 import { lookup, matchMasked } from './history.mjs';
 import { fileEntries, moduleOf } from './manifest.mjs';
 
@@ -163,6 +163,102 @@ function lineOf(lines, regions, kind, name) {
   return undefined;
 }
 
+/**
+ * DEC-72, DEC-73: the token rule for one install file whose template has a v14 text. A NAME v14 reads there is
+ * carried only when its text agrees with the template's: one accepted entry, no more whole-word mentions of
+ * NAME in the token text (extract's `tokens`: every [B] region line and stray marker line) than the template's
+ * baseline t, and (js) an accepted value that names no other read NAME mentioned more often than its t.
+ *   ext       extractBindings' result for the install file
+ *   reads     the NAMEs v14 reads in `module` (now14 values and functions; `gates` is exempt)
+ *   at        V, the history entry the plan matched for the file, or null (one without `counts` reads as null)
+ *   versions  every history entry recorded for the file's path; those with `counts` are H(F)
+ * c(NAME) leaves out the self-argument of NAME's own b() value (DEC-74); history counts stay raw.
+ * t is V.counts[NAME] (0 without the key) with V, else the highest counts[NAME] over H(F), at least 1. A NAME
+ * extract already refused is left to DEC-66/67. Returns the refused NAMEs in byte order:
+ * [{name, line, source, error, refused: true, rule: 'token'}]. Known limits: a NAME computed at run time, eval.
+ */
+export function tokenRule({ ext, kind, module, reads, at = null, versions = [] }) {
+  const V = at && isObject(at.counts) ? at : null;
+  const H = (Array.isArray(versions) ? versions : []).filter((e) => e && isObject(e.counts));
+  const tokens = ext.tokens || { lines: [], accepted: [], escapeAt: null };
+  const text = tokens.lines.map((l) => l.text).join('\n');
+  const memo = new Map();
+  // DEC-74: one mention goes uncounted, the second argument of the b('<module>', '<NAME>', ...) call that is the
+  // value of NAME's own accepted entry (js, both string literals); a nested or second self-reference counts
+  const selfArg = (n) => {
+    const own = kind === 'js' ? tokens.accepted.filter((a) => a.name === n) : [];
+    if (own.length !== 1 || typeof module !== 'string' || module === '') return 0;
+    const lit = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const q = (s) => `(?:'${lit(s)}'|"${lit(s)}")`;
+    // the first such call after NAME's `=`, whether the value is that call or wraps it (Number(... ?? b(...)))
+    const head = new RegExp(`(?<![A-Za-z0-9_$])${lit(n)}\\s*=`).exec(own[0].source);
+    if (!head) return 0;
+    const re = new RegExp(`(?<![A-Za-z0-9_$.])b\\(\\s*${q(module)}\\s*,\\s*${q(n)}\\s*,`);
+    return re.test(own[0].source.slice(head.index + head[0].length)) ? 1 : 0;
+  };
+  const c = (n) => {
+    if (!memo.has(n)) memo.set(n, countName(n, text) - selfArg(n));
+    return memo.get(n);
+  };
+  const t = (n) => {
+    if (V) return has(V.counts, n) ? V.counts[n] : 0;
+    let max = 1;
+    for (const e of H) if (has(e.counts, n) && e.counts[n] > max) max = e.counts[n];
+    return max;
+  };
+  const names = [...new Set(reads)].filter((n) => n !== 'gates').sort(byteOrder);
+  const skip = new Set(ext.unparsed.map((u) => u.name));
+  const acceptedOf = (n) => (kind === 'js' ? tokens.accepted.filter((a) => a.name === n) : []);
+  const countOf = (n) => (kind === 'js' ? acceptedOf(n).length : has(ext.values, n) || has(ext.functions, n) ? 1 : 0);
+  const asPlace = (l) => ({ line: l.line, source: l.text });
+  const holding = (n) => tokens.lines.find((l) => countName(n, l.text) > 0);
+  // where a refused NAME is reported: its first accepted entry (js), its assignment or function line (sh),
+  // else the first token line that names it
+  const placeOf = (n) => {
+    const e = acceptedOf(n)[0];
+    if (e) return { line: e.line, source: e.source };
+    const esc = n.replace(/[$]/g, '\\$');
+    const decl = kind === 'sh' && countOf(n) > 0 ? tokens.lines.find((l) => new RegExp(`^\\s*(?:${esc}=|${esc}\\s*\\(\\))`).test(l.text)) : undefined;
+    return asPlace(decl || holding(n));
+  };
+  const out = [];
+  const refused = new Set();
+  const refuse = (n, error, place) => {
+    refused.add(n);
+    out.push({ name: n, line: place.line, source: place.source, error, refused: true, rule: 'token' });
+  };
+  for (const n of names) {
+    if (skip.has(n)) continue;
+    const cn = c(n);
+    const a = countOf(n);
+    if (a === 0) {
+      if (cn > 0) refuse(n, `named ${cn} times, the template ${t(n)}, in no entry migrate reads`, asPlace(holding(n)));
+      continue;
+    }
+    if (a >= 2) {
+      refuse(n, `named ${cn} times, the template ${t(n)}, in ${a} entries`, placeOf(n));
+      continue;
+    }
+    if (cn > t(n)) {
+      refuse(n, `named ${cn} times, the template ${t(n)}`, placeOf(n));
+      continue;
+    }
+    if (kind === 'js') {
+      const source = acceptedOf(n)[0].source;
+      const x = names.find((y) => y !== n && countName(y, source) > 0 && c(y) > t(y));
+      if (x !== undefined) refuse(n, `its value names ${module}.${x}`, placeOf(n));
+    }
+  }
+  // rule 5: an identifier escape outside every accepted entry, where the template has none
+  const escapeAt = kind === 'js' ? tokens.escapeAt : null;
+  if (escapeAt && (V ? V.escape !== true : !H.some((e) => e.escape === true))) {
+    for (const n of names) {
+      if (!skip.has(n) && !refused.has(n) && countOf(n) === 0) refuse(n, 'identifier escape', asPlace(escapeAt));
+    }
+  }
+  return out.sort((x, y) => byteOrder(x.name, y.name));
+}
+
 // The first line of the gates region, 1-based.
 const gatesLine = (regions) => {
   const r = regions.find((x) => x.form === 'gates');
@@ -275,8 +371,18 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     const now14 = existsSync(join(runtimeDir, template)) ? runtimeOf(template, kind, module) : null;
     // DEC-67: `read`, whether v14's runtime reads module.NAME; a file whose template is gone reads nothing
     const reads = (name) => now14 !== null && (has(now14.values, name) || has(now14.functions, name) || (name === 'gates' && now14.gates !== null));
+    if (now14) {
+      // DEC-72, DEC-73: a NAME the token rule refuses leaves `values` and is an unparsed entry like extract's own
+      const versions = Object.values((history && history.templates && history.templates[template]) || {});
+      const read14 = [...Object.keys(now14.values), ...Object.keys(now14.functions)];
+      for (const r of tokenRule({ ext, kind, module, reads: read14, at, versions })) {
+        delete ext.values[r.name];
+        delete ext.functions[r.name];
+        ext.unparsed.push(r);
+      }
+    }
     for (const u of ext.unparsed) {
-      out.unparsed.push({ module, path, line: u.line, name: u.name, error: u.error, source: u.source, ...(u.refused ? { refused: true } : {}), read: reads(u.name) });
+      out.unparsed.push({ module, path, line: u.line, name: u.name, error: u.error, source: u.source, ...(u.refused ? { refused: true } : {}), ...(u.rule ? { rule: u.rule } : {}), read: reads(u.name) });
     }
     for (const l of ext.lines) out.localLines.push({ module, path, line: l.line, why: l.why, source: l.source });
     if (!now14) {
@@ -440,6 +546,8 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     const key = keyOf(u.module, u.name);
     u.key = key;
     const why = u.error;
+    // DEC-73: a [B] reader's refusal names its rule right after the place
+    const place = `${atLine(u.path, u.line)}${u.rule ? ` (refused by ${u.rule})` : ''}`;
     if (!u.read) {
       u.resolved = 'unread';
       out.unread.push({ module: u.module, name: u.name, path: u.path, line: u.line, why, source: u.source });
@@ -452,11 +560,11 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
         out.handBound.push({ module: u.module, name: u.name, field, default: def, path: u.path, line: u.line, why, source: u.source });
       } else {
         u.resolved = null;
-        out.blocked.push(`bind ${key} by hand in .agents/harness.json: the install's code was ${regionText(u.source)} at ${atLine(u.path, u.line)}; ${field} in .agents/harness.json does not take effect`);
+        out.blocked.push(`bind ${key} by hand in .agents/harness.json: the install's code was ${regionText(u.source)} at ${place}; ${field} in .agents/harness.json does not take effect`);
       }
     } else {
       u.resolved = null;
-      out.blocked.push(`bind ${key} by hand in .agents/harness.json: the install's code was ${regionText(u.source)} at ${atLine(u.path, u.line)}`);
+      out.blocked.push(`bind ${key} by hand in .agents/harness.json: the install's code was ${regionText(u.source)} at ${place}`);
     }
   }
 

@@ -1033,7 +1033,7 @@ function registerCases() {
       assert.strictEqual(last(dry, 2), `MIGRATE register ADD ${path.basename(fx.repo)}`, dry.out);
       assert.strictEqual(existsSync(join(fx.harnessHome, 'repos.json')), false);
       // DEC-57, DEC-66: the old install's function rules are refused, a local fix the harness.json binding resolves
-      const guardLocalfix = 'MIGRATE bindings LOCALFIX .claude/hooks/command-guard.mjs EXTRA_RULES (holds a function)';
+      const guardLocalfix = 'MIGRATE bindings LOCALFIX .claude/hooks/command-guard.mjs EXTRA_RULES (holds a function; refused by strictB)';
       assert.ok(dry.lines.includes(guardLocalfix), dry.out);
       assert.ok(dry.lines.some((l) => l.startsWith('MIGRATE bindings DIFF command-guard.EXTRA_RULES unparsed at .claude/hooks/command-guard.mjs:') && l.endsWith(', resolved by existing')), dry.out);
 

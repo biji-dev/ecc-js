@@ -369,11 +369,15 @@ function markerLines(lines, kind, header) {
 }
 
 // The text of the strictB entry at 1-based `line` in region `r`: its line up to the line before the next
-// entry's line in the region (or the region's end), trailing blank and comment-only lines dropped.
+// entry's line in the region (or the region's end), less a trailing tail of lines that is only whitespace
+// and comments taken whole (B-3): a line with code after a comment stays, with every line before it.
 function entrySource(lines, r, line, nextLine) {
   const last = Math.max(line - 1, Math.min(r.end, nextLine === null ? r.end : nextLine - 2));
   const out = lines.slice(line - 1, last + 1);
-  while (out.length > 1 && (out[out.length - 1].trim() === '' || JS_COMMENT.test(out[out.length - 1]))) out.pop();
+  for (let k = 1; k < out.length; k += 1) {
+    const tail = out.slice(k).join('\n');
+    if (nextSignificant(tail, 0) === tail.length) return out.slice(0, k).join('\n');
+  }
   return out.join('\n');
 }
 
@@ -501,9 +505,12 @@ function constNames(source) {
   return out;
 }
 
-// Every JS [B] value comes from strictB, never from evaluating the install's text here (DEC-57).
+// Every JS [B] value comes from strictB, never from evaluating the install's text here (DEC-57). Returns the
+// accepted entries, each value put in `values`: [{name, line, source}]. Each unparsed entry names the rule that
+// refused it (DEC-73): `strictB` for strictB's own refusal, `scanner` for this reader's.
 function extractJs(text, lines, regions, module, out) {
   const entries = strictB(text, regions);
+  const accepted = [];
   const regionOf = (line) => regions.find((r) => line - 1 >= r.start && line - 1 <= r.end);
   const named = new Set(entries.filter((e) => e.name !== null).map((e) => e.name));
   const joined = new Set(); // DEC-71: each NAME is added at most once per file
@@ -514,7 +521,7 @@ function extractJs(text, lines, regions, module, out) {
       if (named.has(n.name) || joined.has(n.name)) continue;
       joined.add(n.name);
       const line = e.line + (source.slice(0, n.index).match(/\n/g) || []).length;
-      out.unparsed.push({ name: n.name, line, source, error, refused: true });
+      out.unparsed.push({ name: n.name, line, source, error, refused: true, rule: 'scanner' });
     }
   };
   entries.forEach((e, k) => {
@@ -530,18 +537,21 @@ function extractJs(text, lines, regions, module, out) {
       return;
     }
     const other = e.ok && module ? otherModule(source, module) : null;
-    if (other !== null) out.unparsed.push({ name: e.name, line: e.line, source, error: other, refused: true });
-    else if (e.ok) out.values[e.name] = toCarried(e.value);
-    else {
-      out.unparsed.push({ name: e.name, line: e.line, source, error: e.why, refused: true });
+    if (other !== null) out.unparsed.push({ name: e.name, line: e.line, source, error: other, refused: true, rule: 'scanner' });
+    else if (e.ok) {
+      out.values[e.name] = toCarried(e.value);
+      accepted.push({ name: e.name, line: e.line, source });
+    } else {
+      out.unparsed.push({ name: e.name, line: e.line, source, error: e.why, refused: true, rule: 'strictB' });
       refuseJoined(e, source);
     }
   });
+  return accepted;
 }
 
 function assignInto(line, i, out) {
   const a = parseAssign(line);
-  if (a.error) out.unparsed.push({ name: a.name, line: i + 1, source: line.trim(), error: a.error });
+  if (a.error) out.unparsed.push({ name: a.name, line: i + 1, source: line.trim(), error: a.error, rule: 'scanner' });
   else out.values[a.name] = a.value;
 }
 
@@ -558,7 +568,7 @@ function extractGates(lines, r, out) {
     try {
       words = shellWords(stmt);
     } catch (error) {
-      out.unparsed.push({ name: 'gates', line: first + 1, source: stmt.trim(), error: error.message });
+      out.unparsed.push({ name: 'gates', line: first + 1, source: stmt.trim(), error: error.message, rule: 'scanner' });
       continue;
     }
     const t = words.map((w) => w.text);
@@ -569,7 +579,7 @@ function extractGates(lines, r, out) {
       const error = SH_ASSIGN.test(line) ? 'an assignment inside the gates block'
         : bad && /^gate(_counted)?$/.test(t[0]) ? 'a gate line with an expansion outside single quotes'
           : 'not a gate or gate_counted line';
-      out.unparsed.push({ name: 'gates', line: first + 1, source: stmt.trim(), error });
+      out.unparsed.push({ name: 'gates', line: first + 1, source: stmt.trim(), error, rule: 'scanner' });
     }
   }
 }
@@ -591,7 +601,7 @@ function extractStack(lines, r, out) {
       let j = i + 1;
       while (j < r.end && !(lines[j].trim() === '}' && lines[j].length - lines[j].trimStart().length <= indent)) j += 1;
       if (j >= r.end) {
-        out.unparsed.push({ name: f[2], line: i + 1, source: line.trim(), error: 'no closing } in the block' });
+        out.unparsed.push({ name: f[2], line: i + 1, source: line.trim(), error: 'no closing } in the block', rule: 'scanner' });
         i += 1;
         continue;
       }
@@ -606,12 +616,56 @@ function extractStack(lines, r, out) {
   }
 }
 
+const WORD = /[A-Za-z0-9_$]+/g;
+const COUNTED = /^[A-Z_][A-Z0-9_]*$/;
+const ESCAPE = /\\[ux]/;
+const byteOrder = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** The whole-word occurrences of `name` in `text`: (?<![A-Za-z0-9_$])name(?![A-Za-z0-9_$]). */
+export function countName(name, text) {
+  let n = 0;
+  for (const m of String(text).matchAll(WORD)) if (m[0] === name) n += 1;
+  return n;
+}
+
+// DEC-72, DEC-73: the token facts of a text. The token text is every line of every [B] region plus every stray
+// [B] marker line, code, comments and strings alike. `counts` (keys in byte order) holds each maximal
+// [A-Za-z0-9_$]+ run that is UPPER_SNAKE or names one of the text's own values, functions or unparsed entries;
+// `escape` is whether a token line outside every accepted entry's source lines holds \u or \x (js only), and
+// `escapeAt` that first line.
+function tokenFacts(lines, kind, out, accepted) {
+  const at = new Set(out.stray.map((l) => l - 1));
+  for (const r of out.regions) for (let i = r.start; i <= r.end; i += 1) at.add(i);
+  const idx = [...at].sort((a, b) => a - b);
+  const own = new Set([...Object.keys(out.values), ...Object.keys(out.functions), ...out.unparsed.map((u) => u.name).filter((n) => typeof n === 'string')]);
+  const counts = new Map();
+  for (const i of idx) {
+    for (const m of lines[i].matchAll(WORD)) if (COUNTED.test(m[0]) || own.has(m[0])) counts.set(m[0], (counts.get(m[0]) || 0) + 1);
+  }
+  const covered = new Set();
+  for (const a of accepted) {
+    const n = a.source.split('\n').length;
+    for (let k = 0; k < n; k += 1) covered.add(a.line - 1 + k);
+  }
+  const esc = kind === 'js' ? idx.find((i) => !covered.has(i) && ESCAPE.test(lines[i])) : undefined;
+  return {
+    lines: idx.map((i) => ({ line: i + 1, text: lines[i] })),
+    accepted,
+    counts: Object.fromEntries([...counts].sort((a, b) => byteOrder(a[0], b[0]))),
+    escape: esc !== undefined,
+    escapeAt: esc === undefined ? null : { line: esc + 1, text: lines[esc] },
+  };
+}
+
 /**
- * The [B] bindings of `text`: { values, functions, gates, unparsed, regions, stray, lines }. Never throws on
- * content. `functions` is always {} (strictB refuses a function). A refused JS binding is an `unparsed` entry
- * {name, line, source, error, refused: true}; a thing in a region with no name (a function statement, a stray
- * expression) is a `lines` entry {line, source, why}, never in `unparsed`. A const strictB joined into such a
- * thing, or a further declarator of a refused const, is also an `unparsed` entry under its own NAME (DEC-71).
+ * The [B] bindings of `text`: { values, functions, gates, unparsed, regions, stray, lines, tokens }. Never
+ * throws on content. `functions` is always {} (strictB refuses a function). A refused JS binding is an
+ * `unparsed` entry {name, line, source, error, refused: true, rule}; a thing in a region with no name (a
+ * function statement, a stray expression) is a `lines` entry {line, source, why}, never in `unparsed`. A const
+ * strictB joined into such a thing, or a further declarator of a refused const, is also an `unparsed` entry
+ * under its own NAME (DEC-71). Every unparsed entry names its `rule`: 'strictB' or 'scanner' (DEC-73).
+ * `tokens` is the token rule's facts (DEC-72): {lines: [{line, text}], accepted: [{name, line, source}] (js),
+ * counts, escape, escapeAt}.
  */
 export function extractBindings(text, { kind, module } = {}) {
   const lines = norm(text).split('\n');
@@ -619,8 +673,9 @@ export function extractBindings(text, { kind, module } = {}) {
   const regions = kind === 'js' ? findJsRegions(lines, header) : kind === 'sh' ? findShRegions(lines, header) : null;
   if (!regions) throw new Error(`unknown kind: ${kind}`);
   const out = { values: {}, functions: {}, gates: null, unparsed: [], regions, stray: [], lines: [] };
+  let accepted = [];
   if (kind === 'js') {
-    extractJs(String(text), lines, regions, module, out);
+    accepted = extractJs(String(text), lines, regions, module, out);
   } else {
     for (const r of regions) {
       if (r.form === 'gates') extractGates(lines, r, out);
@@ -634,5 +689,6 @@ export function extractBindings(text, { kind, module } = {}) {
   }
   const inRegion = (i) => regions.some((r) => i >= r.start && i <= r.end);
   out.stray = markerLines(lines, kind, header).filter((i) => !inRegion(i)).map((i) => i + 1);
+  out.tokens = tokenFacts(lines, kind, out, accepted);
   return out;
 }

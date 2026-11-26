@@ -333,7 +333,7 @@ test("each plan id: a branch carrying the id merges into the id's task branch wh
 const GATE = 'scripts/review-gate.mjs';
 const LANDING_CRITICAL = '[/^src\\/money\\//]';
 const SOURCES = fs.readFileSync(path.join(ROOT, 'scripts/lib/run-sources.mjs'), 'utf8');
-const ledgerDir = (name) => new RegExp(`^export const ${name} = (["'])(.*?)\\1;`, 'm').exec(SOURCES)?.[2];
+const ledgerDir = (name) => new RegExp(`^export const ${name} = (?:b\\('run-sources', '${name}', )?(["'])(.*?)\\1\\)?;`, 'm').exec(SOURCES)?.[2];
 const LEDGERS = { codex: ledgerDir('LEDGER_DIR'), claude: ledgerDir('CLAUDE_LEDGER_DIR') };
 const LANDS = 'land/money';
 

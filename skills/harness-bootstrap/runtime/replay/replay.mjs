@@ -1,6 +1,6 @@
 // harness replay: the old copy against the runtime (harness v14, slice S3, C6). [M] mechanism (ships as-is).
 /**
- *   replay({ top, oldDir, last, runtimeDir }) -> Promise<{ same, diffs, skipped }>
+ *   replay({ top, oldDir, last, runtimeDir, release }) -> Promise<{ same, diffs, skipped, release }>
  *
  * top is the install (it holds .agents/harness.json), oldDir the old copy in the install layout
  * (<old>/scripts/run-gates.sh, <old>/scripts/lib/review-gate-core.mjs). Three comparisons, in this order:
@@ -27,10 +27,22 @@
  *           timeout, output that does not read) is a `cells old|new` error diff, never a skip; a present
  *           export that throws is a cell outcome (decide: `throws | ...`) or a child failure (landing,
  *           isLandingCritical), so a DIFF either way.
+ * The release table (releases.json beside this file, written by releases-gen.mjs; no env var, flag or
+ * argument points replay at another) feeds two rules (rules.mjs): template-default on a `bindings` diff,
+ * and release-v<k> on a cells diff cellRule gives none. k is `release` (the --release flag, source flag),
+ * else <oldDir>/.agents/harness-manifest.json's skillVersion (source manifest), else the best match of
+ * the old cells (source best-match); the rule is in force only for k below newest - 1, and `release` in
+ * the result is then { version: k, source }, else null. release-v<k> also needs the new cell's text to
+ * be the template's stock outcome for its key, read from <runtimeDir>/templates/scripts/lib/
+ * review-gate.golden.json only. A table that does not read is a skipped { half: 'releases', why } and
+ * neither rule fires; a golden that does not read is one too, and release-v<k> is not in force.
  * A diff is { merge, field, old, new, intended, oldText?, newText? }; `same` counts the comparisons that
- * matched; `skipped` lists what was not compared: { half: 'gates' | 'cells', path } for a half whose old
- * file is missing, then { half: 'cells decide' | 'cells landing', missing: [name] } for a cell half the
- * old core lacks exports for (skipLine prints both shapes). The temp dir goes in a finally; while
+ * matched; `skipped` lists what was not compared: { half: 'releases', why } first for a table, then a
+ * golden, that does not read, { half: 'gates' | 'cells', path } for a half whose old file is missing, then
+ * { half: 'cells decide' | 'cells landing', missing: [name], core } for a cell half the old core lacks
+ * exports for, `core` where the old core's bytes come from (DEC-50, rules.mjs coreProvenance:
+ * 'shipped v<a>[..v<b>][, ...]' (every version whose cores hold them, as runs), 'differs' or
+ * 'unchecked'; skipLine prints each shape). The temp dir goes in a finally; while
  * replay() runs, a SIGTERM, SIGINT or SIGHUP kills every live child's group (child.mjs killLive), removes
  * the temp dir and the handlers, and raises the signal again, so the exit status is the signal's.
  */
@@ -38,13 +50,58 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ALIASES, revive } from '../lib/bindings.mjs';
 import { killLive, replayEnv, runCaptured } from './child.mjs';
 import { ARRAY_NAMES, HALF_NEEDS } from './matrix.mjs';
-import { ABSENT, bindingsRule, cellRule, gateRewrite, lightPathsHold, t7SelfTest } from './rules.mjs';
+import {
+  ABSENT, bindingsRule, cellDigest, cellRule, coreProvenance, gateRewrite, lightPathsHold, listText, readGolden, releaseRule, releaseTable, releaseVersion, t7SelfTest, words,
+} from './rules.mjs';
 import { assignedValue, gatesBlock, stubGates } from './shell.mjs';
 
 export const RUN_TIMEOUT_MS = 120000;
+// the release table beside this file: no env var, flag or argument names another one
+const RELEASES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'releases.json');
+
+/** The release table: { table } or { why } (rules.mjs releaseTable; a missing file is a why too). */
+function loadReleases() {
+  let text;
+  try {
+    text = fs.readFileSync(RELEASES, 'utf8');
+  } catch {
+    return { why: 'releases.json is missing' };
+  }
+  return releaseTable(text);
+}
+
+/** The runtime template's golden matrix (rules.mjs readGolden): { golden } or { why }; read from runtimeDir only. */
+function loadGolden(runtimeDir) {
+  let text = null;
+  try {
+    text = fs.readFileSync(path.join(runtimeDir, 'templates', 'scripts', 'lib', 'review-gate.golden.json'), 'utf8');
+  } catch {
+    // does not read: readGolden(null) says so
+  }
+  return readGolden(text);
+}
+
+/** The old dir's manifest (.agents/harness-manifest.json) as parsed, or null. */
+function readOldManifest(oldDir) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(oldDir, '.agents', 'harness-manifest.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** sha256 hex of a file's bytes, or null when it does not read. */
+function fileSha256(file) {
+  try {
+    return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  } catch {
+    return null;
+  }
+}
 const sha8 = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 8);
 
 function getPath(data, field) {
@@ -112,7 +169,6 @@ function readRun(r) {
 
 const runText = (x) => `${x.status} mode=${x.mode ?? '-'}${Object.entries(x.gates).map(([g, v]) => ` ${g}=${v}`).join('')}`;
 
-const words = (outcomes, cell) => (cell === ABSENT ? ABSENT : String(cell).split(' ').map((k) => outcomes[k] ?? `?${k}`).join(' || '));
 const showCell = (cell) => (cell === ABSENT ? ABSENT : String(cell).split(' ').join(','));
 const unionNames = (a, b) => [...new Set([...a.map((g) => g.name), ...b.map((g) => g.name)])].sort();
 const byName = (gates) => new Map(gates.map((g) => [g.name, g]));
@@ -288,9 +344,7 @@ async function cellsSide(cx, core, bindings) {
 
 // ---- bindings: each side's own bound lists
 
-const listText = (list) => [...new Set(list.map(String))].sort().join('\n');
-
-function compareBound(t, field, ol, nl) {
+function compareBound(t, field, ol, nl, table) {
   if (!Array.isArray(ol)) return; // a name only the new side exports (TRIVIAL against v13) is not compared
   const ot = listText(ol);
   if (!Array.isArray(nl)) {
@@ -298,35 +352,47 @@ function compareBound(t, field, ol, nl) {
     return;
   }
   const nt = listText(nl);
-  compare(t, ot === nt, () => ({ merge: 'bindings', field, old: sha8(ot), new: sha8(nt), intended: bindingsRule(field, ol, nl), oldText: ot, newText: nt }));
+  compare(t, ot === nt, () => ({ merge: 'bindings', field, old: sha8(ot), new: sha8(nt), intended: bindingsRule(field, ol, nl, table), oldText: ot, newText: nt }));
 }
 
-function compareBindings(t, o, n) {
-  for (const name of ARRAY_NAMES) compareBound(t, name, o[name], n[name]);
+function compareBindings(t, o, n, table) {
+  for (const name of ARRAY_NAMES) compareBound(t, name, o[name], n[name], table);
   const ot = o.TRIGGERS && typeof o.TRIGGERS === 'object' ? o.TRIGGERS : {};
   const nt = n.TRIGGERS && typeof n.TRIGGERS === 'object' ? n.TRIGGERS : {};
-  for (const key of Object.keys(ot).sort()) compareBound(t, `TRIGGERS:${key}`, ot[key], nt[key]);
+  for (const key of Object.keys(ot).sort()) compareBound(t, `TRIGGERS:${key}`, ot[key], nt[key], table);
 }
 
+/** The release rule in force for the old side (rules.mjs releaseVersion), or null. */
+function releaseFor(cx, o) {
+  const oldDigests = Object.entries(o.cells).map(([key, cell]) => cellDigest(key, words(o.outcomes, cell)));
+  return releaseVersion({ flag: cx.releaseFlag, manifest: readOldManifest(cx.oldDir), oldDigests, table: cx.table, golden: cx.golden });
+}
+
+/** The cells and bindings comparison; resolves to the release rule in force ({ version, source }) or null. */
 async function compareCells(t, cx, oldCore, newCore, skipped) {
   const o = await cellsSide(cx, oldCore, 'off');
   let n = await cellsSide(cx, newCore, cx.bindingsFile);
   // the runtime's core computes both halves: one it misses is an error, never a skip
   const newLacks = n.error ? [] : HALVES.flatMap((h) => n.missing[h]);
   if (newLacks.length) n = { error: `the runtime core has no ${newLacks.join(', ')}` };
-  // a half the old core lacks exports for: skipped, that half only
+  // a half the old core lacks exports for: skipped, that half only, with where the core's bytes come from
   const off = new Set(o.error ? [] : HALVES.filter((h) => o.missing[h].length));
-  for (const h of HALVES) if (off.has(h)) skipped.push({ half: `cells ${h}`, missing: [...o.missing[h]] });
+  const core = off.size ? coreProvenance(fileSha256(oldCore), cx.table) : null;
+  for (const h of HALVES) if (off.has(h)) skipped.push({ half: `cells ${h}`, missing: [...o.missing[h]], core });
   if (o.error) t.diffs.push({ merge: 'cells', field: 'old', old: 'error', new: n.error ? 'error' : 'ok', intended: null, oldText: o.error });
   if (n.error) t.diffs.push({ merge: 'cells', field: 'new', old: o.error ? 'error' : 'ok', new: 'error', intended: null, newText: n.error });
-  if (o.error || n.error) return;
+  if (o.error || n.error) return null;
+  const release = releaseFor(cx, o);
   const keys = [...new Set([...Object.keys(o.cells), ...Object.keys(n.cells)])].filter((k) => !off.has(k.split(' ')[0])).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   for (const key of keys) {
     const ov = o.cells[key] ?? ABSENT;
     const nv = n.cells[key] ?? ABSENT;
-    compare(t, ov === nv, () => ({ merge: 'cells', field: key.split(' ').join(':'), old: showCell(ov), new: showCell(nv), intended: cellRule(key, o, n), oldText: words(o.outcomes, ov), newText: words(n.outcomes, nv) }));
+    const oldText = words(o.outcomes, ov);
+    const newText = words(n.outcomes, nv);
+    compare(t, ov === nv, () => ({ merge: 'cells', field: key.split(' ').join(':'), old: showCell(ov), new: showCell(nv), intended: cellRule(key, o, n) ?? releaseRule(key, oldText, newText, release), oldText, newText }));
   }
-  compareBindings(t, o.bound, n.bound);
+  compareBindings(t, o.bound, n.bound, cx.table);
+  return release && { version: release.version, source: release.source };
 }
 
 const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
@@ -352,7 +418,7 @@ function onSignals(dirs) {
   return remove;
 }
 
-export async function replay({ top, oldDir, last = 20, runtimeDir }) {
+export async function replay({ top, oldDir, last = 20, runtimeDir, release: releaseFlag = null }) {
   const oldScript = path.join(oldDir, 'scripts', 'run-gates.sh');
   const oldCore = path.join(oldDir, 'scripts', 'lib', 'review-gate-core.mjs');
   const bindingsFile = path.join(top, '.agents', 'harness.json');
@@ -360,6 +426,11 @@ export async function replay({ top, oldDir, last = 20, runtimeDir }) {
   const gatesT = { same: 0, diffs: [] };
   const cellsT = { same: 0, diffs: [] };
   const skipped = [];
+  const releases = loadReleases();
+  if (releases.why) skipped.push({ half: 'releases', why: releases.why });
+  const golden = loadGolden(runtimeDir);
+  if (golden.why) skipped.push({ half: 'releases', why: golden.why });
+  let release = null;
   const dirs = [];
   const offSignals = onSignals(dirs);
   let tmp;
@@ -375,21 +446,40 @@ export async function replay({ top, oldDir, last = 20, runtimeDir }) {
       last,
       runtimeDir,
       bindingsFile,
+      oldDir,
+      table: releases.table || null,
+      golden: golden.golden || null,
+      releaseFlag,
       newScript: path.join(runtimeDir, 'templates', 'run-gates.sh'),
       git: (cwd, ...args) => runCaptured('git', args, { cwd, env, timeoutMs: RUN_TIMEOUT_MS }),
     };
     if (fs.existsSync(oldScript)) await compareGates(gatesT, cx, oldScript);
     else skipped.push({ half: 'gates', path: oldScript });
-    if (fs.existsSync(oldCore)) await compareCells(cellsT, cx, oldCore, path.join(runtimeDir, 'templates', 'scripts', 'lib', 'review-gate-core.mjs'), skipped);
+    if (fs.existsSync(oldCore)) release = await compareCells(cellsT, cx, oldCore, path.join(runtimeDir, 'templates', 'scripts', 'lib', 'review-gate-core.mjs'), skipped);
     else skipped.push({ half: 'cells', path: oldCore });
   } finally {
     offSignals();
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
   }
-  return { same: gatesT.same + cellsT.same, diffs: [...gatesT.diffs, ...cellsT.diffs], skipped };
+  return { same: gatesT.same + cellsT.same, diffs: [...gatesT.diffs, ...cellsT.diffs], skipped, release };
 }
 
 /** One diff as its line: REPLAY DIFF <merge> <field> old=<..> new=<..> [INTENDED <rule>]. */
 export const diffLine = (d) => `REPLAY DIFF ${d.merge} ${d.field} old=${d.old} new=${d.new}${d.intended ? ` INTENDED ${d.intended}` : ''}`;
-/** One skipped entry as its line: REPLAY SKIP <half> (<path> not found | old core has no <names>). */
-export const skipLine = (s) => `REPLAY SKIP ${s.half} (${Array.isArray(s.missing) ? `old core has no ${s.missing.join(', ')}` : `${s.path} not found`})`;
+
+// a cells half skip's core provenance (DEC-50), inside the parentheses after the names
+const coreSuffix = (core) => {
+  if (core === 'unchecked') return '; core unchecked: no release table';
+  if (core === 'differs') return "; core differs from every shipped release: read migrate's localfix line";
+  return typeof core === 'string' && /^shipped v[0-9]+(\.\.v[0-9]+)?(, v[0-9]+(\.\.v[0-9]+)?)*$/.test(core) ? `; core = ${core}` : '';
+};
+
+/** One skipped entry as its line: REPLAY SKIP <half> (<path> not found | old core has no <names>[; core ...] | <why>). */
+export function skipLine(s) {
+  if (Array.isArray(s.missing)) return `REPLAY SKIP ${s.half} (old core has no ${s.missing.join(', ')}${coreSuffix(s.core)})`;
+  if (typeof s.why === 'string') return `REPLAY SKIP ${s.half} (${s.why})`;
+  return `REPLAY SKIP ${s.half} (${s.path} not found)`;
+}
+
+/** The release line, printed just before REPLAY SAME when the per-release rule is in force: REPLAY RELEASE v<k> <source>. */
+export const releaseLine = (r) => `REPLAY RELEASE v${r.version} ${r.source}`;

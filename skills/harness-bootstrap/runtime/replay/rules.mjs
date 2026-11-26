@@ -7,20 +7,167 @@
  *                                    are not none and each matches a light pattern
  *   gateRewrite(oldCmd, newCmd)      gate-rewrite (DEC-33)
  *   t7SelfTest(oldCmd)               t7-self-test (DEC-37): the cmd has the self-test shape only
- *   bindingsRule(field, oldList, newList)
- *                                    guard-additions (guardAdditions), else null: a `bindings` diff, the two
- *                                    sides' bound lists as `/source/flags` strings
+ *   bindingsRule(field, oldList, newList, table)
+ *                                    guard-additions (guardAdditions), else template-default (templateDefault),
+ *                                    else null: a `bindings` diff, the two sides' bound lists as
+ *                                    `/source/flags` strings
  *   cellRule(key, oldSide, newSide)  fix-round-cap, trivial-tier or guard-bindings (spec 21, SK9), else null;
  *                                    a side is { cells, outcomes } as its cells child printed them
+ *   releaseRule(key, oldText, newText, release)
+ *                                    release-v<k> on a cells diff cellRule gives none, else null
+ *   coreProvenance(hash, table)      where an old core's bytes come from (DEC-50): 'shipped <runs>',
+ *                                    'differs' or 'unchecked'
  *
  *   guard-additions  field GUARDS, and the old list with v14's two alternation insertions applied to each
  *                    entry (`^\.agents\/(harness-manifest\.json|` gains `harness\.json|`, and
  *                    `|claude-run-core)\.mjs$` gains `|bindings`) is the new list, as a set
+ *   template-default field F, sha256(listText(old)) in some version's lists[F] of the release table and
+ *                    sha256(listText(new)) in versions[newest].lists[F] (a field the newest entry
+ *                    lacks never takes it)
+ *   release-v<k>     the old cell's digest (cellDigest of its key and words() text) is in
+ *                    versions[k].cells, k chosen by releaseVersion (flag, manifest or best match) and
+ *                    only below newest - 1, AND the new cell's text is the template's stock outcome for
+ *                    that key (stockText: the runtime's review-gate.golden.json, words(golden.outcomes,
+ *                    golden.decide|landing[<rest of the key>])), so a new side that the install's
+ *                    harness.json alone moves (FIX_LINES) never takes it; a key the golden lacks never does
+ *
+ * The release table (runtime/replay/releases.json) is written by releases-gen.mjs from the release
+ * commits, never by hand; listText, words, listDigest and cellDigest are the one copy both it and
+ * replay.mjs use. releaseTable(text) reads it: a table that does not parse, or lacks `newest` (an
+ * integer) or `versions` (an object), is { why } and neither table rule fires (more DIFFs, never fewer).
+ * readGolden(text) reads the golden the same way: null (it does not read), a text that does not parse,
+ * or one without `outcomes`, `decide` and `landing` objects is { why } and release-v<k> is not in force.
+ *
+ * coreProvenance names every version whose `cores` hold the hash, as runs of the table's version list
+ * (oldest first; versions next to each other in that list form one run): `shipped v6..v8` for v6, v7
+ * and v8, `shipped v6` for one, `shipped v3..v4, v9` when the list has versions between v4 and v9.
  */
+import { createHash } from 'node:crypto';
 import { GOLDEN_LANDS, GOLDEN_ROUNDS } from './matrix.mjs';
 import { shellWords } from './shell.mjs';
 
 export const ABSENT = 'ABSENT';
+
+const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+
+/** A bound list's text: its entries as strings, unique, sorted, newline-joined. */
+export const listText = (list) => [...new Set(list.map(String))].sort().join('\n');
+/** A cell's outcome text, as replay prints it for oldText and newText (ABSENT for no cell). */
+export const words = (outcomes, cell) => (cell === ABSENT ? ABSENT : String(cell).split(' ').map((k) => outcomes[k] ?? `?${k}`).join(' || '));
+/** sha256 hex of a bound list's listText. */
+export const listDigest = (list) => sha256(listText(list));
+/** The first 16 hex of sha256(`<cell key>\0<outcome text>`). */
+export const cellDigest = (key, text) => sha256(`${key}\0${text}`).slice(0, 16);
+
+const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const holds = (arr, x) => Array.isArray(arr) && arr.includes(x);
+
+/** The release table from its text: { table } or { why } (see the header). */
+export function releaseTable(text) {
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { why: 'releases.json does not parse' };
+  }
+  if (!isObject(data)) return { why: 'releases.json is not an object' };
+  if (!Number.isInteger(data.newest)) return { why: 'releases.json has no newest' };
+  if (!isObject(data.versions)) return { why: 'releases.json has no versions' };
+  return { table: data };
+}
+
+/** The template's golden matrix from its text (null: it did not read): { golden } or { why } (see the header). */
+export function readGolden(text) {
+  if (text === null) return { why: 'review-gate.golden.json does not read' };
+  let g;
+  try {
+    g = JSON.parse(text);
+  } catch {
+    return { why: 'review-gate.golden.json does not parse' };
+  }
+  if (!isObject(g) || !isObject(g.outcomes) || !isObject(g.decide) || !isObject(g.landing)) return { why: 'review-gate.golden.json is not a golden matrix' };
+  return { golden: g };
+}
+
+/** The template's stock outcome text for a cell key (`decide <rest>` | `landing <rest>`), or null when the golden lacks it. */
+export function stockText(golden, key) {
+  const i = key.indexOf(' ');
+  const half = key.slice(0, i);
+  const cells = half === 'decide' || half === 'landing' ? golden[half] : null;
+  const rest = key.slice(i + 1);
+  return i > 0 && isObject(cells) && Object.hasOwn(cells, rest) ? words(golden.outcomes, cells[rest]) : null;
+}
+
+/** The table's version entries as [number, entry], newest first. */
+function entries(table) {
+  return Object.keys(table.versions)
+    .filter((k) => /^[0-9]+$/.test(k) && isObject(table.versions[k]))
+    .map((k) => [Number(k), table.versions[k]])
+    .sort((a, b) => b[0] - a[0]);
+}
+
+/** template-default on two bound lists (see the header). */
+export function templateDefault(field, oldList, newList, table) {
+  if (!table || !Array.isArray(oldList) || !Array.isArray(newList)) return false;
+  const newest = table.versions[String(table.newest)];
+  if (!isObject(newest) || !isObject(newest.lists) || !holds(newest.lists[field], listDigest(newList))) return false;
+  const od = listDigest(oldList);
+  return entries(table).some(([, e]) => isObject(e.lists) && holds(e.lists[field], od));
+}
+
+/** k and its source (flag, manifest or best-match), or [null, null]; see releaseVersion. */
+function chooseRelease(flag, manifest, oldDigests, table) {
+  const sv = isObject(manifest) ? manifest.skillVersion : undefined;
+  if (Number.isInteger(flag)) return [flag, 'flag'];
+  if (Number.isInteger(sv) || (typeof sv === 'string' && /^[0-9]+$/.test(sv))) return [Number(sv), 'manifest'];
+  let [best, k, source] = [0, null, null];
+  for (const [v, e] of entries(table)) {
+    if (!Array.isArray(e.cells)) continue;
+    const set = new Set(e.cells);
+    const n = oldDigests.filter((d) => set.has(d)).length;
+    if (n > best) [best, k, source] = [n, v, 'best-match']; // newest first: a tie keeps the newer
+  }
+  return [k, source];
+}
+
+/**
+ * The release whose rule is in force, or null: k is `flag` (source flag), else the manifest's
+ * skillVersion (an integer or a string of digits; source manifest), else the version whose `cells` hold
+ * the most of `oldDigests`, ties to the newer, none for zero (source best-match). In force only when
+ * k < newest - 1 and versions[k] has `cells`, not empty (a version whose cores had no cell half, v3 to
+ * v9, can match no cell), and only with the golden (`golden`, readGolden's) the new side is checked
+ * against. -> { version, source, cells: Set, golden } | null
+ */
+export function releaseVersion({ flag = null, manifest = null, oldDigests = [], table, golden = null }) {
+  if (!table || !isObject(golden)) return null;
+  const [k, source] = chooseRelease(flag, manifest, oldDigests, table);
+  const e = k === null ? null : table.versions[String(k)];
+  if (k === null || k >= table.newest - 1 || !isObject(e) || !Array.isArray(e.cells) || !e.cells.length) return null;
+  return { version: k, source, cells: new Set(e.cells), golden };
+}
+
+/** release-v<k> for a cells diff: the old cell's text a shipped v<k> one, the new cell's the template's stock one (see the header). */
+export function releaseRule(key, oldText, newText, release) {
+  if (!release || !isObject(release.golden) || !release.cells.has(cellDigest(key, oldText))) return null;
+  const stock = stockText(release.golden, key);
+  return stock !== null && stock === newText ? `release-v${release.version}` : null;
+}
+
+/** Where an old core's bytes (their sha256 hex) come from: 'shipped <runs>', 'differs', or 'unchecked' with no table (see the header). */
+export function coreProvenance(hash, table) {
+  if (!table) return 'unchecked';
+  const runs = [];
+  let last = -2;
+  entries(table)
+    .reverse()
+    .forEach(([v, e], i) => {
+      if (!holds(e.cores, hash)) return;
+      if (last === i - 1) runs[runs.length - 1][1] = v;
+      else runs.push([v, v]);
+      last = i;
+    });
+  return runs.length ? `shipped ${runs.map(([a, b]) => (a === b ? `v${a}` : `v${a}..v${b}`)).join(', ')}` : 'differs';
+}
 
 const compile = (src) => {
   try {
@@ -128,8 +275,9 @@ export function guardAdditions(oldList, newList) {
   return moved.size === want.size && [...moved].every((e) => want.has(e));
 }
 
-export function bindingsRule(field, oldList, newList) {
-  return field === 'GUARDS' && guardAdditions(oldList, newList) ? 'guard-additions' : null;
+export function bindingsRule(field, oldList, newList, table = null) {
+  if (field === 'GUARDS' && guardAdditions(oldList, newList)) return 'guard-additions';
+  return templateDefault(field, oldList, newList, table) ? 'template-default' : null;
 }
 
 // the file archetypes a harness-tier fix round routes as product (the others are the harness lane's)

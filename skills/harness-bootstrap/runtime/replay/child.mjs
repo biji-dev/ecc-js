@@ -11,7 +11,8 @@
  * env passes but PATH: no NODE_*, no GIT_*, no RUN_GATES_*, no HARNESS_ROLE (DEC-40: the replay is a
  * harness check, so the caller's NODE_* is never restored).
  * runCaptured runs a child in a process group of its own (detached) and kills the group on the bound
- * and again when the child is done; timedOut is true when the bound ended it. Each live child's pid is
+ * and again when the child is done; timedOut is true when the bound ended it. out and err are decoded as
+ * UTF-8 across chunk boundaries (a multi-byte character split between two reads is not U+FFFD). Each live child's pid is
  * kept (added at spawn, removed once its group is killed at its end), so replay's TERM, INT and HUP
  * handlers (replay.mjs) can kill every group with killLive before the replay dies.
  * Known limit: a SIGKILL of the replay itself runs no handler, so its children (each in a group of its
@@ -69,6 +70,9 @@ export async function runCaptured(cmd, args, { cwd, env, timeoutMs = 120000 } = 
       let err = '';
       child = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
       if (child.pid) LIVE.add(child.pid);
+      // decode as UTF-8 across chunks: a character split between two reads stays one character
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
       child.stdout.on('data', (b) => (out += b));
       child.stderr.on('data', (b) => (err += b));
       timer = setTimeout(() => {

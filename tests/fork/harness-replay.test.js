@@ -6,7 +6,14 @@
  * guard-additions, guard-bindings) and the adversarial cases (a forged LIGHT_PATHS that skips a product
  * change, a bound NON_PRODUCTION, a child that exits non-zero after its SUMMARY must fail, a decide
  * that throws stays a DIFF), an old core that lacks a half's exports (that half alone skips; the v6 core
- * from history), an --old dir with neither half, and the
+ * from history; each such skip line says whether the core's bytes are a shipped release's), an --old
+ * dir with neither half, the release table (releases.json: its newest entry is the current templates,
+ * releases-gen.mjs prints it byte for byte; on a fixture history it keeps every core of a version,
+ * reads a commit that changes only a module the core imports, and refuses a shallow clone or a repo
+ * with no main or origin/main) and its two rules (template-default on a synthetic table in
+ * a copy of the skill, release-v<k> on the shipped v12 core, the static guard on the shipped v13 core,
+ * a v12 core with one cell edited back to v11 that must stay a DIFF, a broken table that fires
+ * neither), and the
  * cleanup on a signal (no child and no temp dir outlives a SIGTERM). Temp repositories
  * only (a `shop` fixture); HOME, HARNESS_HOME and HARNESS_LEASE_DIR are temp dirs in every child's env;
  * every child runs in a process group of its own and is killed with it when done or on a timeout.
@@ -28,7 +35,13 @@ const CORE = path.join(LIB, 'review-gate-core.mjs');
 const GOLDEN = path.join(LIB, 'review-gate.golden.json');
 const CHILD = path.join(SKILL, 'runtime', 'replay', 'cells-child.mjs');
 const MATRIX = path.join(SKILL, 'runtime', 'replay', 'matrix.mjs');
+const RULES = path.join(SKILL, 'runtime', 'replay', 'rules.mjs');
+const RELEASES = path.join(SKILL, 'runtime', 'replay', 'releases.json');
+const GEN = path.join(SKILL, 'runtime', 'replay', 'releases-gen.mjs');
 const TEMPLATE = fs.readFileSync(path.join(SKILL, 'templates', 'run-gates.sh'), 'utf8');
+const LIB_REL = 'skills/harness-bootstrap/templates/scripts/lib/';
+const DIFFERS = "core differs from every shipped release: read migrate's localfix line";
+const USAGE_LINE = 'usage: harness replay --old <dir> [--last 20] [--release <k>] [--json]';
 
 let passed = 0;
 let failed = 0;
@@ -100,10 +113,37 @@ const write = (top, rel, text) => {
 };
 
 /** `harness replay ...` in `cwd`, HARNESS_BINDINGS naming the repository's harness.json when it has one. */
-function replay(args, cwd) {
+function replay(args, cwd, harness = HARNESS) {
   const file = path.join(cwd, '.agents', 'harness.json');
-  return runGroup(process.execPath, [HARNESS, 'replay', ...args], { cwd, env: { ...ENV, HARNESS_BINDINGS: fs.existsSync(file) ? file : 'off' }, timeoutMs: 600000 });
+  return runGroup(process.execPath, [harness, 'replay', ...args], { cwd, env: { ...ENV, HARNESS_BINDINGS: fs.existsSync(file) ? file : 'off' }, timeoutMs: 600000 });
 }
+
+/** One core's cells child output ({ cells, outcomes, bound, missing }), HARNESS_BINDINGS off. */
+async function cellsOf(core) {
+  const r = await runGroup(process.execPath, [CHILD, core], { cwd: HOME, env: { ...ENV, HARNESS_BINDINGS: 'off' }, timeoutMs: 120000 });
+  assert.strictEqual(r.status, 0, r.err);
+  return JSON.parse(r.out);
+}
+
+const hasCommit = async (c) => (await runGroup('git', ['cat-file', '-e', `${c}^{commit}`], { cwd: ROOT })).status === 0;
+
+/**
+ * A release commit's core and the files its relative imports name (releases-gen.mjs readCore), written
+ * under <dir>/scripts/lib/<sub>: the install layout of that release's copy.
+ */
+async function releaseCore(commit, dir, sub = '') {
+  const { readCore } = await import(pathToFileURL(GEN).href);
+  const files = await readCore(ROOT, commit);
+  assert.ok(files && files.size > 0, `${commit} has no review-gate core`);
+  for (const [p, bytes] of files) {
+    assert.ok(p.startsWith(LIB_REL), `${commit}: ${p} is outside templates/scripts/lib`);
+    fs.mkdirSync(path.dirname(path.join(dir, 'scripts', 'lib', sub, p.slice(LIB_REL.length))), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'scripts', 'lib', sub, p.slice(LIB_REL.length)), bytes);
+  }
+  return path.join(dir, 'scripts', 'lib', sub, 'review-gate-core.mjs');
+}
+
+const manifest = (dir, skillVersion) => write(dir, '.agents/harness-manifest.json', `${JSON.stringify({ schema: 1, skill: 'harness-bootstrap', skillVersion })}\n`);
 
 const LIGHT_DEFAULT = TEMPLATE.match(/^LIGHT_PATHS='(.*)'$/m)[1];
 const LINT = "gate lint always 'npm run -s lint'";
@@ -340,7 +380,7 @@ async function main() {
 
   console.log('\nharness replay: each side\'s own bindings, the rules on both sides, a failed child, a signal');
 
-  const rules = await import(pathToFileURL(path.join(SKILL, 'runtime', 'replay', 'rules.mjs')).href);
+  const rules = await import(pathToFileURL(RULES).href);
 
   await test('each side\'s own bindings: harness.json binding NON_PRODUCTION to src/ is a bindings DIFF without INTENDED, exit 1', async () => {
     bind(FAITHFUL, { bindings: { 'review-gate-core': { NON_PRODUCTION: [{ re: '^src/' }] } } });
@@ -512,7 +552,7 @@ async function main() {
     const r = await replay(['--old', old, '--last', '1'], top);
     assert.strictEqual(r.status, 0, `${r.out}${r.err}`);
     assert.deepStrictEqual(lines(r), [
-      'REPLAY SKIP cells landing (old core has no landing)',
+      `REPLAY SKIP cells landing (old core has no landing; ${DIFFERS})`,
       `REPLAY DIFF gates test:cmd old=${sha8(TEST_OLD_CMD)} new=${sha8(TEST_NEW_CMD)} INTENDED gate-rewrite`,
       `REPLAY DIFF ${M.records} test old=RUN new=SKIP:light INTENDED light-run`,
       `REPLAY DIFF ${M.records} mode old=full new=light INTENDED light-run`,
@@ -523,7 +563,7 @@ async function main() {
     const j = await replay(['--old', old, '--last', '1', '--json'], top);
     assert.strictEqual(j.status, 0, j.err);
     const data = JSON.parse(j.out);
-    assert.deepStrictEqual(data.skipped, [{ half: 'cells landing', missing: ['landing'] }]);
+    assert.deepStrictEqual(data.skipped, [{ half: 'cells landing', missing: ['landing'], core: 'differs' }]);
     assert.strictEqual(data.same, DECIDE + BOUND + 6);
     assert.deepStrictEqual(data.diffs.filter((d) => d.merge === 'cells'), []);
   });
@@ -534,7 +574,7 @@ async function main() {
     assert.strictEqual(r.status, 0, `${r.out}${r.err}`);
     const got = lines(r);
     assert.match(got[0], /^REPLAY SKIP gates \(.*\/scripts\/run-gates\.sh not found\)$/);
-    assert.deepStrictEqual(got.slice(1), ['REPLAY SKIP cells decide (old core has no STAKES)', `REPLAY SAME ${LANDING + BOUND}`]);
+    assert.deepStrictEqual(got.slice(1), [`REPLAY SKIP cells decide (old core has no STAKES; ${DIFFERS})`, `REPLAY SAME ${LANDING + BOUND}`]);
   });
 
   const V6 = 'ff79e380';
@@ -553,8 +593,18 @@ async function main() {
       console.log(`    (v6 prints: ${lines(r).join(' | ')})`);
       const got = lines(r);
       assert.match(got[0], /^REPLAY SKIP gates \(.*\/scripts\/run-gates\.sh not found\)$/);
-      assert.deepStrictEqual(got.slice(1, 3), ['REPLAY SKIP cells decide (old core has no STAKES)', 'REPLAY SKIP cells landing (old core has no landing, isLandingCritical)']);
+      // v7 and v8 shipped the v6 core's bytes unchanged (only SKILL.md moved): the line names the range
+      const table = JSON.parse(fs.readFileSync(RELEASES, 'utf8'));
+      const hash = crypto.createHash('sha256').update(fs.readFileSync(path.join(old, 'scripts', 'lib', 'review-gate-core.mjs'))).digest('hex');
+      assert.deepStrictEqual(Object.keys(table.versions).filter((v) => table.versions[v].cores.includes(hash)), ['6', '7', '8']);
+      assert.deepStrictEqual(got.slice(1, 3), [
+        'REPLAY SKIP cells decide (old core has no STAKES; core = shipped v6..v8)',
+        'REPLAY SKIP cells landing (old core has no landing, isLandingCritical; core = shipped v6..v8)',
+      ]);
       assert.ok(!got.some((l) => l.startsWith('REPLAY DIFF cells ')), r.out);
+      // the bindings the v6 core ships are each a shipped default: template-default (or guard-additions), exit 0
+      assert.deepStrictEqual(got.filter((l) => l.startsWith('REPLAY DIFF') && !l.includes(' INTENDED ')), [], r.out);
+      assert.strictEqual(r.status, 0, r.out);
       // the bindings: each list the v6 core exports, compared once (a SAME or a bindings DIFF)
       const { boundLists } = await import(pathToFileURL(MATRIX).href);
       const v6 = boundLists(await import(pathToFileURL(path.join(old, 'scripts', 'lib', 'review-gate-core.mjs')).href));
@@ -564,6 +614,23 @@ async function main() {
       assert.deepStrictEqual(data.diffs.filter((d) => d.merge !== 'bindings'), [], j.out);
       assert.strictEqual(data.same + data.diffs.length, names, j.out);
       assert.ok(names > 0);
+      assert.deepStrictEqual(data.skipped.slice(1).map((s) => s.core), ['shipped v6..v8', 'shipped v6..v8']);
+    });
+
+    await test('the v6 core with one comment byte changed: both skip lines say the core differs from every shipped release', async () => {
+      bind(FAITHFUL);
+      const old = tmp('replay-v6-edited-');
+      await releaseCore(V6, old);
+      const file = path.join(old, 'scripts', 'lib', 'review-gate-core.mjs');
+      const text = fs.readFileSync(file, 'utf8');
+      assert.ok(text.startsWith('// '), 'the v6 core opens with a comment');
+      const at = text.indexOf('\n') - 1;
+      fs.writeFileSync(file, `${text.slice(0, at)}${text[at] === 'x' ? 'y' : 'x'}${text.slice(at + 1)}`);
+      const got = lines(await replay(['--old', old], top));
+      assert.deepStrictEqual(got.slice(1, 3), [
+        `REPLAY SKIP cells decide (old core has no STAKES; ${DIFFERS})`,
+        `REPLAY SKIP cells landing (old core has no landing, isLandingCritical; ${DIFFERS})`,
+      ]);
     });
   }
 
@@ -581,6 +648,443 @@ async function main() {
     assert.strictEqual(data.same, LANDING + BOUND);
   });
 
+  console.log('\nharness replay: the release table, template-default and release-v<k>');
+
+  const { skillVersion } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'install', 'copy.mjs')).href);
+  const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+  const readTable = () => JSON.parse(fs.readFileSync(RELEASES, 'utf8'));
+  const plainDiff = (l) => l.startsWith('REPLAY DIFF') && !l.includes(' INTENDED ');
+  const NP_FROM = "b('review-gate-core', 'NON_PRODUCTION', [";
+
+  await test("releases.json: the newest entry is the current templates (each bound list and TRIGGERS key, one digest each, and the core's bytes); newest is SKILL.md's version", async () => {
+    const table = readTable();
+    assert.strictEqual(table.newest, skillVersion(SKILL));
+    const j = await cellsOf(CORE);
+    const want = {};
+    for (const [name, list] of Object.entries(j.bound)) {
+      if (name === 'TRIGGERS') for (const [k, v] of Object.entries(list)) want[`TRIGGERS:${k}`] = [sha256(rules.listText(v))];
+      else want[name] = [sha256(rules.listText(list))];
+    }
+    assert.strictEqual(Object.keys(want).length, BOUND);
+    const newest = table.versions[String(table.newest)];
+    assert.deepStrictEqual(newest.lists, want);
+    assert.deepStrictEqual(newest.cores, [sha256(fs.readFileSync(CORE))]);
+    assert.strictEqual(newest.cells, undefined, 'the newest entry has no cells');
+    assert.ok(Array.isArray(table.versions[String(table.newest - 1)].cells), 'the previous release has cells');
+  });
+
+  await test('core provenance: every version whose cores hold the hash, as runs of the table\'s version list; skipLine prints exactly those shapes', async () => {
+    const { skipLine } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'replay', 'replay.mjs')).href);
+    const versions = {};
+    for (const v of [3, 4, 5, 6, 7, 9, 10]) versions[v] = { cores: [] };
+    for (const v of [3, 4, 9]) versions[v].cores.push('a');
+    versions[6].cores.push('b');
+    for (const v of [7, 9, 10]) versions[v].cores.push('c');
+    const table = { newest: 10, versions };
+    assert.strictEqual(rules.coreProvenance('a', table), 'shipped v3..v4, v9');
+    assert.strictEqual(rules.coreProvenance('b', table), 'shipped v6');
+    assert.strictEqual(rules.coreProvenance('c', table), 'shipped v7..v10', 'v7, v9 and v10 are consecutive in the version list (there is no v8)');
+    assert.strictEqual(rules.coreProvenance('d', table), 'differs');
+    assert.strictEqual(rules.coreProvenance('a', null), 'unchecked');
+    const line = (core) => skipLine({ half: 'cells decide', missing: ['STAKES'], core });
+    assert.strictEqual(line('shipped v6..v8'), 'REPLAY SKIP cells decide (old core has no STAKES; core = shipped v6..v8)');
+    assert.strictEqual(line('shipped v3..v4, v9'), 'REPLAY SKIP cells decide (old core has no STAKES; core = shipped v3..v4, v9)');
+    assert.strictEqual(line('shipped v6'), 'REPLAY SKIP cells decide (old core has no STAKES; core = shipped v6)');
+    for (const bad of ['shipped v6..', 'shipped v6, ', 'shipped 6', 'shipped v6..v8; x', 'v6', null]) assert.strictEqual(line(bad), 'REPLAY SKIP cells decide (old core has no STAKES)', String(bad));
+    // the real table: each core hash and the versions that hold it
+    const real = readTable();
+    const byHash = new Map();
+    for (const [v, e] of Object.entries(real.versions)) for (const h of e.cores) byHash.set(h, [...(byHash.get(h) || []), v]);
+    const shared = [...byHash.entries()].filter(([, vs]) => vs.length > 1).map(([h]) => rules.coreProvenance(h, real));
+    console.log(`    (real core hashes held by more than one version: ${shared.join('; ') || 'none'}; split runs: ${shared.filter((s) => s.includes(',')).length})`);
+  });
+
+  await test('runCaptured decodes UTF-8 across chunks: a character split between two writes is one character', async () => {
+    const { runCaptured } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'replay', 'child.mjs')).href);
+    const script = "const [a, b] = [Buffer.from([0xe2, 0x86]), Buffer.from([0x92, 0x0a])]; process.stdout.write(a); process.stderr.write(a); setTimeout(() => { process.stdout.write(b); process.stderr.write(b); }, 300);";
+    const r = await runCaptured(process.execPath, ['-e', script], { cwd: HOME, env: { PATH: process.env.PATH }, timeoutMs: 20000 });
+    const arrow = `${String.fromCharCode(0x2192)}\n`; // the outcome texts' arrow, written in ASCII
+    assert.deepStrictEqual([r.code, r.out, r.err], [0, arrow, arrow]);
+  });
+
+  // a copy of the skill, run from the copy: its own releases.json is the only table it reads
+  const COPY = path.join(tmp('replay-copy-'), 'harness-bootstrap');
+  fs.cpSync(SKILL, COPY, { recursive: true });
+  const COPY_HARNESS = path.join(COPY, 'runtime', 'harness.mjs');
+  const COPY_TABLE = path.join(COPY, 'runtime', 'replay', 'releases.json');
+  const BROKEN = [['{ "about": "cut off', 'releases.json does not parse'], [`${JSON.stringify({ about: 'no versions', newest: skillVersion(SKILL) })}\n`, 'releases.json has no versions']];
+
+  await test('template-default on a synthetic table: an old default some version shipped and the new one the newest ships is INTENDED; a list no version shipped, or a new list only an older version shipped, is a plain DIFF', async () => {
+    bind(FAITHFUL);
+    const table = readTable();
+    const N = table.newest;
+    const L = oldCopy({ core: true, edits: [[NP_FROM, `${NP_FROM}/^ledger\\//, `]] });
+    const L2 = oldCopy({ core: true, edits: [[NP_FROM, `${NP_FROM}/^ledger\\//, /^shop\\//, `]] });
+    const dL = rules.listDigest((await cellsOf(path.join(L, 'scripts', 'lib', 'review-gate-core.mjs'))).bound.NON_PRODUCTION);
+    const dNow = rules.listDigest((await cellsOf(CORE)).bound.NON_PRODUCTION);
+    assert.notStrictEqual(dL, dNow);
+    const newest = table.versions[String(N)];
+    const synth = (older, newestNp) => `${JSON.stringify({ about: 'a synthetic table', newest: N, versions: { [N - 2]: { commits: [], cores: [], lists: { NON_PRODUCTION: older } }, [N]: { ...newest, lists: { ...newest.lists, NON_PRODUCTION: newestNp } } } }, null, 2)}\n`;
+    const np = (r) => lines(r).filter((l) => l.startsWith('REPLAY DIFF bindings NON_PRODUCTION '));
+    const diffAt = `REPLAY DIFF bindings NON_PRODUCTION old=${dL.slice(0, 8)} new=${dNow.slice(0, 8)}`;
+    try {
+      fs.writeFileSync(COPY_TABLE, synth([dL], [dNow]));
+      const a = await replay(['--old', L], top, COPY_HARNESS);
+      assert.strictEqual(a.status, 0, a.out);
+      assert.deepStrictEqual(lines(a).slice(1), [`${diffAt} INTENDED template-default`, `REPLAY SAME ${CELLS + BOUND - 1}`]);
+      const b = await replay(['--old', L2], top, COPY_HARNESS);
+      assert.strictEqual(b.status, 1, b.out);
+      assert.strictEqual(np(b).length, 1, b.out);
+      assert.ok(plainDiff(np(b)[0]), b.out);
+      fs.writeFileSync(COPY_TABLE, synth([dL, dNow], []));
+      const c = await replay(['--old', L], top, COPY_HARNESS);
+      assert.strictEqual(c.status, 1, c.out);
+      assert.deepStrictEqual(np(c), [diffAt]);
+      // the shipped table: L is no version's default
+      fs.copyFileSync(RELEASES, COPY_TABLE);
+      const d = await replay(['--old', L], top, COPY_HARNESS);
+      assert.strictEqual(d.status, 1, d.out);
+      assert.deepStrictEqual(np(d), [diffAt]);
+    } finally {
+      if (fs.existsSync(RELEASES)) fs.copyFileSync(RELEASES, COPY_TABLE);
+    }
+  });
+
+  await test('a broken release table (no parse, no versions): REPLAY SKIP releases (<why>), template-default does not fire, and a cells skip line says the core is unchecked', async () => {
+    bind(FAITHFUL);
+    const stakesOff = oldCopy({ core: true, edits: [['export const STAKES = ', 'const STAKES = ']] });
+    const L = oldCopy({ core: true, edits: [[NP_FROM, `${NP_FROM}/^ledger\\//, `]] });
+    try {
+      for (const [text, why] of BROKEN) {
+        fs.writeFileSync(COPY_TABLE, text);
+        const r = await replay(['--old', stakesOff], top, COPY_HARNESS);
+        assert.strictEqual(r.status, 0, r.out);
+        assert.deepStrictEqual(lines(r).filter((l) => /^REPLAY SKIP (releases|cells) /.test(l)), [`REPLAY SKIP releases (${why})`, 'REPLAY SKIP cells decide (old core has no STAKES; core unchecked: no release table)']);
+        const j = await replay(['--old', stakesOff, '--json'], top, COPY_HARNESS);
+        const data = JSON.parse(j.out);
+        assert.deepStrictEqual(data.skipped.filter((s) => s.half !== 'gates'), [{ half: 'releases', why }, { half: 'cells decide', missing: ['STAKES'], core: 'unchecked' }]);
+        assert.strictEqual(data.release, null);
+        // a table that does not read gives more DIFFs, never fewer: an old default is never template-default
+        const t = await replay(['--old', L], top, COPY_HARNESS);
+        assert.strictEqual(t.status, 1, t.out);
+        assert.ok(lines(t).some((l) => l.startsWith('REPLAY DIFF bindings NON_PRODUCTION ') && plainDiff(l)), t.out);
+      }
+    } finally {
+      if (fs.existsSync(RELEASES)) fs.copyFileSync(RELEASES, COPY_TABLE);
+    }
+  });
+
+  console.log('\nharness replay: the release table generator');
+
+  // never skipped: on a shallow clone or with no main (nor origin/main) it fails with the generator's refusal
+  await test('releases-gen.mjs (no --write) prints releases.json byte for byte', async () => {
+    const r = await runGroup(process.execPath, [GEN], { cwd: ROOT, timeoutMs: 600000 });
+    assert.strictEqual(r.status, 0, `releases-gen exit ${r.status}: ${r.err}`);
+    console.log(`    (releases-gen: ${r.err.trim().split('\n').join(' | ')})`);
+    assert.ok(r.out === fs.readFileSync(RELEASES, 'utf8'), 'releases.json is not what releases-gen.mjs prints: run it with --write');
+  });
+
+  // a fixture history (shop): the skill copied into a temp repo; the copy's generator finds that repo
+  // from its own path. Commits: 1 the previous version with the template core, 2 the same version with
+  // FIX_LINES 5 (the cold-and-critical P1 fix cells cross it), 2b the host core only (a comment: HOSTS
+  // is no matrix input, so 2b is read and changes no cell), 3 the working tree's version
+  const N = skillVersion(SKILL);
+  const PREV = String(N - 1);
+  const GEN_REL = path.join('skills', 'harness-bootstrap', 'runtime', 'replay', 'releases-gen.mjs');
+  const genIn = (top, args = []) => runGroup(process.execPath, [path.join(top, GEN_REL), ...args], { cwd: top, timeoutMs: 600000 });
+  const refusal = (why) => `releases-gen: needs full history and main (${why})\n`;
+  const FIX = tmp('replay-gen-');
+  let fixture = null;
+  const makeFixture = async () => {
+    const shop = path.join(FIX, 'shop');
+    const skillIn = path.join(shop, 'skills', 'harness-bootstrap');
+    fs.mkdirSync(path.dirname(skillIn), { recursive: true });
+    fs.cpSync(SKILL, skillIn, { recursive: true });
+    const libIn = path.join(skillIn, 'templates', 'scripts', 'lib');
+    const skillMd = path.join(skillIn, 'SKILL.md');
+    const mdNow = fs.readFileSync(skillMd, 'utf8');
+    const core1 = fs.readFileSync(path.join(libIn, 'review-gate-core.mjs'));
+    const core2 = Buffer.from(onceIn(core1.toString('utf8'), "b('review-gate-core', 'FIX_LINES', 40)", "b('review-gate-core', 'FIX_LINES', 5)"));
+    await git(shop, 'init', '-q', '-b', 'main');
+    const commit = async (msg) => {
+      await git(shop, 'add', '-A');
+      await git(shop, 'commit', '-q', '-m', msg);
+      return (await git(shop, 'rev-parse', 'HEAD')).slice(0, 8);
+    };
+    fs.writeFileSync(skillMd, onceIn(mdNow, `\n  version: ${N}\n`, `\n  version: ${PREV}\n`));
+    const c1 = await commit(`shop: v${PREV}, the template core`);
+    fs.writeFileSync(path.join(libIn, 'review-gate-core.mjs'), core2);
+    const c2 = await commit(`shop: v${PREV}, FIX_LINES 5`);
+    fs.appendFileSync(path.join(libIn, 'harness-host-core.mjs'), '// a follow-up release that changes the host core only\n');
+    const c2b = await commit(`shop: v${PREV}, the host core only`);
+    fs.writeFileSync(skillMd, mdNow);
+    const c3 = await commit(`shop: v${N}`);
+    const gen = await genIn(shop);
+    return { shop, core1, core2, c1, c2, c2b, c3, gen };
+  };
+  const fixtureOf = async () => fixture || (fixture = await makeFixture());
+  const tableOf = (gen) => {
+    assert.strictEqual(gen.status, 0, `releases-gen exit ${gen.status}: ${gen.err}`);
+    return JSON.parse(gen.out);
+  };
+  const cloneOf = async (name, ...args) => {
+    const f = await fixtureOf();
+    const dst = path.join(FIX, name);
+    await git(FIX, 'clone', '-q', ...args, pathToFileURL(f.shop).href, dst);
+    return dst;
+  };
+
+  try {
+    await test(`releases-gen: one version, two cores (fixture): versions['${PREV}'] holds both cores' sha256, both commits and the union of their cells`, async () => {
+      const f = await fixtureOf();
+      const table = tableOf(f.gen);
+      assert.strictEqual(table.newest, N);
+      assert.deepStrictEqual(Object.keys(table.versions), [PREV, String(N)]);
+      assert.deepStrictEqual(table.versions[String(N)].commits, ['worktree']);
+      assert.ok(f.gen.err.includes(`releases-gen: skipped ${f.c3} (v${N}, replaced by the working tree)\n`), f.gen.err);
+      const e = table.versions[PREV];
+      assert.deepStrictEqual(e.cores, [sha256(f.core1), sha256(f.core2)].sort());
+      assert.ok(e.commits.includes(f.c1) && e.commits.includes(f.c2), e.commits.join(' '));
+      // each core's cells, in a child: the two cores beside the template's imports
+      const side = async (name, bytes) => {
+        const d = path.join(FIX, name);
+        for (const file of ['bindings.mjs', 'harness-host-core.mjs']) write(d, file, fs.readFileSync(path.join(LIB, file)));
+        write(d, 'review-gate-core.mjs', bytes);
+        return cellsOf(path.join(d, 'review-gate-core.mjs'));
+      };
+      const one = await side('core-1', f.core1);
+      const two = await side('core-2', f.core2);
+      const digests = (s) => Object.entries(s.cells).map(([k, c]) => rules.cellDigest(k, rules.words(s.outcomes, c)));
+      const changed = Object.keys(one.cells).filter((k) => rules.words(one.outcomes, one.cells[k]) !== rules.words(two.outcomes, two.cells[k]));
+      assert.ok(changed.length > 0, 'FIX_LINES 5 changes no cell');
+      const k = changed[0];
+      assert.ok(e.cells.includes(rules.cellDigest(k, rules.words(one.outcomes, one.cells[k]))), `${k}: commit 1's outcome`);
+      assert.ok(e.cells.includes(rules.cellDigest(k, rules.words(two.outcomes, two.cells[k]))), `${k}: commit 2's outcome`);
+      assert.deepStrictEqual(e.cells, [...new Set([...digests(one), ...digests(two)])].sort());
+      console.log(`    (FIX_LINES 5 changes ${changed.length} cells, e.g. ${k})`);
+    });
+
+    await test(`releases-gen reads the commits that change only a module the core imports: the host-core-only commit is in versions['${PREV}'].commits`, async () => {
+      const f = await fixtureOf();
+      const table = tableOf(f.gen);
+      assert.deepStrictEqual(table.versions[PREV].commits, [f.c2b, f.c2, f.c1]);
+    });
+
+    await test('releases-gen refuses a shallow clone: exit 2, one line (shallow clone)', async () => {
+      const dst = await cloneOf('shallow', '--depth', '1');
+      const r = await genIn(dst);
+      assert.deepStrictEqual([r.status, r.out, r.err], [2, '', refusal('shallow clone')]);
+    });
+
+    await test('releases-gen refuses with no main or origin/main ref (a trunk-only fixture, and an explicit --ref that does not resolve): exit 2, one line', async () => {
+      const dst = await cloneOf('trunk');
+      await git(dst, 'remote', 'remove', 'origin');
+      await git(dst, 'checkout', '-q', '-b', 'trunk');
+      await git(dst, 'branch', '-q', '-D', 'main');
+      const r = await genIn(dst);
+      assert.deepStrictEqual([r.status, r.out, r.err], [2, '', refusal('no main or origin/main ref')]);
+      const f = await fixtureOf();
+      const n = await genIn(f.shop, ['--ref', 'nope']);
+      assert.deepStrictEqual([n.status, n.out, n.err], [2, '', refusal('no main or origin/main ref')]);
+    });
+
+    await test('releases-gen with origin/main only (no local main): generates, the same table as the fixture itself', async () => {
+      const dst = await cloneOf('origin-only');
+      await git(dst, 'checkout', '-q', '-b', 'work');
+      await git(dst, 'branch', '-q', '-D', 'main');
+      const r = await genIn(dst);
+      assert.strictEqual(r.status, 0, `releases-gen exit ${r.status}: ${r.err}`);
+      const f = await fixtureOf();
+      assert.ok(r.out === f.gen.out, 'the origin/main table differs from the fixture\'s');
+    });
+  } finally {
+    fs.rmSync(FIX, { recursive: true, force: true });
+  }
+
+  // the cases on ecc-js history: the shipped v11, v12 and v13 cores
+  const HISTORY = ['fc58853a', 'fd630910', '796e7ff3'];
+  const shallow = (await runGroup('git', ['rev-parse', '--is-shallow-repository'], { cwd: ROOT })).out.trim() === 'true';
+  const hasMain = (await runGroup('git', ['rev-parse', '--verify', '--quiet', 'main^{commit}'], { cwd: ROOT })).status === 0;
+  let noHistory = shallow ? 'a full clone' : hasMain ? null : 'a main branch';
+  for (const c of HISTORY) if (!noHistory && !(await hasCommit(c))) noHistory = c;
+  if (noHistory) console.log(`    (skipped: the release-table cases need ecc-js history; ${noHistory} is missing)`);
+  else {
+    try {
+      // a report, not a test: each field whose lists differ across versions, with those versions
+      const by = {};
+      for (const [v, e] of Object.entries(readTable().versions)) for (const [f, ds] of Object.entries(e.lists || {})) for (const d of ds) ((by[f] ||= {})[d] ||= []).push(`v${v}`);
+      const multi = Object.entries(by).filter(([, m]) => Object.keys(m).length > 1).map(([f, m]) => `${f} ${Object.values(m).map((vs) => vs.join(',')).join(' / ')}`);
+      console.log(`    (release lists with more than one digest: ${multi.join('; ') || 'none'})`);
+    } catch (e) {
+      console.log(`    (release lists report: ${e.message})`);
+    }
+
+    await test('the static guard: the shipped v13 core against the runtime has no DIFF without INTENDED and no release rule, with its manifest (13) and without', async () => {
+      bind(FAITHFUL);
+      const old = tmp('replay-v13-');
+      await releaseCore('796e7ff3', old);
+      for (const withManifest of [true, false]) {
+        fs.rmSync(path.join(old, '.agents'), { recursive: true, force: true });
+        if (withManifest) manifest(old, 13);
+        const r = await replay(['--old', old], top);
+        const got = lines(r);
+        assert.deepStrictEqual(got.filter(plainDiff), [], `manifest ${withManifest}`);
+        assert.deepStrictEqual(got.filter((l) => l.startsWith('REPLAY RELEASE')), [], `manifest ${withManifest}`);
+        assert.deepStrictEqual([r.status, r.err], [0, ''], `manifest ${withManifest}`);
+        assert.match(got[got.length - 1], /^REPLAY SAME [0-9]+$/);
+      }
+    });
+
+    const v12Old = tmp('replay-v12-');
+    await test('the shipped v12 core: REPLAY RELEASE v12 manifest | best-match | flag just before REPLAY SAME, every DIFF INTENDED, exit 0', async () => {
+      bind(FAITHFUL);
+      await releaseCore('fd630910', v12Old);
+      for (const [sv, extra, source] of [[12, [], 'manifest'], [null, [], 'best-match'], [null, ['--release', '12'], 'flag']]) {
+        fs.rmSync(path.join(v12Old, '.agents'), { recursive: true, force: true });
+        if (sv !== null) manifest(v12Old, sv);
+        const r = await replay(['--old', v12Old, ...extra], top);
+        const got = lines(r);
+        assert.deepStrictEqual(got.filter(plainDiff), [], source);
+        assert.deepStrictEqual(got.slice(-2, -1), [`REPLAY RELEASE v12 ${source}`]);
+        assert.match(got[got.length - 1], /^REPLAY SAME [0-9]+$/);
+        assert.deepStrictEqual([r.status, r.err], [0, ''], source);
+        if (source === 'manifest') console.log(`    (v12: ${got.filter((l) => l.endsWith(' INTENDED release-v12')).length} cells INTENDED release-v12, ${got[got.length - 1]})`);
+      }
+      manifest(v12Old, 12);
+      const data = JSON.parse((await replay(['--old', v12Old, '--json'], top)).out);
+      assert.deepStrictEqual(data.release, { version: 12, source: 'manifest' });
+      assert.ok(data.diffs.some((d) => d.intended === 'release-v12'));
+    });
+
+    await test('DEC-48: a v12 core with one decide cell edited back to its v11 outcome, manifest 12: exactly that cell is a DIFF without INTENDED, exit 1, REPLAY RELEASE v12 manifest', async () => {
+      bind(FAITHFUL);
+      const old = tmp('replay-v12-edited-');
+      const v12 = await cellsOf(await releaseCore('fd630910', old, 'v12'));
+      const v11 = await cellsOf(await releaseCore('fc58853a', old, 'v11'));
+      const now = await cellsOf(CORE);
+      const v12Cells = new Set(readTable().versions['12'].cells);
+      const text = (side, key) => rules.words(side.outcomes, side.cells[key] ?? rules.ABSENT);
+      const v11Side = (key) => ({ cells: { [key]: v11.cells[key] }, outcomes: v11.outcomes });
+      // archetypes whose file paths alone name them
+      const PATHS = { cold: ['src/ui/panel.tsx'], 'critical-money': ['src/core/payment.ts'], docs: ['docs/a.md'], instruction: ['.claude/rules/x.md'], guard: ['.githooks/pre-commit'], harness: ['scripts/retro.mjs'], 'cold-and-critical': ['src/ui/panel.tsx', 'src/core/engine.ts'] };
+      const key = Object.keys(v11.cells).sort().find((k) => {
+        const p = k.split(' ');
+        if (p.length !== 6 || p[0] !== 'decide' || p[2] === 'fix' || !PATHS[p[5]] || !(k in v12.cells) || !(k in now.cells)) return false;
+        const t = text(v11, k);
+        return t !== text(v12, k) && t !== text(now, k) && rules.cellRule(k, v11Side(k), now) === null;
+      });
+      assert.ok(key, 'no decide cell where the v11 outcome differs from the v12 and the runtime ones with no v14 rule');
+      const v11Text = text(v11, key);
+      // the three facts, and the table's: the v11 outcome is not a v12 one
+      assert.notStrictEqual(v11Text, text(v12, key));
+      assert.notStrictEqual(v11Text, text(now, key));
+      assert.strictEqual(rules.cellRule(key, v11Side(key), now), null);
+      assert.ok(!v12Cells.has(rules.cellDigest(key, v11Text)));
+      const [, tier, kind, writer, stakes, arch] = key.split(' ');
+      const { ARRAY_NAMES } = await import(pathToFileURL(MATRIX).href);
+      write(old, 'scripts/lib/review-gate-core.mjs', [
+        "import * as v11 from './v11/review-gate-core.mjs';",
+        "import * as v12 from './v12/review-gate-core.mjs';",
+        "export * from './v12/review-gate-core.mjs';",
+        `const AT = ${JSON.stringify({ tier, kind, writer, stakes, paths: PATHS[arch] })};`,
+        `const ARRAYS = ${JSON.stringify(ARRAY_NAMES)};`,
+        '// v11 decides under the bindings the matrix spliced into the v12 arrays',
+        'function sync() {',
+        '  for (const n of ARRAYS) if (Array.isArray(v11[n]) && Array.isArray(v12[n])) v11[n].splice(0, v11[n].length, ...v12[n]);',
+        '  if (v11.TRIGGERS && v12.TRIGGERS) {',
+        '    for (const k of Object.keys(v11.TRIGGERS)) delete v11.TRIGGERS[k];',
+        '    Object.assign(v11.TRIGGERS, v12.TRIGGERS);',
+        '  }',
+        '}',
+        'export function decide(o) {',
+        '  const hit = o.tier === AT.tier && o.kind === AT.kind && o.writer === AT.writer && o.stakes === AT.stakes && JSON.stringify(o.files.map((f) => f.path)) === JSON.stringify(AT.paths);',
+        '  if (!hit) return v12.decide(o);',
+        '  sync();',
+        '  return v11.decide(o);',
+        '}',
+        '',
+      ].join('\n'));
+      manifest(old, 12);
+      const j = await replay(['--old', old, '--json'], top);
+      assert.strictEqual(j.status, 1, j.err);
+      const data = JSON.parse(j.out);
+      assert.deepStrictEqual(data.diffs.filter((d) => !d.intended).map((d) => [d.merge, d.field, d.oldText]), [['cells', key.split(' ').join(':'), v11Text]]);
+      assert.deepStrictEqual(data.release, { version: 12, source: 'manifest' });
+      const r = await replay(['--old', old], top);
+      assert.strictEqual(r.status, 1, r.err);
+      assert.deepStrictEqual(lines(r).slice(-2, -1), ['REPLAY RELEASE v12 manifest']);
+      console.log(`    (the edited cell: ${key})`);
+    });
+
+    // E1: release-v<k> also holds on the new side. FIX_LINES is a scalar binding the `bindings` comparison
+    // does not cover; at 5 the cold-and-critical P1 fix cells (6 production lines) cross it on the new side
+    // only, fix-round-cap no longer fits them, and their old outcome is a shipped v12 one
+    const HIDDEN = 'cells decide:small:fix:claude:none:cold-and-critical:P1';
+    await test('release-v12 holds on the new side too: under a FIX_LINES 5 binding the v12 cold-and-critical P1 fix cells are DIFFs without INTENDED, exit 1; the 136 release-v12 cells keep it', async () => {
+      if (!fs.existsSync(path.join(v12Old, 'scripts', 'lib', 'review-gate-core.mjs'))) await releaseCore('fd630910', v12Old);
+      manifest(v12Old, 12);
+      bind(FAITHFUL);
+      const base = JSON.parse((await replay(['--old', v12Old, '--json'], top)).out);
+      const baseRelease = base.diffs.filter((d) => d.intended === 'release-v12').map((d) => `${d.merge} ${d.field}`).sort();
+      assert.strictEqual(baseRelease.length, 136);
+      bind(FAITHFUL, { bindings: { 'review-gate-core': { FIX_LINES: 5 } } });
+      const j = await replay(['--old', v12Old, '--json'], top);
+      assert.strictEqual(j.status, 1, j.err);
+      const data = JSON.parse(j.out);
+      const cell = data.diffs.find((d) => `${d.merge} ${d.field}` === HIDDEN);
+      assert.ok(cell, `${HIDDEN} is a DIFF`);
+      assert.strictEqual(cell.intended, null, `${HIDDEN}: ${cell.intended}`);
+      assert.notStrictEqual(cell.newText, base.diffs.find((d) => `${d.merge} ${d.field}` === HIDDEN)?.newText ?? null);
+      const plain = data.diffs.filter((d) => !d.intended).map((d) => `${d.merge} ${d.field}`);
+      assert.ok(plain.every((f) => f.startsWith('cells decide:') && f.endsWith(':P1')), plain.join(', '));
+      assert.strictEqual(plain.length, 21, plain.join(', '));
+      const kept = data.diffs.filter((d) => d.intended === 'release-v12').map((d) => `${d.merge} ${d.field}`).sort();
+      assert.deepStrictEqual(kept, baseRelease);
+      assert.deepStrictEqual(data.release, { version: 12, source: 'manifest' });
+      console.log(`    (FIX_LINES 5: ${plain.length} DIFFs without INTENDED, ${kept.length} release-v12)`);
+    });
+
+    await test('a golden that does not read, parse or hold a matrix: REPLAY SKIP releases (review-gate.golden.json ...), no RELEASE line, the v12 core exits 1', async () => {
+      bind(FAITHFUL);
+      if (!fs.existsSync(path.join(v12Old, 'scripts', 'lib', 'review-gate-core.mjs'))) await releaseCore('fd630910', v12Old);
+      manifest(v12Old, 12);
+      const golden = path.join(COPY, 'templates', 'scripts', 'lib', 'review-gate.golden.json');
+      const saved = fs.readFileSync(golden);
+      try {
+        for (const [text, why] of [[null, 'does not read'], ['{ "about": "cut', 'does not parse'], ['{ "about": "x", "outcomes": {}, "decide": {} }\n', 'is not a golden matrix']]) {
+          if (text === null) fs.rmSync(golden);
+          else fs.writeFileSync(golden, text);
+          const r = await replay(['--old', v12Old], top, COPY_HARNESS);
+          const got = lines(r);
+          assert.strictEqual(r.status, 1, why);
+          assert.deepStrictEqual(got.filter((l) => l.startsWith('REPLAY SKIP releases') || l.startsWith('REPLAY RELEASE')), [`REPLAY SKIP releases (review-gate.golden.json ${why})`]);
+          assert.ok(!got.some((l) => l.endsWith(' INTENDED release-v12')), why);
+          assert.ok(got.filter(plainDiff).length > 0, why);
+        }
+      } finally {
+        fs.writeFileSync(golden, saved);
+      }
+    });
+
+    await test('a broken release table: the v12 core with manifest 12 run from that copy is a DIFF without INTENDED, exit 1', async () => {
+      bind(FAITHFUL);
+      if (!fs.existsSync(path.join(v12Old, 'scripts', 'lib', 'review-gate-core.mjs'))) await releaseCore('fd630910', v12Old);
+      manifest(v12Old, 12);
+      try {
+        for (const [text, why] of BROKEN) {
+          fs.writeFileSync(COPY_TABLE, text);
+          const r = await replay(['--old', v12Old], top, COPY_HARNESS);
+          const got = lines(r);
+          assert.strictEqual(r.status, 1, why);
+          assert.deepStrictEqual(got.filter((l) => l.startsWith('REPLAY SKIP releases') || l.startsWith('REPLAY RELEASE')), [`REPLAY SKIP releases (${why})`]);
+          assert.ok(got.filter(plainDiff).length > 0, why);
+        }
+      } finally {
+        if (fs.existsSync(RELEASES)) fs.copyFileSync(RELEASES, COPY_TABLE);
+      }
+    });
+  }
+
   console.log('\nharness replay: usage');
 
   await test('an --old dir with neither half: both SKIP lines and REPLAY SAME 0, exit 0; a missing dir or a file as --old: exit 2', async () => {
@@ -593,26 +1097,31 @@ async function main() {
     assert.deepStrictEqual(lines(r), [`REPLAY SKIP gates (${gates} not found)`, `REPLAY SKIP cells (${core} not found)`, 'REPLAY SAME 0']);
     const j = await replay(['--old', empty, '--json'], top);
     assert.strictEqual(j.status, 0, j.err);
-    assert.deepStrictEqual(JSON.parse(j.out), { same: 0, diffs: [], skipped: [{ half: 'gates', path: gates }, { half: 'cells', path: core }] });
+    assert.deepStrictEqual(JSON.parse(j.out), { same: 0, diffs: [], skipped: [{ half: 'gates', path: gates }, { half: 'cells', path: core }], release: null });
     const file = path.join(empty, 'a-file');
     fs.writeFileSync(file, 'x\n');
     for (const bad of [path.join(empty, 'nope'), file]) {
       const b = await replay(['--old', bad], top);
-      assert.deepStrictEqual([b.status, b.out, b.err], [2, '', `harness replay: ${bad} is not a directory\nusage: harness replay --old <dir> [--last 20] [--json]\n`]);
+      assert.deepStrictEqual([b.status, b.out, b.err], [2, '', `harness replay: ${bad} is not a directory\n${USAGE_LINE}\n`]);
     }
   });
 
   await test('usage errors exit 2 with the usage line; --help exits 0; outside a repository with harness.json exit 2', async () => {
     bind(FAITHFUL);
     const empty = tmp('replay-empty-');
-    for (const args of [[], ['--old'], ['--old', empty, '--last', '0'], ['--old', empty, '--last', '201'], ['--old', empty, '--last', '1.5'], ['--old', empty, '--nope'], ['--old', empty, '--json', '--json']]) {
+    const releaseArgs = ['0', '1000', '1.5', '-1', 'v12', '12x'].map((k) => ['--old', empty, '--release', k]);
+    for (const args of [[], ['--old'], ['--old', empty, '--last', '0'], ['--old', empty, '--last', '201'], ['--old', empty, '--last', '1.5'], ['--old', empty, '--nope'], ['--old', empty, '--json', '--json'], ['--old', empty, '--release'], ['--old', empty, '--release', '12', '--release', '12'], ...releaseArgs]) {
       const r = await replay(args, top);
       assert.strictEqual(r.status, 2, `${args.join(' ')}: ${r.out}${r.err}`);
       assert.strictEqual(r.out, '', args.join(' '));
-      assert.match(r.err, /usage: harness replay --old <dir> \[--last 20\] \[--json\]\n$/, args.join(' '));
+      assert.ok(r.err.endsWith(`${USAGE_LINE}\n`), `${args.join(' ')}: ${r.err}`);
     }
     const help = await replay(['--help'], top);
-    assert.deepStrictEqual([help.status, help.out], [0, 'usage: harness replay --old <dir> [--last 20] [--json]\n']);
+    assert.deepStrictEqual([help.status, help.out], [0, `${USAGE_LINE}\n`]);
+    for (const k of ['1', '999']) {
+      const ok = await replay(['--old', empty, '--release', k], top);
+      assert.deepStrictEqual([ok.status, ok.err], [0, ''], `--release ${k}: ${ok.out}`);
+    }
     const outside = await replay(['--old', oldCopy({ core: true })], tmp('replay-none-'));
     assert.deepStrictEqual([outside.status, outside.out, outside.err], [2, '', 'harness replay: not in a repository with .agents/harness.json\n']);
   });

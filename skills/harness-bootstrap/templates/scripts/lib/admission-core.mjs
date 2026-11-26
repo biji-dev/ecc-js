@@ -309,6 +309,10 @@ const base = (p) => p.slice(p.lastIndexOf('/') + 1);
  * the content is one JSON line {"pid","top","at"} (mode 0600). The line is written to a temp file created
  * exclusively (`wx`) and linked into place, so no reader ever sees a ticket half-written (and reaps it as
  * not a ticket line); a name that exists already (EEXIST) is retried with the next sequence number.
+ * The sequence starts one past the largest of the queue's tickets in the same ms (or at `seq` when that
+ * is larger), so a later taker sorts after an earlier one whatever their pids. Two takers that read the
+ * queue at the same instant may still take the same sequence and sort by pid: they arrived at the same
+ * time, so either order is first come first served.
  * Throws on any other I/O error.
  */
 export function takeTicket({ dir, holder, top, now, fs, seq = 0 }) {
@@ -316,10 +320,14 @@ export function takeTicket({ dir, holder, top, now, fs, seq = 0 }) {
   fs.mkdirSync(q, { recursive: true, mode: 0o700 });
   const at = now();
   const ms = String(Math.max(0, Math.floor(at))).padStart(13, '0');
+  let start = seq;
+  for (const name of fs.readdirSync(q)) {
+    if (TICKET.test(name) && name.startsWith(`${ms}-`)) start = Math.max(start, Number(name.slice(14, 20)) + 1);
+  }
   const tmp = `${q}/.take-${holder}-${Math.random().toString(36).slice(2)}`;
   fs.writeFileSync(tmp, `${JSON.stringify({ pid: holder, top: top ?? null, at: iso(at) })}\n`, { flag: 'wx', mode: 0o600 });
   try {
-    for (let s = seq; s < 1e6; s++) {
+    for (let s = start; s < 1e6; s++) {
       const p = `${q}/${ms}-${String(s).padStart(6, '0')}-${holder}`;
       try {
         fs.linkSync(tmp, p);

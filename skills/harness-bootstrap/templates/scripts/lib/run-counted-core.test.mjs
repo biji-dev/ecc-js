@@ -771,6 +771,24 @@ test('narrowArgv: null, with its why, for a script or a shell, a flag it cannot 
   assert.equal(why('node', node, ['--test-only']), '--test-only reads as a flag');
 });
 
+test('narrowArgv: a value flag with no value, or an unknown flag wherever it stands, is not narrowed, so no requested file becomes a value', () => {
+  const why = (kind, argv, files = ['a.test.mjs']) => {
+    assert.equal(narrowArgv(kind, argv, files), null, `${kind}: ${argv.join(' ')}`);
+    return explainNarrow(kind, argv, files).why;
+  };
+  // the files appended after a trailing flag would be its value: pytest --ignore test_a.py test_b.py
+  assert.equal(why('pytest', ['pytest', 'old.py', '--ignore'], ['test_a.py', 'test_b.py']), 'unknown flag --ignore');
+  assert.equal(why('node', ['node', '--test', 'old.test.mjs', '--import'], ['a.test.mjs', 'b.test.mjs']), 'flag --import has no value');
+  assert.equal(why('vitest', ['npx', 'vitest', 'run', 'src/a.test.ts', '--sequence.shuffle']), 'unknown flag --sequence.shuffle');
+  assert.equal(why('bun', ['bun', 'test', '--watch', '--bail', 'test/']), 'unknown flag --watch');
+  assert.equal(why('playwright', ['npx', 'playwright', 'test', '--last-failed', '--quiet', 'e2e/']), 'unknown flag --last-failed');
+  // still narrowed: a known bool flag last, a value flag with its value, a flag with its value after =
+  const f = ['tests/a.test.mjs'];
+  assert.deepEqual(explainNarrow('node', ['node', '--test', 'old.test.mjs', '--test-force-exit'], f), { argv: ['node', '--test', '--test-force-exit', ...f] });
+  assert.deepEqual(explainNarrow('pytest', ['pytest', 'tests', '-k', 'fast'], f), { argv: ['pytest', '-k', 'fast', ...f] });
+  assert.deepEqual(explainNarrow('bun', ['bun', 'test', 'test/', '--seed=7'], f), { argv: ['bun', 'test', '--seed=7', ...f] });
+});
+
 test('timingArgv: a JUnit reporter to the given file per kind, the reporter flags the argv had dropped; null for a script', () => {
   const o = '/t/out.xml';
   assert.deepEqual(timingArgv('node', ['node', '--test', '--test-reporter=tap', '--test-reporter', 'spec', '--test-reporter-destination', 'stdout', 'a.test.mjs'], o), {

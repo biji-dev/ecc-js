@@ -619,9 +619,10 @@ export function failedLines({ ok, min, summary, ids, signal = null, spawnError =
  * test-file positionals replaced by those files, and holds the run to `--min <the number of files>`.
  * It narrows only an argv it can read whole: the runner's own command (`node --test`, `[npx|bunx|pnpm
  * exec] vitest run`, `bun test`, `[python -m] pytest`, `[npx|bunx|pnpm exec] playwright test`), never
- * a package-manager script or a shell, whose test files it cannot see. A flag it does not know,
- * followed by a word, may take that word as its value: such an argv is not narrowed, since the word
- * could be a test file or the flag's value. Every refusal has its why, and the whole command runs.
+ * a package-manager script or a shell, whose test files it cannot see. A flag it does not know (one
+ * without `=`) may take the next word as its value, the requested files too when it stands last, and
+ * a value flag with nothing after it would take the first requested file: such an argv is not
+ * narrowed, wherever the flag stands. Every refusal has its why, and the whole command runs.
  */
 export const NOT_RUNNER = "not the runner's own argv";
 
@@ -695,12 +696,13 @@ function splitRunnerArgs(kind, rest) {
       if (w === '--test') sawTest = true;
       if (w.includes('=')) continue;
       if (value.includes(w)) {
-        if (i + 1 < rest.length) kept.push(rest[++i]);
+        // the files appended after it would become its value
+        if (i + 1 >= rest.length) return { why: `flag ${w} has no value` };
+        kept.push(rest[++i]);
         continue;
       }
-      const next = rest[i + 1];
       const known = bool.includes(w) || (kind === 'pytest' && /^-r[a-zA-Z]+$/.test(w));
-      if (next !== undefined && !next.startsWith('-') && !known) return { why: `unknown flag ${w}` };
+      if (!known) return { why: `unknown flag ${w}` };
       continue;
     }
     // node: a word before --test is the script node runs, not a test file

@@ -30,12 +30,12 @@ function tmp(prefix) {
   return dir;
 }
 
-/** A temp HOME with its lease dir; no bindings file is read, no GIT_* variable leaks in. */
+/** A temp HOME with its HARNESS_HOME and lease dir; no bindings file is read, no GIT_* variable leaks in. */
 function hermetic(extra = {}) {
   const home = tmp('admission-home-');
   const env = { ...process.env };
   for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
-  Object.assign(env, { HOME: home, HARNESS_LEASE_DIR: path.join(home, 'leases'), HARNESS_BINDINGS: 'off' }, extra);
+  Object.assign(env, { HOME: home, HARNESS_HOME: path.join(home, 'harness-home'), HARNESS_LEASE_DIR: path.join(home, 'leases'), HARNESS_BINDINGS: 'off' }, extra);
   return { home, leases: env.HARNESS_LEASE_DIR, env };
 }
 

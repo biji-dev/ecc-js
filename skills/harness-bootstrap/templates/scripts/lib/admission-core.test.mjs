@@ -57,11 +57,11 @@ function tmpDir() {
 process.on('exit', () => {
   for (const d of tempDirs) fs.rmSync(d, { recursive: true, force: true });
 });
-// Every CLI this file starts runs in a temp HOME with a temp lease dir and no bindings file: a disk-short
-// reading starts <HOME>/.agents/harness/machine-sweep/machine-sweep.mjs when it exists, and the real one
-// must never run from a test.
+// Every CLI this file starts runs in a temp HOME with a temp HARNESS_HOME, a temp lease dir and no bindings
+// file: a disk-short reading starts <HOME>/.agents/harness/machine-sweep/machine-sweep.mjs when it exists, and
+// the real one must never run from a test.
 const TEST_HOME = tmpDir();
-const ENV = { ...process.env, HOME: TEST_HOME, HARNESS_LEASE_DIR: path.join(TEST_HOME, 'leases'), HARNESS_BINDINGS: 'off' };
+const ENV = { ...process.env, HOME: TEST_HOME, HARNESS_HOME: path.join(TEST_HOME, 'harness-home'), HARNESS_LEASE_DIR: path.join(TEST_HOME, 'leases'), HARNESS_BINDINGS: 'off' };
 
 /**
  * admit() over a fake clock: `readings` is a list (the last repeats) or a function of the elapsed ms. Sleep
@@ -818,6 +818,25 @@ test('takeTicket: <13-digit ms>-<6-digit seq>-<holder>, one JSON line, 0600 in a
   dropTicket(again, fs);
   dropTicket(again, fs);
   assert.deepEqual(queueFiles(dir), [ticketName(T0, 0, 4242)]);
+});
+
+test('takeTicket: in one ms each taker starts one past the largest sequence there, so arrival order is queue order, whatever the pids', () => {
+  const dir = path.join(tmpDir(), 'leases');
+  const older = takeTicket({ dir, holder: 602, top: '/repo/shop', now: () => T0, fs });
+  const younger = takeTicket({ dir, holder: 501, top: '/repo/ledger', now: () => T0, fs });
+  assert.equal(path.basename(older), ticketName(T0, 0, 602));
+  assert.equal(path.basename(younger), ticketName(T0, 1, 501), 'the later taker sorts after the earlier one');
+  const live = liveTickets({ dir, fs, alive: () => true });
+  assert.deepEqual([queuePlace(path.basename(older), live).k, queuePlace(path.basename(younger), live).k], [1, 2]);
+  // three takers at one ms get sequences 0, 1, 2; another ms starts again at 0; a larger `seq` wins
+  const three = path.join(tmpDir(), 'leases');
+  const seqOf = (p) => path.basename(p).split('-')[1];
+  const take = (holder, opts = {}) => takeTicket({ dir: three, holder, top: '/repo/shop', now: () => T0, fs, ...opts });
+  assert.deepEqual([take(700), take(300), take(500)].map(seqOf), ['000000', '000001', '000002']);
+  assert.equal(seqOf(take(300, { now: () => T0 + 1 })), '000000');
+  assert.equal(seqOf(take(300, { seq: 9 })), '000009');
+  // a name taken since the queue was read (a stale read) still steps on to the next sequence (EEXIST)
+  assert.equal(path.basename(take(700, { fs: { ...fs, readdirSync: () => [] } })), ticketName(T0, 1, 700));
 });
 
 test('liveTickets: sorted oldest first; a dead pid or a line that is not a ticket is removed; other names are skipped', () => {

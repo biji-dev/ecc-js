@@ -13,34 +13,43 @@
  *   --mem-gb <n>        memory available the run needs, GB (default MEM_RESERVE_GB)
  *   --disk-gb <n>       free disk under which no run starts, GB (default DISK_FLOOR_GB)
  *   --load-per-cpu <n>  the 1-minute load ceiling per CPU (default LOAD_PER_CPU)
- *   --wait <s>          how long to wait for the machine before refusing (default WAIT_S)
+ *   --wait <s>          how long to wait for the machine before refusing (default WAIT_S; null: no bound,
+ *                       a short machine is waited out and never refused)
  *   --poll <s>          how often to read it while waiting (default POLL_S)
  *   --top <dir>         the directory whose file system the disk floor reads (default the cwd)
  *   --reading <file>    the test seam: a JSON reading { mem, disk, load, cpus } (bytes, bytes, load, CPUs; a
  *                       null is unread), or a list of them, one per read, the last repeated; the machine is
  *                       not read
  *   --holder <pid>      take a host lease slot for this pid (run-gates passes its own and removes the slot
- *                       when it exits): slot-<i> files in HARNESS_LEASE_DIR, default ~/.harness/leases
+ *                       when it exits): slot-<i> files in HARNESS_LEASE_DIR, default ~/.harness/leases; a
+ *                       run that must wait queues for one, first come first served, with a ticket in
+ *                       <lease dir>/queue/ that it removes when it ends
  *   --lease-slots <n>   the slot count (default LEASE_SLOTS, or from the machine's total memory when null)
  *
  * It prints on stdout: `ADMISSION unread <what>` once for a reading it could not read (admitted on the
  * rest; `lease` when the lease dir cannot be read or written); after a wait, `MACHINE WAIT <ISO> → <ISO>
  * <reason>` (`lease held by <top> since <at>` when every slot was held); with --holder, `LEASE <slot path>`;
- * then `ADMISSION admitted — <readings>` or `NOT ADMITTED <reason>; free: <command>`. On stderr, once, at
- * the first short reading: `ADMISSION waiting <reason>`. SIGTERM or SIGINT during a wait ends it with the
- * pair, `<reason> (interrupted)`, so the wait is not lost from the record. The wait limit is on the
- * monotonic clock; the pair's times are wall-clock. It reads sysctl, /proc/meminfo, statfs and the load
- * average; it writes only the lease slot (with --holder) and starts nothing.
+ * then `ADMISSION admitted — <readings>` or, at a --wait bound only, `NOT ADMITTED <reason>; free:
+ * <command>`. On stderr, once, at the first short reading: `ADMISSION waiting <reason>`; then every
+ * HARNESS_ADMISSION_HEARTBEAT_S seconds (default 300) `ADMISSION waiting <reason> - queued <k> of <n>, <m>
+ * min` (`- <m> min` without --holder); and, on the first disk-short reading of a wait, `ADMISSION disk
+ * short: started the approved sweep (<log>)` when <HOME>/.agents/harness/machine-sweep/machine-sweep.mjs
+ * exists (started as `node <it> --apply-approved`, detached, its output to <lease dir>/sweep-<pid>.log,
+ * never waited on), else `ADMISSION disk short: no approved sweep installed (machine-sweep --approve
+ * <ids>)`. SIGTERM or SIGINT during a wait ends it with the pair, `<reason> (interrupted)`, so the wait is
+ * not lost from the record. The wait limit is on the monotonic clock; the pair's times are wall-clock. It
+ * reads sysctl, /proc/meminfo, statfs and the load average; it writes only the lease slot and the queue
+ * ticket (with --holder) and the sweep's log, and starts only the approved sweep.
  *
- * exit: 0 admitted | 1 not admitted at the wait limit | 2 usage | 128 + the signal (143 SIGTERM, 130
+ * exit: 0 admitted | 1 not admitted at the --wait limit | 2 usage | 128 + the signal (143 SIGTERM, 130
  * SIGINT) interrupted.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
-import { EXIT, admit, leaseSlots, parseArgs, readMachine, takeLease } from './admission-core.mjs';
+import { EXIT, HEARTBEAT_S, SWEEP_SCRIPT, admit, leaseSlots, parseArgs, readMachine, takeLease } from './admission-core.mjs';
 
 const USAGE =
   'usage: node scripts/lib/admission.mjs [--mem-gb <n>] [--disk-gb <n>] [--load-per-cpu <n>] [--wait <s>] [--poll <s>] [--top <dir>] [--reading <file>] [--holder <pid>] [--lease-slots <n>]';
@@ -69,6 +78,30 @@ function seam(file) {
   }
   let i = 0;
   return () => list[Math.min(i++, list.length - 1)];
+}
+
+/** HARNESS_ADMISSION_HEARTBEAT_S when it is a number above 0, else HEARTBEAT_S. */
+function heartbeatS() {
+  const v = process.env.HARNESS_ADMISSION_HEARTBEAT_S;
+  return v && /^\d+(?:\.\d+)?$/.test(v) && Number(v) > 0 ? Number(v) : HEARTBEAT_S;
+}
+
+/**
+ * The approved sweep, started for a short disk: `node <HOME>/.agents/harness/machine-sweep/machine-sweep.mjs
+ * --apply-approved`, detached, stdout and stderr to <dir>/sweep-<pid>.log, unref'd; { missing } without it.
+ */
+function startSweep(dir) {
+  const script = path.join(os.homedir(), SWEEP_SCRIPT);
+  if (!fs.existsSync(script)) return { missing: true };
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const log = path.join(dir, `sweep-${process.pid}.log`);
+  const fd = fs.openSync(log, 'a', 0o600);
+  try {
+    spawn(process.execPath, [script, '--apply-approved'], { detached: true, stdio: ['ignore', fd, fd] }).unref();
+  } finally {
+    fs.closeSync(fd);
+  }
+  return { started: log };
 }
 
 const sysctl = (name) => execFileSync('sysctl', ['-n', name], { encoding: 'utf8', timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -103,6 +136,8 @@ async function main() {
       ac.abort(sig);
     });
   }
+  const dir = path.resolve(process.env.HARNESS_LEASE_DIR || path.join(os.homedir(), '.harness', 'leases'));
+  const top = a.top ?? process.cwd();
   const code = await admit({
     read,
     now: () => Date.now(),
@@ -114,19 +149,23 @@ async function main() {
     floors: { mem: a.mem, disk: a.disk, load: a.load },
     waitS: a.wait,
     pollS: a.poll,
+    heartbeatS: heartbeatS(),
     lease:
       a.holder === null
         ? null
-        : () =>
+        : (older) =>
             takeLease({
-              dir: path.resolve(process.env.HARNESS_LEASE_DIR || path.join(os.homedir(), '.harness', 'leases')),
+              dir,
               slots: a.leaseSlots ?? leaseSlots(os.totalmem()),
               holder: a.holder,
-              top: a.top ?? process.cwd(),
+              top,
               now: () => Date.now(),
               fs,
               alive,
+              older,
             }),
+    queue: a.holder === null ? null : { dir, holder: a.holder, top, fs, alive },
+    sweep: () => startSweep(dir),
   });
   process.exitCode = code === EXIT.interrupted ? 128 + os.constants.signals[caught] : code;
 }

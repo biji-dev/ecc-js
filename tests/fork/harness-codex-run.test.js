@@ -18,7 +18,7 @@ const SNAPSHOT_TEST_REL = path.join('lib', 'snapshot-tree.test.mjs');
 const SNAPSHOT_REL = path.join('lib', 'snapshot-tree.mjs');
 
 // The number of tests in the shipped suite. Adding or removing a test changes this on purpose.
-const EXPECTED_TESTS = 71;
+const EXPECTED_TESTS = 75;
 // The number of tests in the shipped snapshot-tree suite (the ledger rows' tree and branch).
 const EXPECTED_SNAPSHOT_TESTS = 18;
 
@@ -42,8 +42,9 @@ function tmp(prefix) {
 }
 
 /**
- * Env with a fresh HOME and CODEX_HOME and no CODEX_RUN* or GIT_* variable: the real quota and an
- * inherited hook environment never matter. `extra` is applied last (the decoy test sets GIT_*).
+ * Env with a fresh HOME, CODEX_HOME and HARNESS_HOME and no CODEX_RUN* or GIT_* variable: the real
+ * quota, the real harness home and an inherited hook environment never matter. `extra` is applied
+ * last (the decoy test sets GIT_*).
  */
 function hermeticEnv(cleanup, extra = {}) {
   const env = { ...process.env };
@@ -51,9 +52,11 @@ function hermeticEnv(cleanup, extra = {}) {
     if (key.startsWith('CODEX_RUN') || key.startsWith('GIT_')) delete env[key];
   }
   delete env.CODEX_BIN;
+  delete env.HARNESS_HOME;
   env.HOME = tmp('codex-run-suite-home-');
   env.CODEX_HOME = tmp('codex-run-suite-codex-');
-  cleanup.push(env.HOME, env.CODEX_HOME);
+  env.HARNESS_HOME = tmp('codex-run-suite-harness-home-');
+  cleanup.push(env.HOME, env.CODEX_HOME, env.HARNESS_HOME);
   return { ...env, ...extra };
 }
 
@@ -259,6 +262,50 @@ codexMutant('keeping no verdict copy for an ok run', WRAPPER_REL, "const kept = 
 codexMutant('keeping a verdict copy for a run that did not end ok', WRAPPER_REL, "const kept = result.outcome === 'ok' ? keepVerdict(", 'const kept = true ? keepVerdict(');
 codexMutant('copying a verdict through a symlinked verdicts dir', WRAPPER_REL, '    if (fs.lstatSync(dir).isSymbolicLink() || fs.realpathSync(dir)', '    if (false && fs.realpathSync(dir)');
 codexMutant('letting the cleanup of a failed verdict copy throw', WRAPPER_REL, '    try {\n      fs.rmSync(tmp, { force: true });\n    } catch {\n', '    fs.rmSync(tmp, { force: true });\n    if (0) {\n');
+// Past SWITCH_PERCENT the essential kinds switch family too (F-13): none of them keeps burning Codex.
+codexMutant('keeping the essential kinds on Codex past SWITCH_PERCENT', CORE_REL, '  if (limits.usedPercent > SWITCH_PERCENT)', '  if (!route.essential && limits.usedPercent > SWITCH_PERCENT)');
+
+// `harness codex-run` (runtime/commands/codex-run.mjs) runs the template script with the env as it is.
+// Its env is built from nothing (no inherited HARNESS_HOME): a temp HOME and a temp HARNESS_HOME.
+const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
+function wrapperEnv(extra = {}) {
+  const home = tmp('codex-run-wrapper-home-');
+  const harnessHome = tmp('codex-run-wrapper-harness-home-');
+  cleanup.push(home, harnessHome);
+  return { PATH: process.env.PATH, HOME: home, HARNESS_HOME: harnessHome, ...extra };
+}
+
+test('harness codex-run --help runs the template script: its usage line and exit code come through', () => {
+  const cwd = tmp('codex-run-wrapper-cwd-');
+  cleanup.push(cwd);
+  const res = spawnSync(process.execPath, [path.join(SKILL, 'runtime', 'harness.mjs'), 'codex-run', '--help'], { cwd, encoding: 'utf8', env: wrapperEnv(), timeout: 30_000 });
+  assert.strictEqual(res.status, 0, res.stderr);
+  assert.match(res.stdout, /^usage: node scripts\/codex-run\.mjs <kind> --prompt <file> --out <file>/);
+  const bad = spawnSync(process.execPath, [path.join(SKILL, 'runtime', 'harness.mjs'), 'codex-run', 'no-such-kind'], { cwd, encoding: 'utf8', env: wrapperEnv(), timeout: 30_000 });
+  assert.strictEqual(bad.status, 2, bad.stdout + bad.stderr);
+});
+
+test("harness codex-run never hands the script the caller's saved NODE_OPTIONS (DEC-34: no callerNodeEnv)", () => {
+  const root = tmp('codex-run-wrapper-copy-');
+  cleanup.push(root);
+  fs.cpSync(path.join(SKILL, 'runtime'), path.join(root, 'runtime'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'templates', 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(SCRIPTS, 'lib', 'bindings.mjs'), path.join(root, 'templates', 'scripts', 'lib', 'bindings.mjs'));
+  fs.writeFileSync(
+    path.join(root, 'templates', 'scripts', 'codex-run.mjs'),
+    "process.stdout.write(JSON.stringify({ NODE_OPTIONS: process.env.NODE_OPTIONS ?? null, saved: process.env.HARNESS_CALLER_NODE_OPTIONS ?? null, argv: process.argv.slice(2) }));\n",
+  );
+  const cwd = tmp('codex-run-wrapper-cwd-');
+  cleanup.push(cwd);
+  const res = spawnSync(process.execPath, [path.join(root, 'runtime', 'harness.mjs'), 'codex-run', 'review', '--base', 'HEAD'], {
+    cwd,
+    encoding: 'utf8',
+    env: wrapperEnv({ HARNESS_CALLER_NODE_OPTIONS: '--bogus' }),
+    timeout: 30_000,
+  });
+  assert.strictEqual(res.status, 0, res.stderr);
+  assert.deepStrictEqual(JSON.parse(res.stdout), { NODE_OPTIONS: null, saved: '--bogus', argv: ['review', '--base', 'HEAD'] });
+});
 
 test('the shipped snapshot-tree suite passes with the pinned test count', () => {
   const res = runSuite(SCRIPTS, cleanup, {}, SNAPSHOT_TEST_REL);

@@ -1,6 +1,6 @@
 // harness-bootstrap codex-run tests (generated YYYY-MM-DD). Run: node --test scripts/lib/codex-run-core.test.mjs
 // [M] mechanism (ships as-is): every test. [B] binding: none -- the tests read CATALOG, never a model literal.
-// Hermetic: every spawned wrapper gets a temp HOME and CODEX_HOME and no CODEX_RUN* variable, so
+// Hermetic: every spawned wrapper gets a temp HOME, CODEX_HOME and HARNESS_HOME and no CODEX_RUN* variable, so
 // the developer's real ~/.codex quota can never change an outcome. No test needs a real codex binary.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -21,8 +21,11 @@ import {
   ROUTES,
   ROUTER_SCHEMA,
   RUN_MODES,
+  SWITCH_PERCENT,
+  EFFORTS,
   budgetDecision,
   buildRouterPrompt,
+  claudeArgs,
   classify,
   codexArgv,
   codexBinary,
@@ -40,6 +43,7 @@ import {
   worktreeLeftovers,
 } from './codex-run-core.mjs';
 import { knownLimits, runCodex } from '../codex-run.mjs';
+import { EFFORTS as CLAUDE_EFFORTS, parseArgs as claudeParseArgs } from './claude-run-core.mjs';
 
 const tempDirs = [];
 function tmpDir(prefix) {
@@ -63,7 +67,7 @@ fs.writeFileSync(
 );
 
 /**
- * Env for a spawned wrapper: fresh HOME and CODEX_HOME, no CODEX_RUN* or GIT_* variable, stub codex first on PATH.
+ * Env for a spawned wrapper: fresh HOME, CODEX_HOME and HARNESS_HOME, no CODEX_RUN* or GIT_* variable, stub codex first on PATH.
  * The fresh HOME also keeps the CLI's own install path (CODEX_CANDIDATES under HOME) empty, so every test
  * that sets no CODEX_BIN still reaches the PATH stub, never a codex installed on this machine.
  */
@@ -71,6 +75,9 @@ function cleanEnv(extra = {}) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (k.startsWith('CODEX_RUN') || k.startsWith('GIT_')) delete env[k];
   delete env.CODEX_BIN;
+  // an inherited HARNESS_HOME (the developer's harness home) never reaches a spawned wrapper
+  delete env.HARNESS_HOME;
+  env.HARNESS_HOME = tmpDir('codex-run-harness-home-');
   // Git sets GIT_DIR, GIT_WORK_TREE and an absolute GIT_INDEX_FILE inside hooks; a suite run from a
   // hook would otherwise write its fixture repos into the caller's repository. Only hermetic ones stay.
   env.GIT_CONFIG_GLOBAL = os.devNull;
@@ -950,8 +957,8 @@ test('a missing codex binary exits 3 (unavailable) and writes an unavailable led
   assert.equal(row.outcome, 'unavailable');
 });
 
-test('the budget guard reads CODEX_HOME rollouts: past the threshold non-essential kinds exit 4, essential ones run', () => {
-  const dir = tmpDir('codex-run-budget-');
+/** A CODEX_HOME whose one rollout reads `percent` of a weekly window that resets in an hour. */
+function rolloutHome(percent) {
   const codexHome = tmpDir('codex-run-budget-home-');
   const day = path.join(codexHome, 'sessions', '2030', '01', '01');
   fs.mkdirSync(day, { recursive: true });
@@ -961,7 +968,7 @@ test('the budget guard reads CODEX_HOME rollouts: past the threshold non-essenti
       payload: {
         rate_limits: {
           primary: {
-            used_percent: 99,
+            used_percent: percent,
             window_minutes: 10080,
             resets_at: Math.floor(Date.now() / 1000) + 3600,
           },
@@ -969,11 +976,18 @@ test('the budget guard reads CODEX_HOME rollouts: past the threshold non-essenti
       },
     }),
   );
+  return codexHome;
+}
+
+test('the budget guard reads CODEX_HOME rollouts: past the threshold non-essential kinds exit 4, essential ones run', () => {
+  const dir = tmpDir('codex-run-budget-');
+  // between the threshold (85) and SWITCH_PERCENT (90): past 90 every kind switches family instead
+  const codexHome = rolloutHome(88);
   fs.writeFileSync(path.join(dir, 'p.md'), 'task');
   const args = (kind) => [kind, '--prompt', 'p.md', '--out', path.join(dir, 'v.md'), '--cwd', dir];
   const reserved = runWrapper(dir, args('docs'), { CODEX_HOME: codexHome });
   assert.equal(reserved.status, EXIT.reserved, reserved.stdout + reserved.stderr);
-  assert.match(reserved.stdout, /reserved kind=docs — weekly 99% ≥ 85%/);
+  assert.match(reserved.stdout, /reserved kind=docs — weekly 88% ≥ 85%/);
   // Essential kinds are never reserved by the guard.
   for (const kind of ['adversarial', 'adversarial-frontier']) {
     const plan = runWrapper(dir, [...args(kind), '--dry-run'], { CODEX_HOME: codexHome });
@@ -987,19 +1001,137 @@ test('the budget guard reads CODEX_HOME rollouts: past the threshold non-essenti
   assert.equal(JSON.parse(raised.stdout).budget.run, true);
 });
 
-/** A repo-shaped fixture: the shipped wrapper, core and snapshot module copied to <repo>/scripts, nothing else. */
+test('past SWITCH_PERCENT every kind switches family, the essential ones included; 90% exactly does not; a reset window runs; CODEX_RUN still wins', () => {
+  const now = 1_000;
+  const at = (usedPercent, resetsAt = 2_000) => ({ usedPercent, resetsAt });
+  assert.equal(SWITCH_PERCENT, 90);
+  for (const kind of ['review', 'adversarial', 'adversarial-frontier', 'docs', 'investigate']) {
+    assert.deepEqual(budgetDecision(resolveRoute(kind), at(91), { now }), { run: false, switch: true, reason: 'weekly 91% > 90%' }, kind);
+  }
+  // a threshold above 90 never keeps Codex past it
+  assert.equal(budgetDecision(resolveRoute('docs'), at(95), { now, threshold: 100 }).switch, true);
+  // 90% exactly: the essential kinds run, the others are reserved at the 85 threshold, nothing switches
+  for (const kind of ['review', 'adversarial', 'adversarial-frontier']) {
+    assert.deepEqual(budgetDecision(resolveRoute(kind), at(90), { now }), { run: true }, kind);
+  }
+  const reserved = budgetDecision(resolveRoute('docs'), at(90), { now });
+  assert.deepEqual([reserved.run, reserved.switch], [false, undefined]);
+  assert.match(reserved.reason, /90% ≥ 85%/);
+  // a window that has reset since the reading runs
+  assert.deepEqual(budgetDecision(resolveRoute('review'), at(134, 500), { now }), { run: true });
+  // the owner's switch comes first
+  const off = budgetDecision(resolveRoute('review'), at(134), { now, mode: 'off' });
+  assert.deepEqual([off.run, off.switch], [false, undefined]);
+  assert.match(off.reason, /CODEX_RUN=off/);
+  const essential = budgetDecision(resolveRoute('docs'), at(134), { now, mode: 'essential' });
+  assert.deepEqual([essential.run, essential.switch], [false, undefined]);
+  assert.match(essential.reason, /CODEX_RUN=essential/);
+});
+
+test('claudeArgs: each codex-run flag maps to its claude-run form, or names the first that has none', () => {
+  const mapped = (...argv) => {
+    const a = parseArgs(argv);
+    a.cwd = '/r';
+    return claudeArgs(a);
+  };
+  const review = mapped('review', '--base', 'main', '--out', 'v.md');
+  assert.deepEqual(review, ['review', '--out', 'v.md', '--cwd', '/r', '--base', 'main', '--timeout-min', '45']);
+  // the flags that steer only Codex (its guard, router and clamp) carry nothing
+  const adversarial = mapped('adversarial', '--prompt', 'p.md', '--out', 'v.md', '--critical', '--effort', 'xhigh', '--allow-frontier', '--allow-max', '--allow-ultra', '--route', '--threshold', '70', '--timeout-min', '30', '--dry-run');
+  assert.deepEqual(adversarial, ['adversarial', '--prompt', 'p.md', '--out', 'v.md', '--cwd', '/r', '--effort', 'xhigh', '--critical', '--dry-run', '--timeout-min', '30']);
+  // what it maps, claude-run's own parser takes
+  for (const argv of [review, adversarial]) assert.doesNotThrow(() => claudeParseArgs(argv, {}), argv.join(' '));
+  // claude-run's efforts carry; every other Codex effort has no claude-run form
+  for (const effort of EFFORTS) {
+    const out = mapped('investigate', '--prompt', 'p.md', '--out', 'v.md', '--effort', effort);
+    if (CLAUDE_EFFORTS.includes(effort)) assert.ok(Array.isArray(out) && out.includes(effort), effort);
+    else assert.deepEqual(out, { missing: 'effort' }, effort);
+  }
+  const base = ['investigate', '--prompt', 'p.md', '--out', 'v.md'];
+  assert.deepEqual(mapped(...base, '--model', CATALOG.default), { missing: 'model' });
+  assert.deepEqual(mapped(...base, '--rules-for', 'a.ts'), { missing: 'rules-for' });
+  assert.deepEqual(mapped(...base, '--image', 'shot.png'), { missing: 'image' });
+  assert.deepEqual(mapped('implement-cold', '--prompt', 'p.md', '--out', 'v.md', '--network'), { missing: 'network' });
+});
+
+/** A wrapper fixture whose claude-run.mjs records its argv, cwd and an env value to `record`, then exits 7. */
+function switchFixture() {
+  const repo = wrapperFixture();
+  fs.writeFileSync(
+    path.join(repo, 'scripts/claude-run.mjs'),
+    "import fs from 'node:fs';\nfs.writeFileSync(process.env.SWITCH_RECORD, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }));\nprocess.exit(7);\n",
+  );
+  return repo;
+}
+
+/** cleanEnv with no host marker but `host`'s: claude-run-core's hostCheck reads the host from these. */
+function hostEnv(host, extra) {
+  const env = cleanEnv(extra);
+  for (const k of Object.keys(env)) if (['CLAUDECODE', 'HARNESS_HOST', 'CODEX_THREAD_ID', 'CODEX_SANDBOX'].includes(k) || k.startsWith('ZCODE_')) delete env[k];
+  return { ...env, ...host };
+}
+
+function switchRun(repo, dir, kindArgs, host) {
+  const record = path.join(dir, 'claude-run.json');
+  const res = spawnSync(process.execPath, [path.join(repo, 'scripts/codex-run.mjs'), ...kindArgs, '--out', path.join(dir, 'v.md'), '--cwd', dir], {
+    encoding: 'utf8',
+    cwd: dir,
+    env: hostEnv(host, { CODEX_HOME: rolloutHome(134), CODEX_BIN: '/nonexistent/codex', SWITCH_RECORD: record }),
+  });
+  const rows = fs.existsSync(path.join(dir, '.codex-runs/ledger.jsonl'))
+    ? fs.readFileSync(path.join(dir, '.codex-runs/ledger.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+    : [];
+  return { res, rows, called: fs.existsSync(record) ? JSON.parse(fs.readFileSync(record, 'utf8')) : null };
+}
+
+test('at 134% on a host that is not Claude Code, review and adversarial switch to claude-run: its exit code, one switched row, never Codex', () => {
+  const repo = switchFixture();
+  const dir = tmpDir('codex-run-switch-');
+  fs.writeFileSync(path.join(dir, 'p.md'), 'task');
+  const review = switchRun(repo, dir, ['review', '--base', 'HEAD'], { CODEX_THREAD_ID: 't-1' });
+  assert.equal(review.res.status, 7, review.res.stdout + review.res.stderr);
+  assert.equal(review.res.stdout, 'codex-run: switched kind=review to claude-run — weekly 134% > 90%\n');
+  assert.deepEqual(review.called, { argv: ['review', '--out', path.join(dir, 'v.md'), '--cwd', dir, '--base', 'HEAD', '--timeout-min', '45'], cwd: dir });
+  assert.deepEqual(review.rows.map((r) => [r.kind, r.outcome, r.reason]), [['review', 'switched', 'weekly 134% > 90%']]);
+  fs.rmSync(path.join(dir, 'claude-run.json'));
+  const adversarial = switchRun(repo, dir, ['adversarial', '--prompt', 'p.md', '--critical'], { CODEX_THREAD_ID: 't-1' });
+  assert.equal(adversarial.res.status, 7, adversarial.res.stdout + adversarial.res.stderr);
+  assert.match(adversarial.res.stdout, /^codex-run: switched kind=adversarial to claude-run — weekly 134% > 90%$/m);
+  assert.deepEqual(adversarial.called.argv.slice(0, 3), ['adversarial', '--prompt', 'p.md']);
+  assert.ok(adversarial.called.argv.includes('--critical'));
+  assert.deepEqual(adversarial.rows.at(-1).outcome, 'switched');
+});
+
+test('at 134% under Claude Code, for a kind claude-run has no route for, or a flag it has no form for: the degraded line, exit 4, one switched row, nothing spawned', () => {
+  const repo = switchFixture();
+  const dir = tmpDir('codex-run-degraded-');
+  fs.writeFileSync(path.join(dir, 'p.md'), 'task');
+  const cases = [
+    [['review', '--base', 'HEAD'], { CLAUDECODE: '1' }, 'review', 'Claude Code host'],
+    [['docs', '--prompt', 'p.md'], { CODEX_THREAD_ID: 't-1' }, 'docs', 'no claude-run route'],
+    [['investigate', '--prompt', 'p.md', '--model', CATALOG.default], { CODEX_THREAD_ID: 't-1' }, 'investigate', '--model has no claude-run form'],
+  ];
+  for (const [args, host, kind, why] of cases) {
+    const { res, rows, called } = switchRun(repo, dir, args, host);
+    assert.equal(res.status, EXIT.reserved, res.stdout + res.stderr);
+    assert.equal(res.stdout, `codex-run: switched kind=${kind} to Claude (degraded) — weekly 134% > 90% (${why})\n`);
+    assert.equal(called, null, `claude-run ran for ${kind}`);
+    assert.deepEqual([rows.at(-1).kind, rows.at(-1).outcome, rows.at(-1).reason], [kind, 'switched', 'weekly 134% > 90%']);
+  }
+  assert.equal(fs.readFileSync(path.join(dir, '.codex-runs/ledger.jsonl'), 'utf8').trim().split('\n').length, cases.length);
+});
+
+/**
+ * A repo-shaped fixture: the shipped wrapper and the lib modules it loads (the core, the snapshot
+ * module, the bindings loader, and claude-run's core with the host core it reads past SWITCH_PERCENT)
+ * copied to <repo>/scripts, nothing else: no claude-run.mjs unless a test writes one.
+ */
 function wrapperFixture({ resolver } = {}) {
   const repo = tmpDir('codex-run-rules-');
   fs.mkdirSync(path.join(repo, 'scripts/lib'), { recursive: true });
   fs.copyFileSync(RUNNER, path.join(repo, 'scripts/codex-run.mjs'));
-  fs.copyFileSync(
-    fileURLToPath(new URL('./codex-run-core.mjs', import.meta.url)),
-    path.join(repo, 'scripts/lib/codex-run-core.mjs'),
-  );
-  fs.copyFileSync(
-    fileURLToPath(new URL('./snapshot-tree.mjs', import.meta.url)),
-    path.join(repo, 'scripts/lib/snapshot-tree.mjs'),
-  );
+  for (const lib of ['codex-run-core.mjs', 'snapshot-tree.mjs', 'bindings.mjs', 'claude-run-core.mjs', 'harness-host-core.mjs'])
+    fs.copyFileSync(fileURLToPath(new URL(`./${lib}`, import.meta.url)), path.join(repo, 'scripts/lib', lib));
   fs.writeFileSync(path.join(repo, 'task.md'), 'the task');
   if (resolver !== undefined)
     fs.writeFileSync(path.join(repo, 'scripts/check-agent-docs.mjs'), resolver);

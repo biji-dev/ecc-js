@@ -18,7 +18,10 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  ALWAYS_GUARDED,
   CRITICAL,
+  DEFAULT_CRITICAL,
+  DEFAULT_GUARDS,
   FIX_LINES,
   GUARDS,
   HARNESS,
@@ -31,6 +34,7 @@ import {
   TESTS,
   TIERS,
   TRIGGERS,
+  TRIVIAL,
   WRITERS,
   decide as decideCore,
   blocksDiffer,
@@ -38,9 +42,11 @@ import {
   formatLine,
   harnessBlocks,
   isGuard,
+  isGuardWith,
   isHarness,
   isInstruction,
   isLandingCritical,
+  isLandingCriticalWith,
   isProduction,
   isTest,
   landing as landingCore,
@@ -68,10 +74,13 @@ const INJECTED = {
     /^\.githooks\//,
     /^\.claude\/(settings(\.local)?\.json|hooks\/|agents\/)/,
     /^\.codex\/(hooks\.json|config\.toml|agents\/)/,
-    /^\.agents\/(harness-manifest\.json|harness-models\.json|skills\/task-runner\/)/,
+    /^\.agents\/(harness\.json|harness-manifest\.json|harness-models\.json|skills\/task-runner\/)/,
     /^\.claude\/skills\/task-runner(\/|$)/,
     /^scripts\/(run-gates\.sh|run-counted\.mjs|review-gate\.mjs|check-agent-docs\.mjs|codex-run\.mjs|claude-run\.mjs)$/,
-    /^scripts\/lib\/(run-counted-core|review-gate-core|snapshot-tree|run-sources|unit-cost-core|unit-step-core|harness-host-core|codex-run-core|claude-run-core)\.mjs$/,
+    /^scripts\/lib\/(run-counted-core|review-gate-core|snapshot-tree|run-sources|unit-cost-core|unit-step-core|harness-host-core|codex-run-core|claude-run-core|bindings)\.mjs$/,
+  ],
+  TRIVIAL: [
+    /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.(toml|lock)|go\.(mod|sum)|pyproject\.toml|poetry\.lock|uv\.lock|requirements[^/]*\.txt|Gemfile(\.lock)?|composer\.(json|lock))$/,
   ],
   TRIGGERS: {
     'security-reviewer': [/auth|session|token|crypto|permission|rbac|tenant|webhook|public/i],
@@ -90,7 +99,7 @@ let injecting = 0;
  */
 function withBindings(overrides, fn) {
   const want = { ...INJECTED, ...overrides };
-  const arrays = { CRITICAL, NON_PRODUCTION, TESTS, INSTRUCTIONS, HARNESS, GUARDS };
+  const arrays = { CRITICAL, NON_PRODUCTION, TESTS, INSTRUCTIONS, HARNESS, GUARDS, TRIVIAL };
   const saved = {};
   for (const [name, arr] of Object.entries(arrays)) saved[name] = arr.splice(0, arr.length, ...want[name]);
   const savedTriggers = { ...TRIGGERS };
@@ -187,6 +196,7 @@ for (const [name, value, ok, what] of [
   ['INSTRUCTIONS', INSTRUCTIONS, regexps(INSTRUCTIONS) && INSTRUCTIONS.length > 0, 'a non-empty array of RegExp'],
   ['HARNESS', HARNESS, regexps(HARNESS) && HARNESS.length > 0, 'a non-empty array of RegExp'],
   ['GUARDS', GUARDS, regexps(GUARDS) && GUARDS.length > 0, 'a non-empty array of RegExp'],
+  ['TRIVIAL', TRIVIAL, regexps(TRIVIAL), 'an array of RegExp'],
   [
     'TRIGGERS',
     TRIGGERS,
@@ -205,7 +215,7 @@ for (const [name, value, ok, what] of [
 test('[B] the core\'s GUARDS hold every file the landing check runs: unit-cost-core and unit-step-core too', () => {
   // the guard runs the mainline's scripts/review-gate.mjs and what it imports: run-sources.mjs imports
   // unit-cost-core.mjs, which imports unit-step-core.mjs. One of them unguarded is an exit 0 on import.
-  for (const p of ['scripts/review-gate.mjs', 'scripts/lib/review-gate-core.mjs', 'scripts/lib/harness-host-core.mjs', 'scripts/lib/run-sources.mjs', 'scripts/lib/unit-cost-core.mjs', 'scripts/lib/unit-step-core.mjs'])
+  for (const p of ['scripts/review-gate.mjs', 'scripts/lib/review-gate-core.mjs', 'scripts/lib/harness-host-core.mjs', 'scripts/lib/run-sources.mjs', 'scripts/lib/unit-cost-core.mjs', 'scripts/lib/unit-step-core.mjs', 'scripts/lib/bindings.mjs'])
     assert.ok(isGuard(p), `${p} is not in the core's GUARDS: the landing check imports it`);
 });
 
@@ -245,9 +255,10 @@ test('parseNumstat reads the -z form, where git never quotes a path', () => {
   );
   // so a critical path with an odd name stays critical
   const r = bound(() =>
-    decide({ files: parseNumstat('2\t1\tsrc/core/odd\tname.ts\0'), kind: 'fix', maxFixed: 'P1', round: 3 }),
+    decide({ files: parseNumstat('2\t1\tsrc/core/odd\tname.ts\0'), kind: 'fix', maxFixed: 'P1', round: 2 }),
   );
-  assert.equal(r.decision, 'redesign');
+  assert.deepEqual(r.critical, ['src/core/odd\tname.ts']);
+  assert.equal(r.decision, 'second-family');
 });
 
 test('parseNumstat keeps added, deleted and binary apart: a pure addition, a deletion, a binary', () => {
@@ -317,8 +328,8 @@ test('a binary or mode-only production file (0 lines) is still a change to revie
   const bin = [f('src/core/runtime.wasm', 0)];
   assert.equal(bound(() => decide({ files: bin, kind: 'slice' })).decision, 'second-family');
   assert.equal(bound(() => decide({ files: bin, kind: 'unit' })).decision, 'review');
-  const r = bound(() => decide({ files: bin, kind: 'fix', maxFixed: 'P1', round: 3 }));
-  assert.equal(r.decision, 'redesign');
+  const r = bound(() => decide({ files: bin, kind: 'fix', maxFixed: 'P1', round: 2 }));
+  assert.equal(r.decision, 'second-family');
   assert.equal(r.prodFiles, 1);
   assert.equal(r.prodLines, 0);
 });
@@ -463,14 +474,16 @@ test('fix 2: a fix round of docs alone is skipped', () => {
   assert.match(r.reason, DOCS_ONLY);
 });
 
-test('fix 3: a cold fix round is reviewed by the second family once, never again', () => {
+test('fix 3: a cold fix round is reviewed by the second family once, never again; a third round cuts', () => {
   const r1 = bound(() => decide({ files: [f(COLD, 80)], kind: 'fix', maxFixed: 'P1', round: 1 }));
   assert.equal(r1.decision, 'second-family');
   assert.deepEqual(r1.reviewers, ['second-family-review']);
-  for (const round of [2, 3, 7]) {
+  const r2 = bound(() => decide({ files: [f(COLD, 80)], kind: 'fix', maxFixed: 'P1', round: 2 }));
+  assert.equal(r2.decision, 'skip');
+  assert.match(r2.reason, /regression tests prove it/);
+  for (const round of [3, 7]) {
     const r = bound(() => decide({ files: [f(COLD, 80)], kind: 'fix', maxFixed: 'P1', round }));
-    assert.equal(r.decision, 'skip', `round ${round}`);
-    assert.match(r.reason, /regression tests prove it/);
+    assert.deepEqual([r.decision, r.reviewers, r.reason], ['cut', [], CUT(round)], `round ${round}`);
   }
 });
 
@@ -499,10 +512,12 @@ test('fix 8: the specialist whose trigger the fix hits joins its re-review', () 
   assert.equal(r2.decision, 'review');
   assert.deepEqual(r2.reviewers, ['security-reviewer']);
   assert.match(r2.reason, /triggered specialist/);
-  // critical, round 3: adversarial plus the specialist; P3 stays the P3 batch
+  // critical, round 2: the re-review plus the specialist; round 3 cuts, and nobody joins a cut; P3 stays the P3 batch
   const hot = [f('src/core/migrations/0002.sql', 90)];
+  const r2hot = bound(() => decide({ files: hot, kind: 'fix', maxFixed: 'P1', round: 2 }));
+  assert.deepEqual(r2hot.reviewers, ['second-family-review', 'opus-code-reviewer', 'database-reviewer']);
   const r3 = bound(() => decide({ files: hot, kind: 'fix', maxFixed: 'P1', round: 3 }));
-  assert.deepEqual(r3.reviewers, ['second-family-adversarial', 'database-reviewer']);
+  assert.deepEqual([r3.decision, r3.reviewers], ['cut', []]);
   // a P2-only round there is deferred, and the specialist alone re-reads it
   const r3p2 = bound(() => decide({ files: hot, kind: 'fix', maxFixed: 'P2', round: 3 }));
   assert.deepEqual([r3p2.decision, r3p2.reviewers], ['review', ['database-reviewer']]);
@@ -541,22 +556,13 @@ test('fix 9: the harness lane has one fix round, re-read by the other family; a 
   assert.equal(stray.decision, 'skip');
 });
 
-test('fix 4: on critical code round 3 is a redesign the adversarial pass reads, round 4 and later a cut; a round that closed only P2s is deferred from round 3', () => {
-  for (const [writer, reviewer] of [['claude', 'second-family-adversarial'], ['sonnet', 'opus-adversarial']]) {
-    for (const maxFixed of ['P1', 'P0']) {
-      const r3 = bound(() => decide({ files: [f(HOT, 5)], kind: 'fix', maxFixed, round: 3, writer }));
-      assert.equal(r3.decision, 'redesign', `${writer} ${maxFixed} round 3`);
-      assert.deepEqual(r3.reviewers, [reviewer], `${writer} ${maxFixed} round 3`);
-      assert.match(r3.reason, /^fix round 3 on critical code: two fix rounds did not hold -- the judgment model re-plans this area once/);
-      assert.match(r3.reason, /reviews the new approach, run without asking$/);
-    }
-    for (const round of [4, 5, 6, 9]) {
-      const r = bound(() => decide({ files: [f(HOT, 5)], kind: 'fix', maxFixed: 'P1', round, writer }));
-      assert.equal(r.decision, 'cut', `${writer} round ${round}`);
-      assert.deepEqual(r.reviewers, [], `${writer} round ${round}`);
-      assert.match(r.reason, /cut the area \(flag-off or out of the diff\), land what is green, file one follow-up/);
-      assert.match(r.reason, /parks only when the way forward is never-auto/);
-    }
+test('fix 4: two fix rounds, then the cut: on critical code round 3 and later cut, whoever wrote it; a round that closed only P2s is deferred from round 3', () => {
+  for (const writer of ['claude', 'sonnet']) {
+    for (const maxFixed of ['P1', 'P0'])
+      for (const round of [3, 4, 5, 6, 9]) {
+        const r = bound(() => decide({ files: [f(HOT, 5)], kind: 'fix', maxFixed, round, writer }));
+        assert.deepEqual([r.decision, r.reviewers, r.reason], ['cut', [], CUT(round)], `${writer} ${maxFixed} round ${round}`);
+      }
     // P2s go in one batch round: past round 2 a P2-only round opens no ladder, the landing check reads it
     for (const round of [3, 4, 5, 9]) {
       const r = bound(() => decide({ files: [f(HOT, 5)], kind: 'fix', maxFixed: 'P2', round, writer }));
@@ -576,10 +582,40 @@ test('fix 4: on critical code round 3 is a redesign the adversarial pass reads, 
     for (const writer of ['claude', 'sonnet', 'codex', 'mixed'])
       assert.doesNotMatch(bound(() => decide({ files: [f(HOT, 5)], kind: 'fix', maxFixed: 'P1', round, writer })).reason, /owner/);
   // a cut has no reviewer, so a triggered specialist does not join it either
-  const cut = withCritical([/^src\/auth\//], () => decide({ files: [f('src/auth/login.ts', 5)], kind: 'fix', maxFixed: 'P1', round: 4 }));
-  assert.deepEqual([cut.decision, cut.reviewers], ['cut', []]);
-  const redesign = withCritical([/^src\/auth\//], () => decide({ files: [f('src/auth/login.ts', 5)], kind: 'fix', maxFixed: 'P1', round: 3 }));
-  assert.deepEqual(redesign.reviewers, ['second-family-adversarial', 'security-reviewer']);
+  for (const round of [3, 4]) {
+    const cut = withCritical([/^src\/auth\//], () => decide({ files: [f('src/auth/login.ts', 5)], kind: 'fix', maxFixed: 'P1', round }));
+    assert.deepEqual([cut.decision, cut.reviewers], ['cut', []], `round ${round}`);
+  }
+});
+
+// the one cut text: two fix rounds, then the cut (v14, DEC-35); the redesign is the tripwire's alone
+function CUT(round) {
+  return `fix round ${round}: two fix rounds spent -- cut the open area (behind a flag or out of the diff), land what is green, the rest becomes the next ready row`;
+}
+
+test('fix-round cap: round 3 or later that fixed a P1 or P0 is cut, cold or critical, every writer and stakes; nothing else moved', () => {
+  for (const writer of WRITERS)
+    for (const stakes of STAKES)
+      for (const files of [[f(COLD, 5)], [f(HOT, 5)], [f(HOT, FIX_LINES + 1)], [f(TEST_FILE, 9)]])
+        for (const maxFixed of ['P1', 'P0'])
+          for (const round of [3, 4]) {
+            const r = bound(() => decide({ files, kind: 'fix', maxFixed, round, writer, stakes }));
+            assert.deepEqual([r.decision, r.reviewers, r.reason], ['cut', [], CUT(round)], `${files[0].path} ${writer} ${stakes} ${maxFixed} r${round}`);
+          }
+  // a critical P2 at round 3 is deferred, never cut; a cold P1 at round 2 is still proven by its tests
+  const p2 = bound(() => decide({ files: [f(HOT, 5)], kind: 'fix', maxFixed: 'P2', round: 3 }));
+  assert.equal(p2.decision, 'defer');
+  assert.equal(bound(() => decide({ files: [f(COLD, 5)], kind: 'fix', maxFixed: 'P1', round: 2 })).decision, 'skip');
+  // the harness lane still drops at round 3
+  const lane = decide({ files: [f('.githooks/pre-commit', 3)], kind: 'fix', tier: 'harness', maxFixed: 'P1', round: 3 });
+  assert.equal(lane.decision, 'drop');
+  // no tier, kind, writer, stakes, file or round routes to a redesign
+  for (const tier of TIERS)
+    for (const writer of WRITERS)
+      for (const files of [[f(COLD, 5)], [f(HOT, 5)], [f('.githooks/pre-commit', 3)]])
+        for (const maxFixed of ['P0', 'P1', 'P2', 'P3'])
+          for (const round of [1, 2, 3, 4, 5])
+            assert.notEqual(bound(() => decide({ files, kind: 'fix', tier, writer, maxFixed, round })).decision, 'redesign');
 });
 
 test('fix 5: critical code with a P2 fixed is re-reviewed by the second family, however big', () => {
@@ -628,13 +664,12 @@ test('fix codex 1: a cold round 1 P1 fix by the second family goes to the Opus r
   assert.deepEqual([p2.decision, p2.reviewers], ['defer', []]);
 });
 
-test('fix codex 2: a cold round 2+ fix by the second family is still skipped', () => {
-  for (const round of [2, 3, 7]) {
-    const r = codexFix([f(COLD, 80)], 'P1', round);
-    assert.equal(r.decision, 'skip', `round ${round}`);
-    assert.deepEqual(r.reviewers, []);
-    assert.match(r.reason, /regression tests prove it/);
-  }
+test('fix codex 2: a cold round 2 fix by the second family is still skipped; round 3 and later cut', () => {
+  const r = codexFix([f(COLD, 80)], 'P1', 2);
+  assert.equal(r.decision, 'skip');
+  assert.deepEqual(r.reviewers, []);
+  assert.match(r.reason, /regression tests prove it/);
+  for (const round of [3, 7]) assert.deepEqual([codexFix([f(COLD, 80)], 'P1', round).decision, codexFix([f(COLD, 80)], 'P1', round).reason], ['cut', CUT(round)], `round ${round}`);
 });
 
 test('fix codex 3: critical P2 fixed by the second family is re-read by Opus, however big', () => {
@@ -661,18 +696,13 @@ test('fix codex 5: critical P1 fixed in more than FIX_LINES lines is re-read by 
   assert.match(r.reason, /at most two Opus rounds/);
 });
 
-test('fix codex 6: a critical round 3 by the second family is a redesign read by an Opus adversarial pass', () => {
-  for (const [round, decision] of [[3, 'redesign']]) {
+test('fix codex 6: a critical round 3 or later by the second family is the cut, the same as Opus\'s own', () => {
+  for (const round of [3, 4, 5]) {
     const r = codexFix([f(HOT, 5)], 'P1', round);
-    assert.equal(r.decision, decision, `round ${round}`);
-    assert.deepEqual(r.reviewers, ['opus-adversarial']);
-    assert.match(r.reason, /the adversarial pass by Opus \(the fix was not written by Opus\)/);
-    // the reason names the reviewer the routing names
+    assert.deepEqual([r.decision, r.reviewers, r.reason], ['cut', [], CUT(round)], `round ${round}`);
     const claude = bound(() => decide({ files: [f(HOT, 5)], kind: 'fix', maxFixed: 'P1', round }));
-    assert.deepEqual(claude.reviewers, ['second-family-adversarial']);
-    assert.match(claude.reason, /the adversarial pass by the second family/);
+    assert.deepEqual([claude.decision, claude.reason], [r.decision, r.reason], `round ${round}`);
   }
-  for (const round of [4, 5]) assert.equal(codexFix([f(HOT, 5)], 'P1', round).decision, 'cut', `round ${round}`);
 });
 
 test('fix codex 7: triggered specialists still join a codex fix re-review', () => {
@@ -853,7 +883,7 @@ test('invalid kind, tier, writer and round are errors the wrapper turns into exi
   const ok = { files: [f(COLD, 1)], kind: 'slice' };
   assert.throws(() => decide({ ...ok, kind: 'first' }), /--kind must be one of slice\|unit\|fix/);
   assert.throws(() => decide({ ...ok, kind: undefined }), /--kind/);
-  assert.throws(() => decide({ ...ok, tier: 'medium' }), /--tier must be one of small\|full\|harness/);
+  assert.throws(() => decide({ ...ok, tier: 'medium' }), /--tier must be one of small\|full\|harness\|trivial/);
   assert.throws(() => decide({ ...ok, writer: 'gemini' }), /--writer is required and must be one of claude\|codex\|sonnet\|mixed/);
   for (const round of [0, -1, 1.5, NaN, Infinity])
     assert.throws(() => decide({ ...ok, round }), /--round must be an integer >= 1/, String(round));
@@ -1247,8 +1277,8 @@ test('landing 7b: after the re-review RE-REVIEW names, the same facts plus its r
 });
 
 test('landing 8: a GUARDS path is NONE, before the critical check', () => {
-  const guards = ['AGENTS.md', 'CLAUDE.md', '.githooks/pre-commit', '.claude/settings.json', '.claude/settings.local.json', '.claude/hooks/guard.sh', '.claude/agents/reviewer.md', '.codex/hooks.json', '.codex/config.toml', '.codex/agents/x.toml', '.agents/harness-manifest.json', '.agents/harness-models.json', '.agents/skills/task-runner/SKILL.md', '.claude/skills/task-runner', '.claude/skills/task-runner/SKILL.md', 'scripts/run-gates.sh', 'scripts/run-counted.mjs', 'scripts/review-gate.mjs', 'scripts/check-agent-docs.mjs', 'scripts/codex-run.mjs', 'scripts/claude-run.mjs', 'scripts/lib/review-gate-core.mjs', 'scripts/lib/snapshot-tree.mjs', 'scripts/lib/run-sources.mjs', 'scripts/lib/harness-host-core.mjs', 'scripts/lib/codex-run-core.mjs', 'scripts/lib/claude-run-core.mjs', 'scripts/lib/run-counted-core.mjs'];
-  const others = ['packages/a/AGENTS.md', 'docs/AGENTS.md', '.claude/rules/x.md', '.claude/skills/task-runner-x/SKILL.md', '.claude/skills/other/SKILL.md', '.codex/prompts/x.md', 'scripts/retro.mjs', 'scripts/lib/retro-core.mjs', 'scripts/lib/review-gate-core.test.mjs', 'xscripts/run-gates.sh', HOT];
+  const guards = ['AGENTS.md', 'CLAUDE.md', '.githooks/pre-commit', '.claude/settings.json', '.claude/settings.local.json', '.claude/hooks/guard.sh', '.claude/agents/reviewer.md', '.codex/hooks.json', '.codex/config.toml', '.codex/agents/x.toml', '.agents/harness.json', '.agents/harness-manifest.json', '.agents/harness-models.json', '.agents/skills/task-runner/SKILL.md', '.claude/skills/task-runner', '.claude/skills/task-runner/SKILL.md', 'scripts/run-gates.sh', 'scripts/run-counted.mjs', 'scripts/review-gate.mjs', 'scripts/check-agent-docs.mjs', 'scripts/codex-run.mjs', 'scripts/claude-run.mjs', 'scripts/lib/review-gate-core.mjs', 'scripts/lib/snapshot-tree.mjs', 'scripts/lib/run-sources.mjs', 'scripts/lib/harness-host-core.mjs', 'scripts/lib/codex-run-core.mjs', 'scripts/lib/claude-run-core.mjs', 'scripts/lib/run-counted-core.mjs', 'scripts/lib/bindings.mjs'];
+  const others = ['packages/a/AGENTS.md', 'packages/a/.agents/harness.json', 'docs/AGENTS.md', '.claude/rules/x.md', '.claude/skills/task-runner-x/SKILL.md', '.claude/skills/other/SKILL.md', '.codex/prompts/x.md', 'scripts/retro.mjs', 'scripts/lib/retro-core.mjs', 'scripts/lib/review-gate-core.test.mjs', 'xscripts/run-gates.sh', HOT];
   injected(() => {
     for (const p of guards) assert.ok(isGuard(p), `${p} is not a guard`);
     for (const p of others) assert.ok(!isGuard(p), `${p} is a guard`);
@@ -1259,6 +1289,123 @@ test('landing 8: a GUARDS path is NONE, before the critical check', () => {
   assert.equal(r.verdict, 'NONE');
   assert.deepEqual([r.guards, r.unreached], [['.githooks/pre-commit', 'scripts/review-gate.mjs'], []]);
   assert.equal(r.reason, 'a guard, a gate or a reviewed block changed (.githooks/pre-commit +1): the owner merges');
+});
+
+/** landingCore with the landing tests' defaults, under whatever bindings the caller set (no re-binding). */
+const land = (o) => landingCore({ result: RESULT, base: BASE, trust: [], changed: [HOT], blockChanged: {}, rows: [], paths: {}, host: 'claude', ...o });
+
+test('landing 8b:.agents/harness.json is a guard, and stays one when GUARDS is bound without it', () => {
+  assert.deepEqual(ALWAYS_GUARDED.map(String), ['/^\\.agents\\/harness\\.json$/']);
+  assert.deepEqual(INJECTED.GUARDS.map(String), DEFAULT_GUARDS.map(String), 'INJECTED copies the default GUARDS');
+  assert.deepEqual(DEFAULT_CRITICAL, []);
+  const alone = landing({ changed: ['.agents/harness.json'] });
+  assert.deepEqual([alone.verdict, alone.guards], ['NONE', ['.agents/harness.json']]);
+  assert.equal(alone.reason, 'a guard, a gate or a reviewed block changed (.agents/harness.json): the owner merges');
+  // an install migrated from v13 binds GUARDS without the line: the bindings file still guards itself
+  withBindings({ GUARDS: [], CRITICAL: [/^src\/core\//] }, () => {
+    assert.ok(isGuard('.agents/harness.json'));
+    assert.ok(!isGuard('.githooks/pre-commit'));
+    const r = land({ changed: ['.agents/harness.json'] });
+    assert.deepEqual([r.verdict, r.guards], ['NONE', ['.agents/harness.json']]);
+  });
+  assert.ok(isGuardWith('.agents/harness.json', []));
+  assert.ok(!isGuardWith('.githooks/pre-commit', []));
+});
+
+test('landing 8c: landing() judges with the critical and guards it is given, not the bound ones', () => {
+  const row = reviewRow();
+  // the base binds src/core/ critical: an unreviewed critical path is RE-REVIEW, whatever this tree binds
+  const base = withCritical([], () => land({ changed: [HOT], critical: [/^src\/core\//], paths: { [HOT]: { starts: ['A'], result: 'B', edges: [] } } }));
+  assert.deepEqual([base.verdict, base.critical], ['RE-REVIEW', [HOT]]);
+  // the base binds nothing critical: the branch's own CRITICAL does not make it critical
+  const none = bound(() => land({ changed: [HOT], critical: [], rows: [row] }));
+  assert.deepEqual([none.verdict, none.critical], ['PASS', []]);
+  // guards given: a path they name is NONE, one they do not is not a guard
+  const g = bound(() => land({ changed: [COLD], guards: [/^src\/ui\//] }));
+  assert.deepEqual([g.verdict, g.guards], ['NONE', [COLD]]);
+  const ng = bound(() => land({ changed: ['.githooks/pre-commit'], guards: [] }));
+  assert.deepEqual([ng.verdict, ng.guards], ['PASS', []]);
+  assert.ok(isLandingCriticalWith(HOT, [/^src\/core\//]));
+  assert.ok(!isLandingCriticalWith('docs/core.md', [/./]));
+});
+
+test('trivial tier: a dependency bump or one two-line file skips; anything else is reviewed as small and says so', () => {
+  assert.ok(TIERS.includes('trivial'));
+  for (const kind of ['slice', 'unit']) {
+    const bump = bound(() => decide({ files: [ns('package.json', 1, 1), ns('package-lock.json', 40, 38), ns('apps/web/pnpm-lock.yaml', 9, 9)], kind, tier: 'trivial' }));
+    assert.deepEqual([bump.decision, bump.reviewers, bump.reason, bump.tier], ['skip', [], 'trivial: 3 manifest/lockfile path(s), no review', 'trivial'], kind);
+    const tiny = bound(() => decide({ files: [ns(COLD, 1, 1)], kind, tier: 'trivial' }));
+    assert.deepEqual([tiny.decision, tiny.reviewers, tiny.reason], ['skip', [], 'trivial: one production file, 2 lines, no review'], kind);
+    // a 3-line file is reviewed as small, its reason prefixed
+    const three = bound(() => decide({ files: [ns(COLD, 2, 1)], kind, tier: 'trivial' }));
+    const small3 = bound(() => decide({ files: [ns(COLD, 2, 1)], kind, tier: 'small' }));
+    assert.deepEqual([three.decision, three.reviewers, three.reason], [small3.decision, small3.reviewers, `not trivial (${COLD}): reviewed as small; ${small3.reason}`], kind);
+    // a manifest under a critical path is reviewed as small
+    const hotManifest = bound(() => decide({ files: [ns('src/core/package.json', 1, 1), ns('package-lock.json', 3, 3)], kind, tier: 'trivial' }));
+    const smallHot = bound(() => decide({ files: [ns('src/core/package.json', 1, 1), ns('package-lock.json', 3, 3)], kind, tier: 'small' }));
+    assert.deepEqual([hotManifest.decision, hotManifest.reviewers], [smallHot.decision, smallHot.reviewers], kind);
+    assert.equal(hotManifest.reason, `not trivial (src/core/package.json): reviewed as small; ${smallHot.reason}`, kind);
+    // a two-line critical file, a two-line test, a bump with code beside it: each reviewed as small
+    for (const [files, first] of [[[ns(HOT, 1, 1)], HOT], [[ns(TEST_FILE, 1, 0)], TEST_FILE], [[ns('yarn.lock', 1, 1), ns(COLD, 1, 0)], COLD], [[ns(COLD, 0, 0, true)], COLD]]) {
+      const r = bound(() => decide({ files, kind, tier: 'trivial' }));
+      assert.match(r.reason, new RegExp(`^not trivial \\(${first.replaceAll('.', '\\.')}\\): reviewed as small; `), `${kind} ${first}`);
+    }
+    // docs only keeps today's docs skip
+    const docs = bound(() => decide({ files: [ns('docs/a.md', 3, 1)], kind, tier: 'trivial' }));
+    assert.deepEqual([docs.decision, docs.reason], ['skip', 'no production code and no tests: docs only'], kind);
+  }
+  // a fix at tier trivial routes exactly as tier small
+  for (const files of [[ns(COLD, 1, 1)], [ns(HOT, 1, 1)], [ns('package.json', 1, 1)]])
+    for (const maxFixed of ['P1', 'P2'])
+      for (const round of [1, 2, 3]) {
+        const strip = (r) => ({ ...r, tier: null });
+        const t = bound(() => decide({ files, kind: 'fix', tier: 'trivial', maxFixed, round }));
+        assert.deepEqual(strip(t), strip(bound(() => decide({ files, kind: 'fix', tier: 'small', maxFixed, round }))), `${files[0].path} ${maxFixed} r${round}`);
+      }
+  // TRIVIAL is a binding: injected empty, a bump is no longer trivial
+  withBindings({ TRIVIAL: [], CRITICAL: [/^src\/core\//] }, () => {
+    const r = decide({ files: [ns('package.json', 1, 1), ns('package-lock.json', 40, 38)], kind: 'slice', tier: 'trivial' });
+    assert.match(r.reason, /^not trivial \(package\.json\): reviewed as small; /);
+  });
+});
+
+test('trivial tier: a guard, an instruction file, a harness path, a binary or a file that adds no line is reviewed as small', () => {
+  for (const kind of ['slice', 'unit']) {
+    // `over` rebinds beside CRITICAL (src/core/), in the same injection: bound() inside would reset it
+    const at = (over, tier, files) => withBindings({ CRITICAL: [/^src\/core\//], ...over }, () => decide({ files, kind, tier }));
+    const trivial = (files) => at({}, 'trivial', files);
+    const asSmall = (files) => at({}, 'small', files);
+    const reviewedAsSmall = (files, named, why, over = {}) => {
+      const [t, s] = [at(over, 'trivial', files), at(over, 'small', files)];
+      assert.notEqual(t.decision, 'skip', `${kind} ${why}`);
+      assert.deepEqual([t.decision, t.reviewers, t.reason], [s.decision, s.reviewers, `not trivial (${named}): reviewed as small; ${s.reason}`], `${kind} ${why}`);
+    };
+    reviewedAsSmall([ns('.githooks/pre-commit', 1, 1)], '.githooks/pre-commit', 'a two-line guard edit');
+    reviewedAsSmall([ns('AGENTS.md', 1, 1)], 'AGENTS.md', 'a two-line instruction file edit');
+    reviewedAsSmall([ns('.claude/rules/x.md', 1, 0)], '.claude/rules/x.md', 'a one-line instruction file edit, no guard');
+    reviewedAsSmall([ns('scripts/retro.mjs', 1, 0)], 'scripts/retro.mjs', 'a one-line harness-lane script');
+    reviewedAsSmall([ns('src/x.js', 0, 1)], 'src/x.js', 'a one-line deletion');
+    reviewedAsSmall([{ path: 'src/x.js', lines: 1 }], 'src/x.js', 'a file record without counts');
+    reviewedAsSmall([ns('package.json', 0, 0, true)], 'package.json', 'a binary manifest');
+    reviewedAsSmall([ns('package.json', 0, 3)], 'package.json', 'a manifest that only deletes');
+    reviewedAsSmall([ns('package.json', 1, 1), ns('package-lock.json', 0, 40)], 'package-lock.json', 'a bump beside a deleted lockfile');
+    // a guard the harness paths do not hold (the template HARNESS has no scripts/), and a guard manifest
+    const noScripts = { HARNESS: [...INJECTED.INSTRUCTIONS, /^\.githooks\//] };
+    assert.equal(at(noScripts, 'trivial', [ns('scripts/retro.mjs', 1, 0)]).decision, 'skip', `${kind} a harness-free script still skips`);
+    reviewedAsSmall([ns('scripts/run-gates.sh', 1, 1)], 'scripts/run-gates.sh', 'a two-line gate edit outside HARNESS', noScripts);
+    reviewedAsSmall([ns('package.json', 1, 1)], 'package.json', 'a manifest bound as a guard', { GUARDS: [...INJECTED.GUARDS, /^package\.json$/] });
+    // no reviewed path: docs alone, or nothing, route exactly as tier small, never as the trivial skip
+    for (const files of [[], [ns('docs/a.md', 1, 0)]]) {
+      const [t, s] = [trivial(files), asSmall(files)];
+      assert.deepEqual([t.decision, t.reviewers, t.reason], [s.decision, s.reviewers, s.reason], `${kind} ${files.length} docs`);
+      assert.doesNotMatch(t.reason, /^trivial: /, `${kind} no reviewed path`);
+    }
+    // still trivial: a bump whose every path adds a line, one cold file that adds one
+    const bump = trivial([ns('package.json', 1, 1), ns('package-lock.json', 3, 2)]);
+    assert.deepEqual([bump.decision, bump.reviewers, bump.reason], ['skip', [], 'trivial: 2 manifest/lockfile path(s), no review'], kind);
+    const one = trivial([ns('src/x.js', 1, 1)]);
+    assert.deepEqual([one.decision, one.reviewers, one.reason], ['skip', [], 'trivial: one production file, 2 lines, no review'], kind);
+  }
 });
 
 test('landing 9: an AGENTS.md edit outside the harness markers is not a guard; inside a block it is', () => {
@@ -1457,6 +1604,7 @@ const GOLDEN_LANDS = {
   'guard-and-critical': { changed: [HOT, 'scripts/review-gate.mjs'] },
   harness: { changed: ['scripts/retro.mjs'] },
   'agents-prose': { changed: ['AGENTS.md', HOT], blockChanged: { 'AGENTS.md': false } },
+  bindings: { changed: ['.agents/harness.json'] },
 };
 // what the ledgers hold for each critical path: the base blob is A, the result blob B
 const goldenRow = (k, from, to, at) => ({ kind: k, outcome: 'ok', at, ledger: '/r/.codex-runs/ledger.jsonl', family: 'codex', baseTree: G_TREES[from], tree: G_TREES[to] });
@@ -1593,11 +1741,24 @@ test('golden: a P0 fixed routes as a P1 fixed, in every fix cell of the matrix',
 const bareLine = (o) => `${formatLine(decideCore({ writer: 'claude', stakes: null, ...o }))}\n`;
 const NEW = [ns('src/new.ts', 3, 0)];
 
+let cliHome = null;
+/**
+ * The CLI's env: no GIT_* variable, HOME and HARNESS_HOME in a temp dir (the real home is never read),
+ * and the bindings this suite runs under (HARNESS_BINDINGS as given, a temp file in a rebound copy),
+ * else off: the CLI runs in a temp repo, which holds no harness.json.
+ */
 function cleanEnv() {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
   env.GIT_CONFIG_GLOBAL = os.devNull;
   env.GIT_CONFIG_NOSYSTEM = '1';
+  if (!cliHome) {
+    cliHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'review-gate-home-')));
+    process.once('exit', () => fs.rmSync(cliHome, { recursive: true, force: true }));
+  }
+  env.HOME = cliHome;
+  env.HARNESS_HOME = path.join(cliHome, 'harness-home');
+  env.HARNESS_BINDINGS = process.env.HARNESS_BINDINGS || 'off';
   // the CLI tests pass Claude Code's family names; on another host (CODEX_THREAD_ID under Codex)
   // those are a usage error, so the suite names its host and runs the same on every one
   env.HARNESS_HOST = 'claude';
@@ -1788,7 +1949,7 @@ test('writer mixed 1: a critical fix round from several executors is re-read by 
     assert.match(r.reason, /the fix was written by several executors, so Opus reads it/);
   }
   const r3 = bound(() => decide({ files: [f(HOT, 5)], kind: 'fix', maxFixed: 'P1', round: 3, writer: 'mixed' }));
-  assert.deepEqual(r3.reviewers, ['opus-adversarial']);
+  assert.deepEqual([r3.decision, r3.reviewers], ['cut', []]);
   // a critical slice from several executors gets Opus now
   const slice = bound(() => decide({ files: [f(HOT, 5)], kind: 'slice', writer: 'mixed' }));
   assert.equal(slice.decision, 'required');

@@ -18,32 +18,33 @@
  * retro can see that one step cost a fifth of a unit, or that the waits were most of its wall time.
  */
 import { UNIT_ID_SOURCE, formatMinutes, label, stepIntervals } from './unit-step-core.mjs';
+import { b } from './bindings.mjs';
 
 // ---- [B] project bindings
 // [B] USD per million tokens: [input, output, cacheRead]. Matched on the model id's family word.
-export const PRICE = {
+export const PRICE = b('unit-cost-core', 'PRICE', {
   opus: [4, 20, 0.2],
   sonnet: [2, 10, 0.2],
   haiku: [0.1, 0.5, 0.01],
   fable: [10, 50, 0.25],
-};
+});
 // [B] The exact model ids the PRICE rates above were taken for. A transcript turn whose model id is
 // not listed here is still priced at its family's rate (an older or newer model of the same family may
 // cost differently) and the report names it under "priced at family rates". Add an id once its rate is
 // confirmed. A trailing `-YYYYMMDD` or `[1m]` on a transcript's id is ignored when matching.
-export const PRICED_IDS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1'];
+export const PRICED_IDS = b('unit-cost-core', 'PRICED_IDS', ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1']);
 // [B] A cache write costs input x this: 5-minute writes x1.25, 1-hour writes x2.
-export const CACHE_WRITE_5M = 1.25;
-export const CACHE_WRITE_1H = 2;
+export const CACHE_WRITE_5M = b('unit-cost-core', 'CACHE_WRITE_5M', 1.25);
+export const CACHE_WRITE_1H = b('unit-cost-core', 'CACHE_WRITE_1H', 2);
 // [B] 1% of the weekly limit is about this many dollars. Recalibrate from /usage: read the percent
 // before and after a measured stretch of work. Dollar figures are API-equivalent and relative -- a
 // way to compare units and size a plan -- not a bill, and not what a subscription is charged.
-export const DOLLARS_PER_PERCENT = 20;
+export const DOLLARS_PER_PERCENT = b('unit-cost-core', 'DOLLARS_PER_PERCENT', 20);
 // [B] Minutes a cached prompt prefix lives: main sessions write 1-hour cache entries, so a main-thread
 // turn after a longer gap re-writes its prefix (an expiry rewrite).
-export const CACHE_TTL_MIN = 60;
+export const CACHE_TTL_MIN = b('unit-cost-core', 'CACHE_TTL_MIN', 60);
 // [B] The share of a turn's context written to cache that makes it an expiry rewrite.
-export const REWRITE_SHARE = 0.5;
+export const REWRITE_SHARE = b('unit-cost-core', 'REWRITE_SHARE', 0.5);
 // ---- end [B]
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
@@ -618,8 +619,9 @@ export function parseLedger(text) {
 // 1793382102 vs 1793382103), so two readings within this many seconds are the same window.
 const SAME_WINDOW_S = 60;
 // Ledger outcomes that never started Codex (or, in claude-run's ledger, Claude): no work, no quota used.
+// `switched`: codex-run handed the kind to claude-run past its switch percent, so Codex never ran.
 // A claude-run row with a cost did run: the API stopped it after it spent (an overload, a limit).
-const NOT_RUN = new Set(['reserved', 'unavailable']);
+const NOT_RUN = new Set(['reserved', 'unavailable', 'switched']);
 
 /** A ledger's rows in the window whose cwd matches: the ones that ran, and how many never did. */
 function ledgerRows(entries, { since = null, until = null, cwdMatch = null } = {}) {
@@ -658,7 +660,7 @@ function runInterval(e) {
  * window (`resetsAt` equal, give or take SAME_WINDOW_S), the [before, after] `usedPercent` intervals
  * are merged and the length of the union is summed -- 10->12 and 10->13 is 3, not 5. A run with no
  * reading on one side, or one that straddled a reset, has no honest interval and is `uncounted`.
- * Ledger rows whose outcome is reserved or unavailable never ran: they are `notRun`, not in `runs`.
+ * Ledger rows whose outcome is reserved, unavailable or switched never ran: they are `notRun`, not in `runs`.
  */
 export function summarizeLedger(entries, window = {}) {
   const { ran, notRun } = ledgerRows(entries, window);

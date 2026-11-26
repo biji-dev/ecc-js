@@ -276,16 +276,16 @@ Never-auto policy: DRAFT — owner has not reviewed
 write what the first core table names, naming every path in the report. Defaults
 are for Claude Code; `harness-targets.md` gives the Codex, ZCode and Kimi forms.
 
-**The runtime, once per host.** Since v14 the harness's code lives once per host, in
-user scope. `node <skill dir>/runtime/harness.mjs install` copies this skill without
-its tests to `$HARNESS_HOME/runtime/<version>/` (default `~/.agents/harness`), points
-`current` at it, writes the `harness` shim on PATH, the host file (each role's model)
-and the registry of repositories, wires the hooks into each agent host's user settings, writes
-Codex's agent files, schedules the iteration review and removes the old weekly retro
-job: `INSTALLED <version> current`. `harness doctor` ends `DOCTOR OK` or one `DOCTOR
-FAIL <check>` line per failure; `harness rollback` points `current` back. A host that
-passes doctor skips this. The repository calls `harness <command>` at its top, and a
-template script as `harness run <script>`.
+**The runtime, once per host.** Since v14 the harness's code lives once per host, in user
+scope. `node <skill dir>/runtime/harness.mjs install` copies this skill without its tests
+to `$HARNESS_HOME/runtime/<version>/` (default `~/.agents/harness`), points `current` at
+it, writes the `harness` shim on PATH, the host file (each role's model) and the registry
+of repositories, wires the hooks into each agent host's user settings (Claude Code also
+allows `EnterWorktree`), writes Codex's agent files, schedules the iteration review and
+removes the old weekly retro job, both only in the account's own home (any other prints
+`SKIP`): `INSTALLED <version> current`. `harness doctor` ends `DOCTOR OK` or one `DOCTOR
+FAIL <check> <why>` line per failure; `harness rollback` points `current` back. A host that
+passes doctor skips this. The repository calls `harness <command>` at its top, and a template script as `harness run <script>`.
 
 **Core — what every install writes:**
 
@@ -312,7 +312,7 @@ to v13; now the host holds it and the bindings feed it:
 |---|---|---|
 | `.agents/skills/task-runner/process.md` — the run's blocks | `gate-design.md`, `scope-guard.md`, `context.md` (`harness-targets.md` › The run's blocks) | the runner's now; their project values are bindings and the page. A new install writes none, and an upgrade folds an old one into the page |
 | `.claude/agents/plan-conformance-auditor.md`, `blast-radius-auditor.md`, `claim-auditor.md`, `implementer.md`, and every generated agent file | `conformance-auditor.md`, `blast-radius-auditor.md`, `claim-auditor.md`, `runner.md`, `context.md` | plugin agents, with no per-install copy: `ecc:plan-conformance-auditor` (lane A, Sonnet), `ecc:blast-radius-auditor` (lane B's fallback, Opus), `ecc:claim-auditor` (lane C on Opus; the step 8c audit is dispatched on Sonnet, Full with critical code only; behaviour claims only, one round; it states that it sabotages only in a worktree of its own and restores), `ecc:implementer` (Opus by default, Sonnet passed for cold slices, `autoCompactWindow: 250000`) and `ecc:crosscheck-auditor` (lanes B and C in one, for a change install). Each pins `effort: high`, carries the **Tool discipline** section and reads the project's facts from the bindings, `AGENTS.md` and the page. ZCode has no user agents, so a ZCode install keeps per-repository copies |
-| `.codex/agents/<name>.toml` for each agent, where Codex is a target | `harness-targets.md` › Codex | `harness install` writes `~/.codex/agents/<name>.toml` for each own agent: `name`, `description`, the agent's brief as `developer_instructions`, `model` and `model_reasoning_effort` from the host file; no `sandbox_mode`, and no `ecc:` in the name |
+| `.codex/agents/<name>.toml` for each agent, where Codex is a target | `harness-targets.md` › Codex | `harness install` writes `~/.codex/agents/<name>.toml` for each own agent: `name`, `description`, the agent's brief as `developer_instructions`, `model` and `model_reasoning_effort` from the host file, `sandbox_mode` `read-only` for an auditor and `workspace-write` for the implementer, and no `ecc:` in the name |
 | `scripts/review-gate.mjs` + `scripts/lib/review-gate-core.mjs` + its test and golden matrix | `templates/scripts/review-gate.mjs`, `templates/scripts/lib/review-gate-core.mjs`, `templates/scripts/lib/review-gate-core.test.mjs`, `templates/scripts/lib/review-gate.golden.json` | `harness review-gate`: the reviewers at each review point (`gate-design.md` › Review lineup, Fix rounds) and the landing check. Bind `CRITICAL` (`paths.critical`) and `TRIGGERS` from the risk map, `HARNESS` to the harness's own paths and records, and `GUARDS` to the paths only the owner merges; unbound, it says so in every result line |
 | `scripts/docs-drift.mjs`, `unit-step.mjs`, `unit-record.mjs`, `unit-cost.mjs`, `estimate.mjs`, `intake.mjs`, `deploy-list.mjs` and `check-agent-docs.mjs`, each with its core and test | `gate-design.md` › The deploy list, `templates/scripts/docs-drift.mjs`, `templates/scripts/lib/docs-drift-core.mjs`, `templates/scripts/lib/docs-drift-core.test.mjs`, `templates/scripts/unit-step.mjs`, `templates/scripts/lib/unit-step-core.mjs`, `templates/scripts/lib/unit-step-core.test.mjs`, `templates/scripts/unit-record.mjs`, `templates/scripts/lib/unit-record-core.mjs`, `templates/scripts/lib/unit-record-core.test.mjs`, `templates/scripts/unit-cost.mjs`, `templates/scripts/lib/unit-cost-core.mjs`, `templates/scripts/lib/unit-cost-core.test.mjs`, `templates/scripts/estimate.mjs`, `templates/scripts/lib/estimate-core.mjs`, `templates/scripts/lib/estimate-core.test.mjs`, `templates/scripts/intake.mjs`, `templates/scripts/lib/intake-core.mjs`, `templates/scripts/lib/intake-core.test.mjs`, `templates/scripts/deploy-list.mjs`, `templates/scripts/lib/deploy-list-core.mjs`, `templates/scripts/lib/deploy-list-core.test.mjs`, `templates/scripts/check-agent-docs.mjs`, `templates/scripts/lib/check-agent-docs.test.mjs` | `harness run <script>`. Bind in `bindings.<module>` what each names: `DOC_GLOBS`; `STEPS_DIR` (`dirs.steps`) and `MAIN_CHECKOUT_STEPS`; the log's column names; the price table and the dollars-per-percent calibration; `STRAY`; the agent-docs budgets, ratcheted from today's sizes, run as a `full`-level gate. The deploy list is still the owner's deploy checkpoint (`gate-design.md` › The deploy list) |
 | `scripts/retro.mjs` + `scripts/lib/retro-core.mjs` + `scripts/lib/retro-gather.mjs` + its test | `templates/scripts/retro.mjs`, `templates/scripts/lib/retro-core.mjs`, `templates/scripts/lib/retro-gather.mjs`, `templates/scripts/lib/retro-core.test.mjs` | `harness run retro --dry-run`, by hand, a source: the digest on stdout, never again committed under retro-core's `REPORTS_DIR` (default `docs/harness/reports/`) as up to v13, which a run without `--dry-run` or `--export` still writes (`learning.md` › The retro). The daily note and the week review replace it (Phase E) |
@@ -384,12 +384,12 @@ another; that no line contradicts the project's own rules or the reviewed policy
 that `harness bindings --check` and `harness migrate --check` pass. One fix round, one
 re-review, both in the install report; on its first run this review found five P1
 defects the generator could not see. The install lands on its own `harness/<slug>`
-branch, `--no-ff` on the owner's word, with a log row. Register the repository on its
-home host with `node <skill dir>/scripts/retro-weekly.mjs --register <repo>`, which
-writes only `$HARNESS_HOME/repos.json` (`learning.md` › The iteration review). Once per
-machine, offer the owner the machine sweep: `node <skill dir>/scripts/machine-sweep.mjs`
-reports and changes nothing, the owner approves the categories they want with
-`--approve <ids>`, and from then on `DIGEST disk` starts them (`machine.md`).
+branch, `--no-ff` on the owner's word, with a log row. Then `harness migrate --apply`
+on its home host registers it in `$HARNESS_HOME/repos.json`, `MIGRATE register ADD
+<project>` (`learning.md` › The iteration review). Once per machine, offer the owner
+the machine sweep: `node <skill dir>/scripts/machine-sweep.mjs` reports and changes
+nothing, the owner approves the categories they want with `--approve <ids>`, and from
+then on `DIGEST disk` starts them (`machine.md`).
 
 **Facts in the project, code in user scope.** The page, the bindings and the project's
 own skills live in the repository, where they name its facts and grow from its runs.

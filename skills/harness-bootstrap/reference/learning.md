@@ -30,7 +30,10 @@ upstream notes, first-parent history, deploy records — by script, read-only, a
 product delivered, where each unit's wall time went (work, the owner, the host,
 tests, hooks, quota, permission prompts, silence, parked), test time, the harness
 share, the guard, spend, quality and the owner's touches. A value it cannot measure
-is `null`, never 0.
+is `null`, never 0. `harness migrate --apply` registers a repository in
+`$HARNESS_HOME/repos.json` on its home host (`MIGRATE register ADD <project>`); run
+inside one the registry lacks, `harness doctor` prints `DOCTOR WARN
+repo-unregistered <top>: harness migrate --apply`.
 
 `[M]` **Is it normal?** A value outside the repository's p25–p75 band of its last 14
 days by 1.5× is flagged, beside the same value in the other repositories. Fixed
@@ -70,7 +73,9 @@ at the next wake; a missed cron run does not catch up. Each job carries PATH wit
 claude and codex directories, `HARNESS_HOME`, and a set `CLAUDE_CONFIG_DIR` and
 `CODEX_HOME`. The same install removes the old Monday retro job; the export stays
 one release, by hand (› The weekly job), with `--config-dir` and `--codex-home` for
-directories other than the environment's.
+directories other than the environment's. The scheduler is the account's, so both
+happen only in the account's own home; any other home prints `SKIP <home> is not the
+account home` and touches nothing.
 
 ## The retro
 
@@ -182,7 +187,11 @@ the owner fills the cap, project by project. With fewer, nothing is proposed.
 `retro-<YYYY-Www>.json` and the digest into `$HARNESS_HOME/retro/<project>/` with
 this skill's own retro core. No repository code runs, and the exports outlive the
 transcripts: a source for `harness review deep`. Its review step is retired and its
-schedule goes (› Schedule); an unmigrated install registers with `--register <repo>`.
+schedule goes (› Schedule). `--register <repo>` writes only a schema 1 registry and
+refuses schema 2, the form `harness install` upgrades it to; on a v14 host `harness
+migrate --apply` registers the repository, creating a schema 2 registry where none
+is. On a host with no registry, `--register` creates schema 1, and migrate's
+register then fails until `harness install` runs again.
 A repository's files come from its registry entry, else the manifest's
 `roles`, else the first usual path it tracks (a log whose unit column says Task is
 read by that column); `--list` and `--dry-run` say which source each value came from.

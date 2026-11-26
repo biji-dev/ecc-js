@@ -39,8 +39,8 @@ const RETIRED = new Set(['--install', '--print-schedule', '--no-review', '--no-n
 const REGISTER_ONLY = ['project', 'log'];
 // A project names its export directory.
 export const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
-/** What --register and --unregister say to a schema 2 registry: `harness install` owns it. */
-export const SCHEMA2_WRITE = 'repos.json is schema 2: harness install registers repositories';
+/** What --register and --unregister say to a schema 2 registry: `harness migrate --apply` registers (DEC-36). */
+export const SCHEMA2_WRITE = 'repos.json is schema 2: harness migrate --apply registers a repository';
 
 /** The usage error for a flag v14 retired. */
 export const retiredMessage = (flag) => `${flag} is retired in v14: harness install schedules the iteration review (learning.md > Schedule)`;

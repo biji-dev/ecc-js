@@ -22,7 +22,7 @@ const SUITES = {
   'harness-guard': 65,
   'context-budget': 8,
   'session-resume': 20,
-  'run-gates': 38,
+  'run-gates': 49,
 };
 
 // Where each template lands in a project (SKILL.md, Phase C).
@@ -67,9 +67,18 @@ function test(name, fn) {
 }
 
 const cleanup = [];
+// A run that fails or throws removes its copies on exit. A signal skips 'exit', and this file is
+// synchronous, so a signal handler would only run at the end: each dir carries its run's pid instead,
+// and a run removes the dirs of runs no longer alive (186 were once left in the temp dir).
+process.on('exit', () => { for (const dir of cleanup) fs.rmSync(dir, { recursive: true, force: true }); });
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+for (const name of fs.readdirSync(os.tmpdir())) {
+  const m = /^harness-project-(?:home-)?(\d+)-[A-Za-z0-9]{6}$/.exec(name);
+  if (m && Number(m[1]) !== process.pid && !alive(Number(m[1]))) fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true });
+}
 
 function tmp(prefix) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}${process.pid}-`)));
   cleanup.push(dir);
   return dir;
 }
@@ -145,7 +154,7 @@ function runSuite(dir, name, only = null) {
     cwd: dir,
     encoding: 'utf8',
     env: hermeticEnv(),
-    timeout: 120_000,
+    timeout: 300_000,
   });
 }
 

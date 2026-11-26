@@ -461,7 +461,7 @@ test('legacy-retro with no run on a temp home: SKIP, and the plist is still ther
 // install() runs legacy-retro as the step after the schedule, and only when the schedule ran.
 
 /** A small skill dir (version 14), with or without a schedule module that logs its calls. */
-function makeSkill({ schedule }) {
+function makeSkill({ schedule, scheduleLine = null }) {
   const base = tmp('harness-install-cli-skill-');
   const skillDir = path.join(base, 'skill');
   write(path.join(skillDir, 'SKILL.md'), '---\nname: harness-bootstrap\nversion: 14\n---\n\n# Skill\n');
@@ -472,7 +472,9 @@ function makeSkill({ schedule }) {
     write(path.join(skillDir, 'runtime', 'review', 'schedule.mjs'), [
       "import fs from 'node:fs';",
       `const LOG = ${JSON.stringify(log)};`,
-      "export function installSchedule(a) { fs.appendFileSync(LOG, 'install\\n'); return { lines: ['SCHEDULE install' + (a.dryRun ? ' would write' : ' ok')] }; }",
+      scheduleLine
+        ? `export function installSchedule() { fs.appendFileSync(LOG, 'install\\n'); return { lines: ['schedule mac: darwin', ${JSON.stringify(scheduleLine)}] }; }`
+        : "export function installSchedule(a) { fs.appendFileSync(LOG, 'install\\n'); return { lines: ['SCHEDULE install' + (a.dryRun ? ' would write' : ' ok')] }; }",
       "export function removeSchedule() { fs.appendFileSync(LOG, 'remove\\n'); return { lines: ['SCHEDULE remove ok'] }; }",
       '',
     ].join('\n'));
@@ -512,6 +514,22 @@ test('install() with a schedule module: legacy-retro runs after it and moves the
   assert.ok(!u.lines.some(l => l.includes('legacy-retro')), u.lines.join('\n'));
   assert.strictEqual(rec.calls.length, 1);
   assert.ok(!fs.existsSync(plist));
+});
+
+test('install() when the schedule fails or skips: the old job stays (DEC-29), legacy-retro SKIP, no call', async () => {
+  for (const line of ['FAIL launchctl bootstrap local.harness.review-daily: Bootstrap failed: 5', 'SKIP /elsewhere is not the account home']) {
+    const S = makeSkill({ schedule: true, scheduleLine: line });
+    const home = tmp('harness-install-cli-flow-schedfail-');
+    const plist = path.join(home, 'Library', 'LaunchAgents', `${LABEL}.plist`);
+    write(plist, PLIST_TEXT);
+    const rec = recorder();
+    const r = await flow.install(installArgs(home, S, { run: rec.fn }));
+    assert.strictEqual(r.code, 0, r.lines.join('\n'));
+    assert.ok(r.lines.includes(line), r.lines.join('\n'));
+    assert.ok(r.lines.includes('INSTALL legacy-retro SKIP the review schedule is not installed'), r.lines.join('\n'));
+    assert.deepStrictEqual(rec.calls, []);
+    assert.strictEqual(fs.readFileSync(plist, 'utf8'), PLIST_TEXT);
+  }
 });
 
 test('install() dry run with a schedule module: legacy-retro would remove, nothing moved', async () => {

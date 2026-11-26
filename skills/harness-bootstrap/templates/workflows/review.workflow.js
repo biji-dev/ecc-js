@@ -10,20 +10,25 @@ export const meta = {
 // harness-bootstrap review workflow (generated YYYY-MM-DD)
 // [M] mechanism (ship as-is): meta, input validation, dimension selection, the prompts,
 //     schemas, dedup, fail-closed verification and the verdict.
-// [B] binding (re-derived per project): the MODELS, EFFORT, AGENTS and TRIGGERS block below.
+// [B] binding: the MODELS, EFFORT, AGENTS and TRIGGERS block below holds the template defaults; a
+//     repository's own values come in args.bindings (see the block).
 //
 // Install as .claude/workflows/review.workflow.js and run it with the Workflow tool.
-// args: { diff, tier: 'small'|'full', base?, changedFiles?, plan?, scope?, impact?, dimensions?, secondFamily? }
+// args: { diff, tier: 'small'|'full', base?, changedFiles?, plan?, scope?, impact?, dimensions?, secondFamily?, bindings? }
 // The second family's review and adversarial pass run outside this workflow (codex-run). Lane B
 // (blastRadius) runs here only when secondFamily is 'unavailable'; typescript and react only when
 // named in dimensions — a cost study found they mostly repeated the correctness reviewer.
 // Invalid input throws: a review gate must never approve a payload it could not review.
 
 // ---- [B] project bindings -------------------------------------------------
+// The template defaults. A workflow cannot import, so a repository's values come from the caller as
+// args.bindings, the bindings["review.workflow"] object of .agents/harness.json: MODELS and AGENTS
+// merge key by key (an unknown key throws), EFFORT replaces, and each TRIGGERS key ({ re, flags } or
+// a string) replaces its default RegExp. A value of the wrong type throws, naming the key.
 const MODELS = { full: 'opus', small: 'sonnet', conformance: 'sonnet', tests: 'sonnet', blastRadius: 'opus', verifier: 'opus' };
 const EFFORT = 'high';
 const AGENTS = {
-  quality: 'code-reviewer', conformance: 'plan-conformance-auditor', blastRadius: 'blast-radius-auditor',
+  quality: 'ecc:code-reviewer', conformance: 'ecc:plan-conformance-auditor', blastRadius: 'ecc:blast-radius-auditor',
   typescript: 'ecc:typescript-reviewer', react: 'ecc:react-reviewer', security: 'ecc:security-reviewer',
   database: 'ecc:database-reviewer', silentFailure: 'ecc:silent-failure-hunter', tests: 'ecc:pr-test-analyzer'
 };
@@ -33,6 +38,9 @@ const TRIGGERS = {
   silentFailure: /catch|retry|webhook|queue|job|notif/i
 };
 // ---- end [B] --------------------------------------------------------------
+// The effort the agent calls use: EFFORT, or args.bindings.EFFORT (below). The [B] block stays const
+// declarations, which is all migrate's extractor reads.
+let effort = EFFORT;
 
 const DIMENSIONS = ['quality', 'typescript', 'react', 'security', 'database', 'silentFailure', 'tests', 'conformance', 'blastRadius'];
 
@@ -258,6 +266,50 @@ if (input.dimensions != null) {
   const unknown = input.dimensions.filter(d => !DIMENSIONS.includes(d));
   if (unknown.length > 0) throw new Error(`harness-review: unknown dimensions: ${unknown.join(', ')}`);
 }
+if (input.bindings != null) {
+  const bound = input.bindings;
+  const where = key => `harness-review: args.bindings.${key}`;
+  const isObject = v => typeof v === 'object' && v !== null && !Array.isArray(v);
+  const own = (table, key) => Object.prototype.hasOwnProperty.call(table, key);
+  if (!isObject(bound)) throw new Error('harness-review: args.bindings must be an object');
+  for (const key of Object.keys(bound)) {
+    if (!['MODELS', 'EFFORT', 'AGENTS', 'TRIGGERS'].includes(key)) throw new Error(`${where(key)} is not a review.workflow binding`);
+  }
+  const merged = {};
+  for (const [name, table] of [['MODELS', MODELS], ['AGENTS', AGENTS]]) {
+    if (bound[name] == null) continue;
+    if (!isObject(bound[name])) throw new Error(`${where(name)} must be an object`);
+    for (const [key, value] of Object.entries(bound[name])) {
+      if (!own(table, key)) throw new Error(`${where(`${name}.${key}`)} is not a key of ${name}`);
+      if (typeof value !== 'string' || value.trim() === '') throw new Error(`${where(`${name}.${key}`)} must be a non-empty string`);
+    }
+    merged[name] = bound[name];
+  }
+  if (bound.EFFORT != null && (typeof bound.EFFORT !== 'string' || bound.EFFORT.trim() === '')) {
+    throw new Error(`${where('EFFORT')} must be a non-empty string`);
+  }
+  const triggers = {};
+  if (bound.TRIGGERS != null) {
+    if (!isObject(bound.TRIGGERS)) throw new Error(`${where('TRIGGERS')} must be an object`);
+    for (const [key, value] of Object.entries(bound.TRIGGERS)) {
+      const at = where(`TRIGGERS.${key}`);
+      if (!own(TRIGGERS, key)) throw new Error(`${at} is not a key of TRIGGERS`);
+      const shaped = typeof value === 'string' ? { re: value } : value;
+      if (!isObject(shaped) || typeof shaped.re !== 'string' || (shaped.flags != null && typeof shaped.flags !== 'string') || Object.keys(shaped).some(k => k !== 're' && k !== 'flags')) {
+        throw new Error(`${at} must be a string or { re, flags }`);
+      }
+      try {
+        triggers[key] = new RegExp(shaped.re, shaped.flags || '');
+      } catch (e) {
+        throw new Error(`${at} does not compile: ${e.message}`);
+      }
+    }
+  }
+  if (merged.MODELS) Object.assign(MODELS, merged.MODELS);
+  if (merged.AGENTS) Object.assign(AGENTS, merged.AGENTS);
+  if (bound.EFFORT != null) effort = bound.EFFORT;
+  Object.assign(TRIGGERS, triggers);
+}
 
 const tier = input.tier;
 const files = [...new Set([...(input.changedFiles || []), ...parseChangedFiles(input.diff)])];
@@ -276,7 +328,7 @@ const reviews = await parallel(dimensions.map(dimension => () => agent(reviewPro
   phase: 'Review',
   schema: FINDINGS_SCHEMA,
   model: modelFor(dimension, tier),
-  effort: EFFORT,
+  effort,
   agentType: AGENTS[dimension]
 })));
 
@@ -320,7 +372,7 @@ const verified = await pipeline(toVerify, async finding => {
     phase: 'Verify',
     schema: VERDICT_SCHEMA,
     model: MODELS.verifier,
-    effort: EFFORT,
+    effort,
     agentType: AGENTS.quality
   });
   return { finding, verdict };

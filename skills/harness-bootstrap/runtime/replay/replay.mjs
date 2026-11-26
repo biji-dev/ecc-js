@@ -1,0 +1,310 @@
+// harness replay: the old copy against the runtime (harness v14, slice S3, C6). [M] mechanism (ships as-is).
+/**
+ *   replay({ top, oldDir, last, runtimeDir }) -> Promise<{ same, diffs, skipped }>
+ *
+ * top is the install (it holds .agents/harness.json), oldDir the old copy in the install layout
+ * (<old>/scripts/run-gates.sh, <old>/scripts/lib/review-gate-core.mjs). Three comparisons, in this order:
+ *   gates   the old script's gate list (its harness:gates block) against harness.json `gates`, by name:
+ *           mode, cmd and counted regex. A block line that does not read is `gates parse`.
+ *   merges  the last `last` first-parent merges of refs/heads/<mainline>, oldest first, replayed in a temp
+ *           `git clone --shared --no-checkout` of top (never in top's own .git): per merge M the clone's
+ *           replay-base branch is M^1 and HEAD is M, detached; the old script (its gates stubbed to
+ *           `true`) and the runtime's run-gates.sh (with harness.json, its gates' cmd `true`, counted
+ *           dropped) each run once, 120 s bound, and each gate's RUN | SKIP:<class> | ABSENT and the
+ *           SUMMARY mode are compared.
+ *   cells   the review-gate golden matrix (matrix.mjs) of the old core (HARNESS_BINDINGS=off) against the
+ *           runtime's core with top's harness.json, each in a child process.
+ * A diff is { merge, field, old, new, intended, oldText?, newText? }; `same` counts the comparisons that
+ * matched; `skipped` lists the halves whose old file is missing. The temp dir goes in a finally.
+ */
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { ALIASES, revive } from '../lib/bindings.mjs';
+import { replayEnv, runCaptured } from './child.mjs';
+import { ABSENT, cellRule, gateRewrite, lightPathsHold, t7SelfTest } from './rules.mjs';
+import { assignedValue, gatesBlock, stubGates } from './shell.mjs';
+
+export const RUN_TIMEOUT_MS = 120000;
+const sha8 = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 8);
+
+function getPath(data, field) {
+  let v = data;
+  for (const part of field.split('.')) {
+    if (!v || typeof v !== 'object' || !Object.prototype.hasOwnProperty.call(v, part)) return undefined;
+    v = v[part];
+  }
+  return v;
+}
+function shellText(v) {
+  if (v === null || v === undefined) return '';
+  if (v instanceof RegExp) return v.source;
+  if (Array.isArray(v)) return v.map(shellText).join(' ');
+  return String(v);
+}
+
+/** The run-gates value harness.json binds for NAME, as `harness bindings --sh run-gates` prints it; undefined when unbound. */
+export function boundRunGates(data, name) {
+  if (!data || typeof data !== 'object') return undefined;
+  const own = (data.bindings && data.bindings['run-gates']) || {};
+  let v;
+  if (Object.prototype.hasOwnProperty.call(own, name)) v = revive(own[name]);
+  else {
+    const alias = ALIASES[`run-gates:${name}`] || ALIASES[name];
+    if (alias) v = revive(getPath(data, alias.field));
+    if (alias && alias.kind === 'branch' && Array.isArray(v)) v = v[0];
+  }
+  return v === undefined ? undefined : shellText(v);
+}
+
+const countedText = (c) => (c === undefined || c === null || c === '' ? null : shellText(revive(c)));
+
+/** harness.json `gates` as { name, mode, cmd, counted }. */
+function boundGates(data) {
+  const gates = data && Array.isArray(data.gates) ? data.gates : [];
+  return gates.filter((g) => g && typeof g === 'object').map((g) => ({ name: String(g.name), mode: String(g.mode), cmd: String(g.cmd), counted: countedText(g.counted) }));
+}
+
+/** One run's decisions: { status: ok | timeout | exit<n>, mode, gates: {name: RUN | SKIP:<class>} }. */
+function readRun(r) {
+  if (r.timedOut) return { status: 'timeout', mode: null, gates: {} };
+  const gates = {};
+  let mode = null;
+  for (const line of r.out.split('\n')) {
+    let m = line.match(/^(PASS|FAIL|KNOWN) (\S+) /);
+    if (m) {
+      gates[m[2]] = 'RUN';
+      continue;
+    }
+    m = line.match(/^SKIP (\S+) \((.*)\)$/);
+    if (m) {
+      const why = m[2];
+      gates[m[1]] = why === 'full only' ? 'SKIP:full-only' : why.startsWith('no path outside PRODUCT_PATHS') ? 'SKIP:paths' : why.startsWith('light:') ? 'SKIP:light' : 'SKIP:other';
+      continue;
+    }
+    m = line.match(/^SUMMARY .*\(([a-z]+)\)$/);
+    if (m) mode = m[1];
+  }
+  if (mode === null) return { status: `exit${r.code === null ? 'signal' : r.code}`, mode: null, gates };
+  return { status: 'ok', mode, gates };
+}
+
+const words = (outcomes, cell) => (cell === ABSENT ? ABSENT : String(cell).split(' ').map((k) => outcomes[k] ?? `?${k}`).join(' || '));
+const showCell = (cell) => (cell === ABSENT ? ABSENT : String(cell).split(' ').join(','));
+const unionNames = (a, b) => [...new Set([...a.map((g) => g.name), ...b.map((g) => g.name)])].sort();
+const byName = (gates) => new Map(gates.map((g) => [g.name, g]));
+
+/** Count a match, or push the diff `make()` builds. */
+function compare(t, equal, make) {
+  if (equal) t.same += 1;
+  else t.diffs.push(make());
+}
+
+// ---- gates: the list
+
+function compareGate(t, name, o, n) {
+  if (!o || !n) {
+    t.diffs.push(o
+      ? { merge: 'gates', field: name, old: o.mode, new: ABSENT, intended: t7SelfTest(o.cmd) ? 't7-self-test' : null, oldText: o.cmd }
+      : { merge: 'gates', field: name, old: ABSENT, new: n.mode, intended: null, newText: n.cmd });
+    return;
+  }
+  compare(t, o.mode === n.mode, () => ({ merge: 'gates', field: `${name}:mode`, old: o.mode, new: n.mode, intended: null }));
+  compare(t, o.cmd === n.cmd, () => ({ merge: 'gates', field: `${name}:cmd`, old: sha8(o.cmd), new: sha8(n.cmd), intended: gateRewrite(o.cmd, n.cmd) ? 'gate-rewrite' : null, oldText: o.cmd, newText: n.cmd }));
+  const dash = (c) => (c === null ? '-' : sha8(c));
+  compare(t, o.counted === n.counted, () => ({ merge: 'gates', field: `${name}:counted`, old: dash(o.counted), new: dash(n.counted), intended: null, oldText: o.counted ?? '', newText: n.counted ?? '' }));
+}
+
+function compareGateList(t, oldScript, block, newGates) {
+  if (!block.found) t.diffs.push({ merge: 'gates', field: 'parse', old: 'no-markers', new: '-', intended: null, oldText: oldScript });
+  for (const line of block.bad) t.diffs.push({ merge: 'gates', field: 'parse', old: sha8(line), new: '-', intended: null, oldText: line });
+  const o = byName(block.gates);
+  const n = byName(newGates);
+  for (const name of unionNames(block.gates, newGates)) compareGate(t, name, o.get(name), n.get(name));
+}
+
+// ---- gates: each merge
+
+/**
+ * The light-run check's clauses (rules.mjs lightPathsHold): each pairs what harness.json binds with a
+ * value it cannot change, the runtime template's LIGHT_PATHS or the old copy's own RECORDS and
+ * DOCS_ONLY lines (a missing or unreadable line is empty, so that clause is off).
+ */
+function lightRx(data, template, oldText) {
+  const bound = boundRunGates(data, 'LIGHT_PATHS');
+  const newSide = (name) => boundRunGates(data, name) ?? assignedValue(template, name) ?? '';
+  return {
+    light: [assignedValue(template, 'LIGHT_PATHS') ?? '', ...(bound === undefined ? [] : [bound])],
+    records: [assignedValue(oldText, 'RECORDS') ?? '', newSide('RECORDS')],
+    docsOnly: [assignedValue(oldText, 'DOCS_ONLY') ?? '', newSide('DOCS_ONLY')],
+  };
+}
+
+/** Runs one side's script in the clone with the replay's env; each run gets its own log and cache dirs. */
+function sideRunner(cx, clone) {
+  let k = 0;
+  return async (script, side, bindings) => {
+    k += 1;
+    const r = await runCaptured('bash', [script], {
+      cwd: clone,
+      timeoutMs: RUN_TIMEOUT_MS,
+      env: {
+        ...cx.env,
+        HARNESS_BINDINGS: bindings,
+        RUN_GATES_MAINLINE: 'replay-base',
+        RUN_GATES_ADMIT: '',
+        RUN_GATES_NO_CACHE: '1',
+        RUN_GATES_KEY_EXTRA: '',
+        RUN_GATES_GATE_TIMEOUT: '0',
+        RUN_GATES_RETRY_FLAKY: '0',
+        RUN_GATES_GATE_JOBS: '1',
+        RUN_GATES_LOG_DIR: path.join(cx.tmp, 'logs', `${k}-${side}`),
+        RUN_GATES_CACHE_DIR: path.join(cx.tmp, 'cache', `${k}-${side}`),
+      },
+    });
+    return readRun(r);
+  };
+}
+
+function mergeGateRule(ov, nv, lightOk, oldGate, newGate) {
+  if (ov === 'RUN' && nv === 'SKIP:light' && lightOk) return 'light-run';
+  if (nv === ABSENT && oldGate && !newGate && t7SelfTest(oldGate.cmd)) return 't7-self-test';
+  return null;
+}
+
+function compareMerge(t, mk, sides, o, n, lightOk) {
+  const oldBy = byName(sides.oldGates);
+  const newBy = byName(sides.newGates);
+  for (const name of unionNames(sides.oldGates, sides.newGates)) {
+    const ov = oldBy.has(name) ? (o.gates[name] ?? ABSENT) : ABSENT;
+    const nv = newBy.has(name) ? (n.gates[name] ?? ABSENT) : ABSENT;
+    compare(t, ov === nv, () => ({ merge: mk, field: name, old: ov, new: nv, intended: mergeGateRule(ov, nv, lightOk, oldBy.get(name), newBy.get(name)) }));
+  }
+  compare(t, o.mode === n.mode, () => ({ merge: mk, field: 'mode', old: o.mode, new: n.mode, intended: o.mode === 'full' && n.mode === 'light' && lightOk ? 'light-run' : null }));
+}
+
+async function replayOne(t, cx, sides, m) {
+  const mk = m.slice(0, 12);
+  const b = await cx.git(sides.clone, 'branch', '-f', 'replay-base', `${m}^1`);
+  // --force: the --no-checkout clone has no index, and each merge's tree replaces the last whole
+  const c = b.code === 0 ? await cx.git(sides.clone, 'checkout', '--quiet', '--force', '--detach', m) : b;
+  const d = c.code === 0 ? await cx.git(sides.clone, 'diff', '--name-only', '--no-renames', `${m}^1`, m, '--') : c;
+  if (d.code !== 0) {
+    t.diffs.push({ merge: mk, field: 'checkout', old: '-', new: 'error', intended: null, newText: d.err.trim() });
+    return;
+  }
+  const none = { status: 'ok', mode: ABSENT, gates: {} };
+  const o = sides.oldGates.length ? await sides.run(sides.oldCopy, 'old', 'off') : none;
+  const n = sides.newGates.length ? await sides.run(cx.newScript, 'new', sides.stubJson) : none;
+  if (o.status !== 'ok' || n.status !== 'ok') {
+    t.diffs.push({ merge: mk, field: 'run', old: o.status, new: n.status, intended: null });
+    return;
+  }
+  compareMerge(t, mk, sides, o, n, lightPathsHold(d.out.split('\n').filter(Boolean), sides.rx));
+}
+
+/** The clone and both sides' scripts, or null (with a diff) when the clone fails. */
+async function prepareSides(t, cx, oldText, oldGates, newGates) {
+  const clone = path.join(cx.tmp, 'clone');
+  const cl = await cx.git(cx.tmp, 'clone', '--quiet', '--shared', '--no-checkout', cx.top, clone);
+  if (cl.code !== 0) {
+    t.diffs.push({ merge: 'merges', field: 'clone', old: '-', new: 'error', intended: null, newText: cl.err.trim() });
+    return null;
+  }
+  const oldCopy = path.join(cx.tmp, 'old', 'run-gates.sh');
+  fs.mkdirSync(path.dirname(oldCopy), { recursive: true });
+  fs.writeFileSync(oldCopy, stubGates(oldText, oldGates));
+  const stubJson = path.join(cx.tmp, 'harness.json');
+  fs.writeFileSync(stubJson, `${JSON.stringify({ ...cx.data, gates: newGates.map((g) => ({ name: g.name, mode: g.mode, cmd: 'true' })) })}\n`);
+  const rx = lightRx(cx.data, fs.readFileSync(cx.newScript, 'utf8'), oldText);
+  return { clone, oldCopy, stubJson, rx, oldGates, newGates, run: sideRunner(cx, clone) };
+}
+
+async function replayMerges(t, cx, oldText, oldGates, newGates) {
+  const mainline = (typeof cx.data.mainline === 'string' && cx.data.mainline) || assignedValue(oldText, 'MAINLINE') || 'main';
+  const revs = await cx.git(cx.top, 'rev-list', '--first-parent', '--merges', '-n', String(cx.last), `refs/heads/${mainline}`, '--');
+  if (revs.code !== 0) {
+    t.diffs.push({ merge: 'merges', field: 'rev-list', old: mainline, new: 'error', intended: null, newText: revs.err.trim() });
+    return;
+  }
+  const merges = revs.out.split('\n').filter(Boolean).reverse();
+  if (!merges.length) return;
+  const sides = await prepareSides(t, cx, oldText, oldGates, newGates);
+  if (!sides) return;
+  for (const m of merges) await replayOne(t, cx, sides, m);
+}
+
+async function compareGates(t, cx, oldScript) {
+  const oldText = fs.readFileSync(oldScript, 'utf8');
+  const block = gatesBlock(oldText);
+  const newGates = boundGates(cx.data);
+  compareGateList(t, oldScript, block, newGates);
+  // the merges: only with an old list that read whole (a stub of part of it would compare the wrong gates)
+  if (block.found && !block.bad.length) await replayMerges(t, cx, oldText, block.gates, newGates);
+}
+
+// ---- cells
+
+async function cellsSide(cx, core, bindings) {
+  const child = path.join(cx.runtimeDir, 'runtime', 'replay', 'cells-child.mjs');
+  const r = await runCaptured(process.execPath, [child, core], { cwd: cx.tmp, env: { ...cx.env, HARNESS_BINDINGS: bindings }, timeoutMs: RUN_TIMEOUT_MS });
+  if (r.timedOut) return { error: 'timeout' };
+  if (r.code !== 0) return { error: r.err.trim().split('\n')[0] || `exit ${r.code}` };
+  try {
+    const j = JSON.parse(r.out);
+    return j && typeof j.cells === 'object' && typeof j.outcomes === 'object' ? j : { error: 'no cells' };
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+
+async function compareCells(t, cx, oldCore, newCore) {
+  const o = await cellsSide(cx, oldCore, 'off');
+  const n = await cellsSide(cx, newCore, cx.bindingsFile);
+  if (o.error) t.diffs.push({ merge: 'cells', field: 'old', old: 'error', new: n.error ? 'error' : 'ok', intended: null, oldText: o.error });
+  if (n.error) t.diffs.push({ merge: 'cells', field: 'new', old: o.error ? 'error' : 'ok', new: 'error', intended: null, newText: n.error });
+  if (o.error || n.error) return;
+  const keys = [...new Set([...Object.keys(o.cells), ...Object.keys(n.cells)])].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const key of keys) {
+    const ov = o.cells[key] ?? ABSENT;
+    const nv = n.cells[key] ?? ABSENT;
+    compare(t, ov === nv, () => ({ merge: 'cells', field: key.split(' ').join(':'), old: showCell(ov), new: showCell(nv), intended: cellRule(key, ov, nv, n.outcomes), oldText: words(o.outcomes, ov), newText: words(n.outcomes, nv) }));
+  }
+}
+
+export async function replay({ top, oldDir, last = 20, runtimeDir }) {
+  const oldScript = path.join(oldDir, 'scripts', 'run-gates.sh');
+  const oldCore = path.join(oldDir, 'scripts', 'lib', 'review-gate-core.mjs');
+  const bindingsFile = path.join(top, '.agents', 'harness.json');
+  const data = JSON.parse(fs.readFileSync(bindingsFile, 'utf8'));
+  const gatesT = { same: 0, diffs: [] };
+  const cellsT = { same: 0, diffs: [] };
+  const skipped = [];
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-replay-')));
+  try {
+    const { env } = replayEnv(tmp, runtimeDir);
+    const cx = {
+      top,
+      data,
+      env,
+      tmp,
+      last,
+      runtimeDir,
+      bindingsFile,
+      newScript: path.join(runtimeDir, 'templates', 'run-gates.sh'),
+      git: (cwd, ...args) => runCaptured('git', args, { cwd, env, timeoutMs: RUN_TIMEOUT_MS }),
+    };
+    if (fs.existsSync(oldScript)) await compareGates(gatesT, cx, oldScript);
+    else skipped.push({ half: 'gates', path: oldScript });
+    if (fs.existsSync(oldCore)) await compareCells(cellsT, cx, oldCore, path.join(runtimeDir, 'templates', 'scripts', 'lib', 'review-gate-core.mjs'));
+    else skipped.push({ half: 'cells', path: oldCore });
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  return { same: gatesT.same + cellsT.same, diffs: [...gatesT.diffs, ...cellsT.diffs], skipped };
+}
+
+/** One diff as its line: REPLAY DIFF <merge> <field> old=<..> new=<..> [INTENDED <rule>]. */
+export const diffLine = (d) => `REPLAY DIFF ${d.merge} ${d.field} old=${d.old} new=${d.new}${d.intended ? ` INTENDED ${d.intended}` : ''}`;
+export const skipLine = (s) => `REPLAY SKIP ${s.half} (${s.path} not found)`;

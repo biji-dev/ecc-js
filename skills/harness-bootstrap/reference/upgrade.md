@@ -900,6 +900,13 @@ the session's, in the same change:
 - **A function, an accepted unparsed value, an edited copy or a retired name** is not
   carried. Each line names its old copy in the snapshot; a value the project still
   needs becomes a binding or an upstream-notes line.
+- **The command guard's own rules** (`MIGRATE bindings DIFF command-guard.EXTRA_RULES
+  function`): the old rules were functions and stop with the old copy. Rewrite each
+  one worth keeping as data in `bindings.command-guard.EXTRA_RULES`, `{name, re,
+  flags?, reason, cite?, owner?}`, matched against each command of a chain; keep only
+  a rule with a real catch in this repository's transcripts and cite it. Leave out a
+  rule for a push, force push, delete or rewind of the mainline, which the git hooks
+  now refuse; an empty list retires them all.
 - **`.zcode/config.json`:** keep only the project's own entries, since the hooks are
   the host's.
 - **A per-repository copy of an own agent** (`.claude/agents/<name>.md`): delete it

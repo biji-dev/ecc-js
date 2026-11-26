@@ -469,6 +469,31 @@ async function main() {
     assert.strictEqual(exists(t, 'scripts/run-gates.sh'), false);
   });
 
+  await test('DEC-39: in a linked worktree --dry-run and --apply block first, one line, nothing written, nothing registered', async () => {
+    const H2 = await makeHome('worktree');
+    const main = buildInstall('worktree');
+    const wt = path.join(tmpDir('worktree-side'), 'side');
+    git(main, ['worktree', 'add', '-q', '-b', 'side', wt]);
+    const why = `MIGRATE BLOCKED a linked worktree of ${fs.realpathSync(main)}: run harness migrate in that checkout; this worktree takes the migration when it merges main`;
+    const tree = walk(wt);
+    const homeTree = walk(H2.home);
+    for (const mode of ['--dry-run', '--apply']) {
+      const r = await migrate(H2, wt, [mode]);
+      assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+      assert.deepStrictEqual(linesOf(r.stdout), [why], mode);
+    }
+    // the same with no manifest and a harness.json (the worktree of an already migrated repository)
+    put(wt, '.agents/harness.json', { schema: 1, project: 'shop', home: 'mac', mainline: 'trunk' });
+    fs.rmSync(path.join(wt, '.agents/harness-manifest.json'));
+    const r = await migrate(H2, wt, ['--apply']);
+    assert.deepStrictEqual([r.status, linesOf(r.stdout)], [1, [why.replace(/ main$/, ' trunk')]], r.stdout + r.stderr);
+    fs.rmSync(path.join(wt, '.agents/harness.json'));
+    put(wt, '.agents/harness-manifest.json', JSON.parse(fs.readFileSync(path.join(main, '.agents/harness-manifest.json'), 'utf8')));
+    assert.deepStrictEqual(walk(wt), tree);
+    assert.deepStrictEqual(walk(H2.home), homeTree, 'no repos.json, no snapshot');
+    assert.strictEqual(spawnSync('git', ['-C', main, 'config', '--get', 'core.hooksPath']).status, 1, 'core.hooksPath untouched');
+  });
+
   await test('--check delegates: the last line is READY or BLOCKED, exit 0 or 1', async () => {
     const r = await migrate(H, top, ['--check']);
     assert.ok(r.status === 0 || r.status === 1, `exit ${r.status}\n${r.stdout}${r.stderr}`);

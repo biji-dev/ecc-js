@@ -71,6 +71,10 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
     for (const h of list(f.ownHooks)) {
       for (const g of list(h.guardCalls)) diff('hooks', `${h.name} guard call at line ${g.line}: ${g.cmd}`);
     }
+    // DEC-39 (c): a stub husky has no wrapper for is reported, never faked
+    for (const n of list(f.husky?.notRun)) diff('husky', `${n} not run by husky (pre-existing)`);
+    // F-29: a module too big to read is named, never skipped silently
+    for (const p of list(f.unread)) diff('files', `${p} not read for imports (over ${f.readLimit} bytes): check it imports no harness file migrate deletes`);
   }
 
   if (!f) {
@@ -80,7 +84,9 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
     // DEC-38: a listed test of a deleted copy goes with it
     for (const d of list(f.deletedTests)) lines.push(`MIGRATE files DELETE ${one(d.path)} (tests a deleted copy ${one(d.copy)})`);
     for (const h of list(f.ownHooks)) {
-      lines.push(h.movesTo ? `MIGRATE hooks OK ${h.name} moves ${h.path} -> ${h.movesTo}` : `MIGRATE hooks OK ${h.name} stays at ${h.path}`);
+      const runs = h.stubCall ? `, runs ${h.stubCall.split(' ')[0]}` : '';
+      if (h.movesTo) lines.push(`MIGRATE hooks OK ${h.name} moves ${h.path} -> ${h.movesTo}`);
+      else lines.push(`MIGRATE hooks OK ${h.name} ${h.create ? 'creates' : 'stays at'} ${h.path}${runs}`);
       for (const t of list(h.fullSuite)) lines.push(`MIGRATE hooks OK ${h.name} full suite at line ${t.line}: ${one(t.cmd)}`);
     }
     const s = f.settings || {};

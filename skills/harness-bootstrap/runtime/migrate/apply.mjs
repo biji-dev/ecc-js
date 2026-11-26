@@ -2,7 +2,8 @@
 // `.agents/harness.json`, moves the project's own git hooks aside, puts the v14 stubs in, removes the
 // project-level hook entries, deletes the copies the runtime now provides and the manifest, adds the
 // .gitignore daily line, creates docs/harness/upstream-notes.md when missing and rewrites standing grants.
-// Every file it touches is snapshotted outside the repository first (N9), and any failure restores that
+// DEC-39: core.hooksPath at the own .githooks stays as written; under husky it stays husky's .husky/_ and
+// each hook husky wraps calls its stub from .husky/<name>. Every file it touches is snapshotted outside the repository first (N9), and any failure restores that
 // snapshot. Lines follow C6.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -12,7 +13,9 @@ import {
 import { dirname, join } from 'node:path';
 import { checklist } from './checklist.mjs';
 import { addGitignore, editOwnHook, editSettings, rewriteGrants } from './edits.mjs';
-import { MANIFEST_PATH, STUB_HOOKS, UPSTREAM_NOTES, UPSTREAM_NOTES_TEXT, dropLine, planGates } from './files-plan.mjs';
+import {
+  MANIFEST_PATH, STUB_HOOKS, UPSTREAM_NOTES, UPSTREAM_NOTES_TEXT, dropLine, hooksPathKind, planGates,
+} from './files-plan.mjs';
 import { recordCreated, restoreSnapshot, takeSnapshot } from './snapshot.mjs';
 
 export const HARNESS_JSON = '.agents/harness.json';
@@ -159,7 +162,10 @@ export async function applyMigration({
   if (st.stdout.trim()) return blocked(`uncommitted changes to tracked files: ${one(st.stdout.trim().split('\n')[0].trim())}`);
   const hp = hooksPathOf(top);
   if (hp.error) return blocked(hp.error);
-  if (hp.value !== null && hp.value.replace(/\/+$/, '') !== HOOKS_DIR) return blocked(`core.hooksPath is ${hp.value}, not unset or ${HOOKS_DIR}`);
+  // DEC-39: unset, the own .githooks (written absolute or relative) or husky's .husky/_, as the plan saw it
+  const kind = hooksPathKind(top, hp.value);
+  if (kind.why) return blocked(kind.why);
+  if ((kind.kind === 'husky') !== Boolean(files.husky)) return blocked('core.hooksPath changed since the plan: run harness migrate --dry-run');
   const settings = files.settings || {};
   const settingsFiles = [...new Set([...list(settings.remove), ...list(settings.keep)].map((e) => e.file))].sort(byteOrder);
   for (const f of settingsFiles) {
@@ -250,7 +256,32 @@ export async function applyMigration({
     // 5. own hooks at a stub path move to <name>.local
     const date = dayOf(now);
     for (const h of ownHooks) {
-      if (!h.stubPath || !h.movesTo) continue;
+      if (!h.husky || !h.stubPath) continue;
+      // DEC-39 (c): a stub hook husky runs calls its stub; one husky wraps and the project lacks is written
+      const file = abs(top, h.path);
+      const runs = h.stubCall ? `, runs ${h.stubCall.split(' ')[0]}` : '';
+      if (h.create) {
+        if (lstatOf(file)) throw new Error(`husky hook ${h.path} appeared since the plan, never overwritten`);
+        const r = editOwnHook('', { stubCall: h.stubCall, date });
+        if (!r.ok) throw new Error(`husky hook ${h.path}: ${r.why}`);
+        created([h.path]);
+        writeAtomic(file, r.text, 0o755);
+        lines.push(`MIGRATE hooks OK ${h.name} created ${h.path}${runs}`);
+        continue;
+      }
+      if (!h.stubCall && !list(h.fullSuite).length && !list(h.guardCalls).length) continue;
+      const text = readText(file);
+      if (text === null) throw new Error(`husky hook ${h.path} is gone`);
+      const r = editOwnHook(text, { fullSuite: list(h.fullSuite), guardCalls: list(h.guardCalls), stubCall: h.stubCall, date });
+      if (!r.ok) {
+        lines.push(`MIGRATE hooks DIFF ${h.path} left for the judgment half: ${one(r.why)}`);
+        continue;
+      }
+      writeAtomic(file, r.text, modeOf(file, 0o755));
+      lines.push(`MIGRATE hooks OK ${h.name} edited ${h.path}${runs}`);
+    }
+    for (const h of ownHooks) {
+      if (h.husky || !h.stubPath || !h.movesTo) continue;
       const src = abs(top, h.path);
       const text = readText(src);
       if (text === null) throw new Error(`own hook ${h.path} is gone`);

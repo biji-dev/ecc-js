@@ -105,9 +105,12 @@ function fakeStubs({ top }) {
  * pre-commit with a `bun test` line, a settings file with one of ours and one owner hook, a .gitignore
  * and an AGENTS.md merge block holding a v12 standing grant. The plan is built with the real
  * planBindings, planFiles and formatPlan. With guardCopy, .githooks/pre-merge-commit is a provided guard
- * copy (as in a v12 or v13 install). -> { top, home, plan, v12Line }
+ * copy (as in a v12 or v13 install). With hooksPath, core.hooksPath is set after the commit, before the
+ * plan. With husky (DEC-39), husky's .husky/_ runs the hooks: .husky/pre-commit calls the provided
+ * .githooks/harness-guard.sh and runs the full suite, husky wraps pre-commit, pre-push and post-merge,
+ * and .githooks holds no own hook. -> { top, home, plan, v12Line }
  */
-async function buildRepo(tag, { guardCopy = false } = {}) {
+async function buildRepo(tag, { guardCopy = false, hooksPath = null, husky = false } = {}) {
   const { loadHistory, grantsPresentIn } = await load('history.mjs');
   const { readManifest } = await load('manifest.mjs');
   const { planBindings } = await load('bindings-plan.mjs');
@@ -130,6 +133,7 @@ async function buildRepo(tag, { guardCopy = false } = {}) {
       { path: 'scripts/run-counted.mjs', kind: 'generated', template: 'templates/scripts/run-counted.mjs' },
       { path: 'scripts/lib/run-counted-core.mjs', kind: 'generated', template: 'templates/scripts/lib/run-counted-core.mjs' },
       ...(guardCopy ? [{ path: '.githooks/pre-merge-commit', kind: 'generated', template: 'templates/harness-guard.sh' }] : []),
+      ...(husky ? [{ path: '.githooks/harness-guard.sh', kind: 'generated', template: 'templates/harness-guard.sh' }] : []),
     ],
   });
   if (guardCopy) put(top, '.githooks/pre-merge-commit', lines('#!/bin/sh', '# harness-bootstrap commit guard (generated).', 'exit 0'), 0o755);
@@ -137,13 +141,21 @@ async function buildRepo(tag, { guardCopy = false } = {}) {
   put(top, 'scripts/run-counted.mjs', lines('// the copied counted runner', 'process.exit(0);'), 0o755);
   put(top, 'scripts/lib/run-counted-core.mjs', lines('// the copied counted runner core', 'export const x = 1;'));
   put(top, 'scripts/build.sh', lines('#!/bin/sh', 'echo build'), 0o755);
-  put(top, '.githooks/pre-commit', lines(
-    '#!/bin/sh',
-    '# the project pre-commit',
-    'bun run lint || exit 1',
-    'bun test || exit 1',
-    'echo "pre-commit: ok"',
-  ), 0o755);
+  if (husky) {
+    put(top, '.githooks/harness-guard.sh', lines('#!/bin/sh', '# harness-bootstrap commit guard (generated).', 'exit 0'), 0o755);
+    put(top, '.husky/_/h', lines('#!/usr/bin/env sh', 'sh -e "$s" "$@"'), 0o755);
+    put(top, '.husky/_/.gitignore', lines('*'));
+    for (const n of ['pre-commit', 'pre-push', 'post-merge']) put(top, `.husky/_/${n}`, lines('#!/usr/bin/env sh', '. "$(dirname "$0")/h"'), 0o755);
+    put(top, '.husky/pre-commit', lines('sh .githooks/harness-guard.sh "$@" || exit 1', 'bun test'));
+  } else {
+    put(top, '.githooks/pre-commit', lines(
+      '#!/bin/sh',
+      '# the project pre-commit',
+      'bun run lint || exit 1',
+      'bun test || exit 1',
+      'echo "pre-commit: ok"',
+    ), 0o755);
+  }
   put(top, '.claude/settings.json', {
     permissions: { allow: ['Bash(bun test *)'] },
     hooks: {
@@ -164,6 +176,8 @@ async function buildRepo(tag, { guardCopy = false } = {}) {
   put(top, 'package.json', { name: 'fixture', private: true, scripts: { test: 'bun test' } });
   git(top, ['add', '-A']);
   git(top, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'install']);
+  if (husky) git(top, ['config', 'core.hooksPath', path.join(top, '.husky/_')]);
+  else if (hooksPath !== null) git(top, ['config', 'core.hooksPath', hooksPath === 'abs' ? path.join(top, '.githooks') : hooksPath]);
 
   const m = readManifest(top);
   const bindings = planBindings({ top, manifest: m.manifest, history, runtimeDir: SKILL, aliasOf, host: 'mac', project: 'fixture' });
@@ -301,10 +315,66 @@ test('apply: core.hooksPath .husky blocks; a plan not ready blocks', async () =>
   git(top, ['config', 'core.hooksPath', '.husky']);
   const before = walk(top);
   const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
-  assert.deepStrictEqual([r.code, r.lines], [1, ['MIGRATE BLOCKED core.hooksPath is .husky, not unset or .githooks']]);
+  // DEC-39: a hooks dir that is neither .githooks nor husky's .husky/_ blocks, naming the fix
+  assert.deepStrictEqual([r.code, r.lines], [1, ["MIGRATE BLOCKED core.hooksPath is .husky, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to .githooks, then run harness migrate again"]]);
   const n = await applyMigration({ top, harnessHome: home, project: 'fixture', plan: { ...plan, ready: false }, now: NOW, writeStubs: fakeStubs });
   assert.strictEqual(n.code, 1);
   assert.match(n.lines[0], /^MIGRATE BLOCKED the plan is not ready/);
+  assert.deepStrictEqual(walk(top), before);
+  assert.deepStrictEqual(fs.readdirSync(home), []);
+});
+
+test('apply (DEC-39): core.hooksPath at the own .githooks, absolute, is left as written', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('abs-githooks', { hooksPath: 'abs' });
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), path.join(top, '.githooks'));
+  assert.ok(!r.lines.some((l) => l.startsWith('MIGRATE hooks OK core.hooksPath')), r.lines.join('\n'));
+  assert.strictEqual(exists(top, '.githooks/pre-commit.local'), true);
+  for (const n of STUBS) assert.strictEqual(read(top, `.githooks/${n}`), `exec harness git-hook ${n} "$@"\n`);
+});
+
+test('apply (DEC-39): under husky each hook husky wraps calls its stub, core.hooksPath stays, and a restore puts the tree back', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { restoreSnapshot } = await load('snapshot.mjs');
+  const { top, home, plan } = await buildRepo('husky-apply', { husky: true });
+  const before = walk(top);
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  // the guard call becomes the stub call, the full suite goes (T2), the rest stays
+  assert.strictEqual(read(top, '.husky/pre-commit'), lines(
+    '# harness migrate 2026-11-26: husky runs the stub; line 1 was: sh .githooks/harness-guard.sh "$@"',
+    '# harness migrate (T2) 2026-11-26: line 2 was: bun test',
+    '.githooks/pre-commit "$@" || exit 1',
+    'true',
+  ));
+  // husky wraps pre-push and the project had none: migrate writes it; pre-merge-commit has no wrapper, no file
+  assert.strictEqual(read(top, '.husky/pre-push'), lines('# harness migrate 2026-11-26: husky runs the harness stub', '.githooks/pre-push "$@" || exit 1'));
+  assert.strictEqual(exists(top, '.husky/pre-merge-commit'), false);
+  assert.strictEqual(exists(top, '.husky/post-merge'), false);
+  for (const l of [
+    'MIGRATE hooks OK pre-commit edited .husky/pre-commit, runs .githooks/pre-commit',
+    'MIGRATE hooks OK pre-push created .husky/pre-push, runs .githooks/pre-push',
+  ]) assert.ok(r.lines.includes(l), `${l}\n${r.lines.join('\n')}`);
+  // husky's core.hooksPath stays; the stubs are written, the guard copy is gone
+  assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), path.join(top, '.husky/_'));
+  assert.ok(!r.lines.some((l) => l.startsWith('MIGRATE hooks OK core.hooksPath')), r.lines.join('\n'));
+  for (const n of STUBS) assert.strictEqual(read(top, `.githooks/${n}`), `exec harness git-hook ${n} "$@"\n`);
+  assert.strictEqual(exists(top, '.githooks/harness-guard.sh'), false);
+  // a restore removes the hook it created and puts the edited one back
+  const res = restoreSnapshot({ dir: r.snapshotDir, top });
+  assert.strictEqual(res.ok, true, res.lines.join('\n'));
+  assert.deepStrictEqual(walk(top), before);
+});
+
+test('apply (DEC-39): core.hooksPath changed between the plan and the apply blocks with nothing written', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('husky-moved', { husky: true });
+  git(top, ['config', '--unset', 'core.hooksPath']);
+  const before = walk(top);
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
+  assert.deepStrictEqual([r.code, r.lines], [1, ['MIGRATE BLOCKED core.hooksPath changed since the plan: run harness migrate --dry-run']]);
   assert.deepStrictEqual(walk(top), before);
   assert.deepStrictEqual(fs.readdirSync(home), []);
 });

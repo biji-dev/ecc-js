@@ -186,9 +186,44 @@ test('check: core.hooksPath unset or elsewhere blocks; a trailing slash passes',
   git(top, ['config', '--unset', 'core.hooksPath']);
   blockedOn(await check(top), 'core.hooksPath is unset, not .githooks');
   git(top, ['config', 'core.hooksPath', '.husky']);
-  blockedOn(await check(top), 'core.hooksPath is .husky, not .githooks');
+  blockedOn(await check(top), "core.hooksPath is .husky, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to .githooks, then run harness migrate again");
   git(top, ['config', 'core.hooksPath', '.githooks/']);
   ready(await check(top));
+  // DEC-39: the own .githooks written absolute passes; a hooks dir outside the repository blocks
+  git(top, ['config', 'core.hooksPath', path.join(top, '.githooks')]);
+  const r = await check(top);
+  ready(r);
+  assert.ok(r.lines.includes('MIGRATE check OK core.hooksPath .githooks'), r.lines.join('\n'));
+  const out = tmpDir('hooks-outside');
+  git(top, ['config', 'core.hooksPath', out]);
+  blockedOn(await check(top), `core.hooksPath is outside the repository: ${out}: copy the hooks this repository needs into .githooks and set core.hooksPath to .githooks, then run harness migrate again`);
+});
+
+test('check (DEC-39): under husky each hook husky wraps runs its stub; a stub hook husky does not wrap is a DIFF', async () => {
+  const top = await v14Repo('husky');
+  put(top, '.husky/_/h', lines('#!/usr/bin/env sh', 'sh -e "$s" "$@"'), 0o755);
+  put(top, '.husky/_/.gitignore', lines('*'));
+  for (const n of ['pre-commit', 'pre-push', 'post-merge']) put(top, `.husky/_/${n}`, lines('#!/usr/bin/env sh', '. "$(dirname "$0")/h"'), 0o755);
+  put(top, '.husky/pre-commit', lines('.githooks/pre-commit "$@" || exit 1', 'npx lint-staged'));
+  put(top, '.husky/pre-push', lines('# harness migrate 2026-11-26: husky runs the harness stub', '.githooks/pre-push "$@" || exit 1'));
+  git(top, ['config', 'core.hooksPath', path.join(top, '.husky/_')]);
+  const r = await check(top);
+  ready(r);
+  for (const l of [
+    'MIGRATE check OK core.hooksPath husky .husky/_',
+    'MIGRATE check DIFF husky pre-merge-commit not run by husky (pre-existing)',
+    'MIGRATE check DIFF husky reference-transaction not run by husky (pre-existing)',
+  ]) assert.ok(r.lines.includes(l), `${l}\n${r.lines.join('\n')}`);
+  // a wrapped stub hook that does not call its stub, or is missing, blocks
+  put(top, '.husky/pre-push', lines('npm run lint'));
+  blockedOn(await check(top), 'husky .husky/pre-push does not run .githooks/pre-push');
+  fs.rmSync(path.join(top, '.husky/pre-push'));
+  blockedOn(await check(top), 'husky .husky/pre-push does not run .githooks/pre-push');
+  put(top, '.husky/pre-push', lines('./.githooks/pre-push "$@"'));
+  ready(await check(top));
+  // a husky hook that still runs a harness file that is gone blocks, as in .githooks
+  put(top, '.husky/post-merge', lines('sh .githooks/harness-guard.sh || true'));
+  blockedOn(await check(top), 'hook .husky/post-merge:1 runs sh .githooks/harness-guard.sh, a harness file that is gone');
 });
 
 test('check: a script with the harness-bootstrap header is a copy left, tracked or untracked', async () => {

@@ -263,6 +263,40 @@ test('editOwnHook: a result that fails sh -n leaves the text unchanged', async (
   assert.deepStrictEqual(hookTemps(), before, 'the temp file is removed');
 });
 
+test('editOwnHook (DEC-39): under husky the first guard call becomes the stub call; with none the stub call goes first; empty text is a new hook', async () => {
+  const { editOwnHook } = await load('edits.mjs');
+  const stubCall = '.githooks/pre-commit "$@"';
+  const text = lines('sh .githooks/harness-guard.sh "$@" || exit 1', 'npx lint-staged', 'exec sh .githooks/harness-guard.sh check');
+  const r = editOwnHook(text, {
+    guardCalls: [{ line: 1, cmd: 'sh .githooks/harness-guard.sh "$@"' }, { line: 3, cmd: 'sh .githooks/harness-guard.sh check' }],
+    stubCall,
+    date: DATE,
+  });
+  assert.strictEqual(r.ok, true, r.why);
+  assert.strictEqual(r.text, lines(
+    `# harness migrate ${DATE}: husky runs the stub; line 1 was: sh .githooks/harness-guard.sh "$@"`,
+    `# harness migrate ${DATE}: the stub runs the guard; line 3 was: sh .githooks/harness-guard.sh check`,
+    '.githooks/pre-commit "$@" || exit 1',
+    'npx lint-staged',
+    'exec true',
+  ));
+  // no guard call: the stub call is the first command, after the shebang and the notes
+  const plain = editOwnHook(lines('#!/usr/bin/env sh', 'bun test', 'echo done'), { fullSuite: [{ line: 2, cmd: 'bun test' }], stubCall, date: DATE });
+  assert.strictEqual(plain.ok, true, plain.why);
+  assert.strictEqual(plain.text, lines(
+    '#!/usr/bin/env sh',
+    `# harness migrate (T2) ${DATE}: line 2 was: bun test`,
+    `# harness migrate ${DATE}: husky runs the harness stub`,
+    '.githooks/pre-commit "$@" || exit 1',
+    'true',
+    'echo done',
+  ));
+  assert.deepStrictEqual(plain.replaced, [{ line: 2, was: 'bun test' }]);
+  // a new hook
+  const fresh = editOwnHook('', { stubCall: '.githooks/pre-push "$@"', date: DATE });
+  assert.deepStrictEqual([fresh.ok, fresh.changed, fresh.text], [true, true, lines(`# harness migrate ${DATE}: husky runs the harness stub`, '.githooks/pre-push "$@" || exit 1')]);
+});
+
 test('editOwnHook: no items is no change', async () => {
   const { editOwnHook } = await load('edits.mjs');
   const text = lines('#!/bin/sh', 'exit 0');

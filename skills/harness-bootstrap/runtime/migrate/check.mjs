@@ -1,5 +1,6 @@
 // harness-bootstrap migrate: `harness migrate --check`, the test of a migrated repository (v14). It checks,
-// in order: the bindings, the manifest gone, the four stubs, core.hooksPath, no harness copy left, no hook
+// in order: the bindings, the manifest gone, the four stubs, core.hooksPath (DEC-39: the own .githooks, or
+// husky's .husky/_ with each hook husky wraps calling its stub), no harness copy left, no hook
 // entry of ours left, no own git hook that runs a harness file that is gone, the project page, AGENTS.md's blocks, the .gitignore daily line, the upstream notes
 // and the own-agent copies. Each line is `MIGRATE check OK|DIFF|FAIL <what>`; the last is `MIGRATE READY`
 // or `MIGRATE BLOCKED <the first FAIL's what>`. DIFF never blocks. It only reads: its one spawn is git.
@@ -10,7 +11,9 @@ import { validateBindings } from '../lib/bindings.mjs';
 import { stubsState, STUB_NAMES } from '../stubs/index.mjs';
 import { OWN_AGENTS } from '../install/copy.mjs';
 import { AGENTS_KEEP, lineCount, PAGE, PAGE_MAX_LINES, POINTER_BLOCK, PROCESS } from './checklist.mjs';
-import { guardCallLines, isHarnessHookCommand, MANIFEST_PATH, pathRefs, SETTINGS_FILES, UPSTREAM_NOTES } from './files-plan.mjs';
+import {
+  callsStub, guardCallLines, hooksPathKind, HUSKY_DIR, isHarnessHookCommand, MANIFEST_PATH, pathRefs, SETTINGS_FILES, UPSTREAM_NOTES,
+} from './files-plan.mjs';
 import { loadHistory } from './history.mjs';
 
 export const HARNESS_JSON = '.agents/harness.json';
@@ -136,12 +139,30 @@ function checkStubs(top, r) {
   return state;
 }
 
+/** -> the core.hooksPath kind (hooksPathKind), or null when git config failed. */
 function checkHooksPath(top, r) {
   const g = git(top, ['config', '--get', 'core.hooksPath']);
-  if (g.status !== 0 && g.status !== 1) return r('FAIL', `core.hooksPath: git config failed: ${g.stderr.trim()}`);
+  if (g.status !== 0 && g.status !== 1) {
+    r('FAIL', `core.hooksPath: git config failed: ${g.stderr.trim()}`);
+    return null;
+  }
   const v = g.status === 0 ? g.stdout.trim() : '';
-  if (v.replace(/\/+$/, '') === HOOKS_DIR) return r('OK', `core.hooksPath ${HOOKS_DIR}`);
-  return r('FAIL', `core.hooksPath is ${v || 'unset'}, not ${HOOKS_DIR}`);
+  const kind = hooksPathKind(top, v || null);
+  if (kind.kind === 'githooks') r('OK', `core.hooksPath ${HOOKS_DIR}`);
+  else if (kind.kind === 'unset') r('FAIL', `core.hooksPath is unset, not ${HOOKS_DIR}`);
+  else if (kind.why) r('FAIL', kind.why);
+  if (kind.kind !== 'husky') return kind;
+  // DEC-39 (c): husky runs .husky/<name> for each hook it wraps; that file must call the stub
+  r('OK', `core.hooksPath husky ${HUSKY_DIR}/_`);
+  for (const n of STUB_NAMES) {
+    if (!isFile(abs(top, `${HUSKY_DIR}/_/${n}`))) {
+      r('DIFF', `husky ${n} not run by husky (pre-existing)`);
+      continue;
+    }
+    const text = readText(abs(top, `${HUSKY_DIR}/${n}`));
+    if (text === null || !callsStub(text, n)) r('FAIL', `husky ${HUSKY_DIR}/${n} does not run ${HOOKS_DIR}/${n}`);
+  }
+  return kind;
 }
 
 /** R4: the harness copies left, by content and by the named paths. */
@@ -223,24 +244,31 @@ function gonePaths(top, runtimeDir) {
   return [...out].sort(byteOrder);
 }
 
-/** An own git hook (any file in the hooks dir but a current stub) that still runs a harness file that is gone. */
-function checkOwnHookCalls(top, r, stubs, runtimeDir) {
-  let ents;
-  try {
-    ents = readdirSync(abs(top, HOOKS_DIR), { withFileTypes: true });
-  } catch {
-    ents = []; // no hooks dir: the stubs check has failed already
-  }
+/**
+ * An own git hook (any file in the hooks dir but a current stub; under husky, DEC-39, each file in .husky
+ * too) that still runs a harness file that is gone.
+ */
+function checkOwnHookCalls(top, r, stubs, runtimeDir, hooksKind) {
+  const dirs = hooksKind && hooksKind.kind === 'husky' ? [HOOKS_DIR, HUSKY_DIR] : [HOOKS_DIR];
   const gone = gonePaths(top, runtimeDir);
   let n = 0;
-  for (const name of ents.filter((e) => e.isFile() || e.isSymbolicLink()).map((e) => e.name).sort(byteOrder)) {
-    if (name.endsWith('.sample') || (STUB_NAMES.includes(name) && stubs && stubs[name] === 'ok')) continue;
-    const path = `${HOOKS_DIR}/${name}`;
-    const text = readText(abs(top, path));
-    if (text === null) continue;
-    for (const g of guardCallLines(text, gone, HOOKS_DIR, top)) {
-      r('FAIL', `hook ${path}:${g.line} runs ${g.cmd}, a harness file that is gone`);
-      n += 1;
+  for (const dir of dirs) {
+    let ents;
+    try {
+      ents = readdirSync(abs(top, dir), { withFileTypes: true });
+    } catch {
+      ents = []; // no hooks dir: the stubs check has failed already
+    }
+    for (const name of ents.filter((e) => e.isFile() || e.isSymbolicLink()).map((e) => e.name).sort(byteOrder)) {
+      if (name.endsWith('.sample') || name.startsWith('.')) continue;
+      if (dir === HOOKS_DIR && STUB_NAMES.includes(name) && stubs && stubs[name] === 'ok') continue;
+      const path = `${dir}/${name}`;
+      const text = readText(abs(top, path));
+      if (text === null) continue;
+      for (const g of guardCallLines(text, gone, dir, top)) {
+        r('FAIL', `hook ${path}:${g.line} runs ${g.cmd}, a harness file that is gone`);
+        n += 1;
+      }
     }
   }
   if (!n) r('OK', 'no own hook runs a harness file that is gone');
@@ -381,10 +409,10 @@ export async function checkMigration({ top, harnessHome = null, runtimeDir = nul
     ? r('FAIL', 'manifest still present: run harness migrate --apply')
     : r('OK', `manifest ${MANIFEST_PATH} gone`)));
   const stubs = run('stubs', () => checkStubs(top, r));
-  run('hooksPath', () => checkHooksPath(top, r));
+  const hooksKind = run('hooksPath', () => checkHooksPath(top, r));
   run('copies', () => checkCopies(top, r, stubs));
   run('hook entries', () => checkHookEntries(top, r));
-  run('own hooks', () => checkOwnHookCalls(top, r, stubs, runtimeDir));
+  run('own hooks', () => checkOwnHookCalls(top, r, stubs, runtimeDir, hooksKind));
   run('gates', () => checkGateCalls(top, r, runtimeDir));
   run('page', () => checkPage(top, r));
   run('AGENTS.md', () => checkAgents(top, r));

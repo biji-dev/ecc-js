@@ -157,15 +157,18 @@ function syntaxError(shell, text) {
  * Neutralizes a project's own git hook (N8 T2, as amended): each planned full-suite and guard-call `cmd`
  * on its 1-based line becomes `true`, nothing else on the line changes, and one comment line per
  * replacement goes after the shebang. The result must pass `sh -n` (`bash -n` under a bash shebang).
+ * DEC-39: with `stubCall` (a husky hook), the first guard call becomes the stub call instead of `true`;
+ * a hook with no guard call gets `<stubCall> || exit 1` as its first command, after the notes, and an
+ * empty text is a new hook holding only that.
  * -> { text, changed, replaced: [{ line, was }], ok, why }; on a failure the text comes back unchanged.
  */
-export function editOwnHook(text, { fullSuite = [], guardCalls = [], date = today() } = {}) {
+export function editOwnHook(text, { fullSuite = [], guardCalls = [], date = today(), stubCall = null } = {}) {
   const items = [
     ...(fullSuite || []).map((it) => ({ ...it, guard: false })),
     ...(guardCalls || []).map((it) => ({ ...it, guard: true })),
   ];
   const fail = (why) => ({ text, changed: false, replaced: [], ok: false, why });
-  if (!items.length) return { text, changed: false, replaced: [], ok: true, why: null };
+  if (!items.length && !stubCall) return { text, changed: false, replaced: [], ok: true, why: null };
 
   const lines = String(text).split('\n');
   const edits = new Map(); // line index -> [{start, end}]
@@ -183,17 +186,28 @@ export function editOwnHook(text, { fullSuite = [], guardCalls = [], date = toda
     }
     edits.set(n - 1, list);
   }
+  const order = items.map((it, k) => ({ it, k })).sort((a, b) => a.it.line - b.it.line || a.k - b.k).map((x) => x.it);
+  // DEC-39: under husky the first guard call (by line, then by its place on the line) runs the stub
+  const first = stubCall ? order.find((it) => it.guard) : undefined;
+  let stubSpan = null;
+  if (first) {
+    const spans = commandSpans(lines[first.line - 1], first.cmd);
+    stubSpan = { i: first.line - 1, start: spans[0].start };
+  }
   for (const [i, list] of edits) {
     let line = lines[i];
-    for (const s of [...list].sort((a, b) => b.start - a.start)) line = `${line.slice(0, s.start)}true${line.slice(s.end)}`;
+    for (const s of [...list].sort((a, b) => b.start - a.start)) {
+      const by = stubSpan && stubSpan.i === i && stubSpan.start === s.start ? stubCall : 'true';
+      line = `${line.slice(0, s.start)}${by}${line.slice(s.end)}`;
+    }
     lines[i] = line;
   }
 
-  const order = items.map((it, k) => ({ it, k })).sort((a, b) => a.it.line - b.it.line || a.k - b.k).map((x) => x.it);
   const cr = lines[0].endsWith('\r') ? '\r' : '';
   const notes = order.map((it) => (it.guard
-    ? `# harness migrate ${date}: the stub runs the guard; line ${it.line} was: ${it.cmd}${cr}`
+    ? `# harness migrate ${date}: ${it === first ? 'husky runs the stub' : 'the stub runs the guard'}; line ${it.line} was: ${it.cmd}${cr}`
     : `# harness migrate (T2) ${date}: line ${it.line} was: ${it.cmd}${cr}`));
+  if (stubCall && !first) notes.push(`# harness migrate ${date}: husky runs the harness stub${cr}`, `${stubCall} || exit 1${cr}`);
   const at = lines[0].startsWith('#!') ? 1 : 0;
   lines.splice(at, 0, ...notes);
   const out = lines.join('\n');

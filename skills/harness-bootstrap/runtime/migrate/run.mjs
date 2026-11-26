@@ -14,7 +14,7 @@ import { stubsState, writeStubs } from '../stubs/index.mjs';
 import { ALIASES, FILE, validateBindings } from '../lib/bindings.mjs';
 import { applyMigration } from './apply.mjs';
 import { planBindings } from './bindings-plan.mjs';
-import { planFiles, planGates } from './files-plan.mjs';
+import { linkedWorktreeBlock, planFiles, planGates } from './files-plan.mjs';
 import { loadHistory } from './history.mjs';
 import { readManifest } from './manifest.mjs';
 import { formatPlan } from './report.mjs';
@@ -220,7 +220,10 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
   const reg = { top, ctx, host, project };
   const regBlocked = (lines, line) => done({ code: 1, lines: [...lines, line, 'MIGRATE BLOCKED register'] });
 
+  // DEC-39 (b): a linked worktree takes the migration from its main checkout; nothing else is read or written
   if (!m) {
+    const worktree = linkedWorktreeBlock(top, mainlineOf(existing));
+    if (worktree !== null) return blocked(worktree);
     const report = formatPlan({ manifest: null, harnessJson: existing });
     if (!report.ready) return done({ code: 1, lines: report.lines });
     const home = existing.home;
@@ -243,6 +246,8 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
     bindings = planBindings({
       top, manifest: m.manifest, history, runtimeDir: ctx.runtimeDir, aliasOf, host, project, accept, existing, validate,
     });
+    const worktree = linkedWorktreeBlock(top, mainlineOf(bindings.harnessJson));
+    if (worktree !== null) return blocked(worktree);
     files = planFiles({
       top,
       manifest: m.manifest,
@@ -250,6 +255,7 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
       gates: bindings.harnessJson?.gates ?? [],
       registry: bindings.harnessJson?.registry ?? '.claude/registry.md',
       stateDir: bindings.harnessJson?.dirs?.state ?? null,
+      mainline: mainlineOf(bindings.harnessJson),
     });
     // F-2 (DEC-33): a carried gate that runs a provided copy runs the runtime's script instead; any
     // other deleted file a gate names blocks. DEC-37: a harness self-test gate (or part) is dropped;

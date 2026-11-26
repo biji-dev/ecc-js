@@ -189,8 +189,8 @@ export function ruleOf(stderr) {
   let rule = 'scope';
   if (reason.startsWith('mainline-rewind: ')) rule = 'mainline-rewind';
   else if (reason.startsWith('delete-mainline: ')) rule = 'delete-mainline';
-  else if (reason.includes('landing check')) rule = 'landing-check';
   else if (reason.includes('outside the working tree')) rule = 'outside-worktree';
+  else if (reason.includes('landing check')) rule = 'landing-check';
   return { rule, reason };
 }
 

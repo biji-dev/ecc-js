@@ -1638,6 +1638,453 @@ if (!hasGit) {
     }
   });
 
+  // -- runtime git hooks: scope, landing and precommit (S4 12c) --
+  // Its own HARNESS_HOME (host alpha), installed as above, with two files of its runtime copy replaced by
+  // stand-ins that record what they get: templates/scripts/review-gate.mjs and runtime/testing/precommit.mjs.
+  // Their paths are baked into their text: the hook env carries nothing from the test.
+
+  console.log('\nharness guard: runtime git hooks: scope, landing and precommit');
+
+  const scHH = rtTmp('hh-cases');
+  const scRecDir = rtTmp('rec');
+  const SC_GATE_REC = path.join(scRecDir, 'gate.jsonl');
+  const SC_GATE_TOGGLE = path.join(scRecDir, 'gate.refuse');
+  const SC_PRE_REC = path.join(scRecDir, 'precommit.jsonl');
+  const SC_PRE_TOGGLE = path.join(scRecDir, 'precommit.code');
+  const SC_BASE_REC = path.join(scRecDir, 'base-gate.jsonl');
+  const SC_BIND_FILE = path.join(scRecDir, 'trunk.json');
+  fs.writeFileSync(SC_BIND_FILE, `${JSON.stringify({ schema: 1, mainline: 'trunk' })}\n`);
+  // G2: a bindings file naming mainline trunk, a bindings ref and NODE_OPTIONS on the git line; the gate gets none
+  const SC_G2 = { HARNESS_BINDINGS: SC_BIND_FILE, HARNESS_BINDINGS_REF: 'HEAD~1', NODE_OPTIONS: '--no-warnings' };
+
+  /** A review gate that records {argv, cwd, HARNESS_BINDINGS, HARNESS_BINDINGS_REF, NODE_OPTIONS}; it passes unless toggle exists. */
+  const scGateText = (rec, toggle) => [
+    "import fs from 'node:fs';",
+    `const rec = ${JSON.stringify(rec)};`,
+    `const toggle = ${JSON.stringify(toggle)};`,
+    'const v = (k) => (process.env[k] === undefined ? null : process.env[k]);',
+    "const seen = { argv: process.argv.slice(2), cwd: process.cwd(), HARNESS_BINDINGS: v('HARNESS_BINDINGS'), HARNESS_BINDINGS_REF: v('HARNESS_BINDINGS_REF'), NODE_OPTIONS: v('NODE_OPTIONS') };",
+    "fs.appendFileSync(rec, JSON.stringify(seen) + '\\n');",
+    "if (fs.existsSync(toggle)) { process.stdout.write('Landing: x REFUSE\\n'); process.exit(1); }",
+    "process.stdout.write('Landing: x PASS — stand-in\\n');",
+    '',
+  ].join('\n');
+  /** runPrecommit that records {top, staged, project} and returns the number in its toggle file (0 when absent). */
+  const scPrecommitText = [
+    "import fs from 'node:fs';",
+    `const rec = ${JSON.stringify(SC_PRE_REC)};`,
+    `const toggle = ${JSON.stringify(SC_PRE_TOGGLE)};`,
+    'export async function runPrecommit({ top, bindings, staged }) {',
+    "  fs.appendFileSync(rec, JSON.stringify({ top, staged, project: bindings && bindings.data && bindings.data.project }) + '\\n');",
+    '  let code = 0;',
+    "  try { code = Number(fs.readFileSync(toggle, 'utf8').trim()); } catch { code = 0; }",
+    '  return code;',
+    '}',
+    '',
+  ].join('\n');
+
+  let scRuntime = null;
+  try {
+    rtSetup();
+    scRuntime = rtNode(`
+      import { copyRuntime, setCurrent } from ${JSON.stringify(rtUrl('install/copy.mjs'))};
+      import { writeHost, defaultModels } from ${JSON.stringify(rtUrl('install/hostfile.mjs'))};
+      import { writeShim } from ${JSON.stringify(rtUrl('install/shim.mjs'))};
+      const skillDir = ${JSON.stringify(RT_SKILL)};
+      const hh = ${JSON.stringify(scHH)};
+      const rt = copyRuntime({ skillDir, agentsDir: ${JSON.stringify(path.join(ROOT, 'agents'))}, harnessHome: hh });
+      setCurrent(hh, rt.v);
+      writeHost(hh, { host: 'alpha', models: defaultModels(skillDir) });
+      writeShim({ harnessHome: hh, node: process.execPath });
+      process.stdout.write(rt.dir);
+    `);
+    for (const [rel, text] of [
+      [['templates', 'scripts', 'review-gate.mjs'], scGateText(SC_GATE_REC, SC_GATE_TOGGLE)],
+      [['runtime', 'testing', 'precommit.mjs'], scPrecommitText],
+    ]) {
+      const file = path.join(scRuntime, ...rel);
+      assert.ok(fs.statSync(file).isFile(), `the runtime copy has ${rel.join('/')}`);
+      fs.writeFileSync(file, text);
+    }
+  } catch (error) {
+    scRuntime = error;
+  }
+  const scSetup = () => {
+    if (typeof scRuntime !== 'string') throw new Error(`the stand-in runtime install failed: ${scRuntime && scRuntime.message}`);
+  };
+
+  const scRepo = (opts) => {
+    scSetup();
+    return rtRepo(scHH, opts);
+  };
+  const scGit = (cwd, args, extra = {}) => rtGit(cwd, args, scHH, extra);
+  const scOk = (cwd, args, extra = {}) => rtOk(cwd, args, scHH, extra);
+  const scCommit = (dir, extra = {}, file = 'work.txt') => rtCommit(dir, scHH, extra, file);
+  const scReg = (dir, rows, header = PLAIN_HEADER) => rtRegistry(dir, '.claude/registry.md', rows, header);
+  const scWorktree = (dir, rel, branch) => {
+    const target = path.resolve(dir, rel);
+    scOk(dir, ['worktree', 'add', '-q', target, '-b', branch]);
+    return fs.realpathSync(target);
+  };
+  const scDetached = (dir, rel) => scOk(dir, ['worktree', 'add', '-q', '--detach', path.resolve(dir, rel)]);
+  const scRecords = (file) => (fs.existsSync(file)
+    ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l))
+    : []);
+  /** A repository whose .claude/registry.md is tracked (committed by the owner with no row held). */
+  const scTracked = (json = { schema: 1 }) => {
+    const dir = scRepo({ json });
+    fs.writeFileSync(path.join(dir, '.gitignore'), '.worktrees/\n');
+    scOk(dir, ['add', '-A']);
+    scOk(dir, ['commit', '-qm', 'track the registry'], RT_OWNER);
+    return dir;
+  };
+  /** task/held in .worktrees/held with a commit of its own to `file`, its row held. */
+  const scHeldWork = ({ json, file = 'held.txt' } = {}) => {
+    const dir = scRepo(json ? { json } : {});
+    const wt = scWorktree(dir, '.worktrees/held', 'task/held');
+    scReg(dir, '| 1 | held | 2 | task/held | `.worktrees/held` | 2026-10-09T10:00Z |', WT_HEADER);
+    fs.writeFileSync(path.join(wt, file), 'held\n');
+    scOk(wt, ['add', file]);
+    assertAllowed(scGit(wt, ['commit', '-qm', 'held work']));
+    return { dir, wt };
+  };
+  /** A conflicted merge of `branch` into main, resolved and staged: the commit that concludes it runs pre-commit. */
+  const scConflicted = (dir, branch) => {
+    fs.writeFileSync(path.join(dir, 'work.txt'), 'main\n');
+    scOk(dir, ['add', 'work.txt']);
+    assertAllowed(scGit(dir, ['commit', '-qm', 'main work']));
+    assert.notStrictEqual(scGit(dir, ['merge', '--no-ff', '-m', `merge ${branch}`, branch]).status, 0, 'the merge conflicts');
+    assert.ok(fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD')), 'the merge is in progress');
+    fs.writeFileSync(path.join(dir, 'work.txt'), 'resolved\n');
+    scOk(dir, ['add', 'work.txt']);
+  };
+  /** task/x with one commit of its own (no row held anywhere), back on main. -> main's sha. */
+  const scTaskX = (dir) => {
+    scOk(dir, ['switch', '-qc', 'task/x']);
+    assertAllowed(scCommit(dir, {}, 'x.txt'));
+    scOk(dir, ['switch', '-q', 'main']);
+    return rtRev(dir, 'main');
+  };
+  const SC_STILL_HELD = /merging 'task\/p2-20', which still holds a row in \.claude\/registry\.md.*release its row first/;
+  const SC_HELD_WORK = /merging 'task\/held', which still holds a row.*release its row first/;
+  const HEX40 = /^[0-9a-f]{40}$/;
+
+  // ---- A. scope parity: the copy-mode cases above, through the stubs and the runtime ----
+  test('runtime scope: main commit refused while a held row has Worktree main', () => {
+    const dir = scRepo();
+    scReg(dir, '| 1 | `fix-b` | 1 | fix/b | main | 2026-10-09T10:00Z |', WT_HEADER);
+    assertRefused(scCommit(dir), /not the task branch|not its task branch/);
+  });
+
+  test('runtime scope: linked worktree on id-less fix/login commits via its Branch cell and Worktree', () => {
+    const dir = scRepo();
+    const wt = scWorktree(dir, '.worktrees/fix-login', 'fix/login');
+    scReg(dir, '| 1 | `fix-login` | 1 | `fix/login` | `.worktrees/fix-login` · 2 files | 2026-10-09T10:00Z |', WT_HEADER);
+    assertAllowed(scCommit(wt));
+  });
+
+  test('runtime scope: row for the branch that locks another checkout refuses with "locks ... not this checkout"', () => {
+    const dir = scRepo();
+    scOk(dir, ['switch', '-qc', 'fix/login']);
+    scDetached(dir, '.worktrees/elsewhere');
+    scReg(dir, '| 1 | `fix-login` | 1 | fix/login | `.worktrees/elsewhere` | 2026-10-09T10:00Z |', WT_HEADER);
+    assertRefused(scCommit(dir), /row for fix\/login locks .*elsewhere, not this checkout/);
+  });
+
+  test('runtime scope: a Worktree cell that does not resolve refuses every commit, naming the cell (fail closed)', () => {
+    const dir = scRepo();
+    scReg(dir, '| 1 | `fix-login` | 1 | fix/login | `.worktrees/gone` | 2026-10-09T10:00Z |', WT_HEADER);
+    assertRefused(scCommit(dir), /row for fix\/login names Worktree '\.worktrees\/gone', which does not resolve: fix the cell in \.claude\/registry\.md/);
+    fs.mkdirSync(path.join(dir, '.worktrees', 'gone'), { recursive: true });
+    assertRefused(scCommit(dir), /row for fix\/login names Worktree '\.worktrees\/gone', which is no checkout of this repository \(git worktree list\): fix the cell/);
+    fs.rmSync(path.join(dir, '.worktrees', 'gone'), { recursive: true });
+    scDetached(dir, '.worktrees/gone');
+    assertAllowed(scCommit(dir)); // a real checkout: it locks that one and not the main one
+  });
+
+  test('runtime scope: bindings.harness-guard SCOPE repo refuses the checkout-scope setup (one lock for the whole clone)', () => {
+    const dir = scRepo({ json: { schema: 1, bindings: { 'harness-guard': { SCOPE: 'repo' } } } });
+    scWorktree(dir, '.worktrees/fix-a', 'fix/a');
+    scReg(dir, ROW_FIX_A, WT_HEADER);
+    assertRefused(scCommit(dir), /a run holds a row in \.claude\/registry\.md and 'main' is not its task branch/);
+  });
+
+  test('runtime scope: a tracked registry allows a commit that only removes this task row', () => {
+    const dir = scTracked();
+    scOk(dir, ['switch', '-qc', 'task/T-AB-12-x']);
+    scReg(dir, '| 1 | T-AB-12 | 1 | task/T-AB-12-x | main | 2026-10-09T10:00Z |', WT_HEADER);
+    scOk(dir, ['add', '.claude/registry.md']);
+    assertAllowed(scGit(dir, ['commit', '-qm', 'claim']));
+    scReg(dir, '', WT_HEADER);
+    fs.appendFileSync(path.join(dir, 'work.txt'), 'x\n');
+    scOk(dir, ['add', '.claude/registry.md', 'work.txt']);
+    assertRefused(scGit(dir, ['commit', '-qm', 'release and work']), /Claim the lock first/);
+    scOk(dir, ['reset', '-q', 'work.txt']);
+    assertAllowed(scGit(dir, ['commit', '-qm', 'release']));
+  });
+
+  test('runtime scope: idPattern EP-[0-9]+\\.[0-9]+ in harness.json lets ep-27.01-contract own EP-27.01', () => {
+    const dir = scRepo({ json: { schema: 1, idPattern: 'EP-[0-9]+\\.[0-9]+' } });
+    scReg(dir, '| 1 | EP-27.01 | 1 | seg/other | 2026-10-19T09:00Z |');
+    assertRefused(scCommit(dir), /not its task branch/);
+    scOk(dir, ['switch', '-qc', 'ep-27.01-contract']);
+    assertAllowed(scCommit(dir));
+    scOk(dir, ['switch', '-qc', 'ep-27.02-mock']);
+    assertRefused(scCommit(dir), /Claim the lock first/); // a neighbouring dotted id: no row
+  });
+
+  test('runtime scope: a conflicted merge of a branch whose row is held, concluded with git commit, is refused (MERGE_HEAD); released, it commits', () => {
+    const dir = scRepo();
+    const wt = scWorktree(dir, '.worktrees/held', 'task/p2-20');
+    scReg(dir, '| 1 | P2-20 | 2 | task/p2-20 | `.worktrees/held` | 2026-10-09T10:00Z |', WT_HEADER);
+    fs.writeFileSync(path.join(wt, 'work.txt'), 'held\n');
+    scOk(wt, ['add', 'work.txt']);
+    assertAllowed(scGit(wt, ['commit', '-qm', 'held work']));
+    scConflicted(dir, 'task/p2-20');
+    assertRefused(scGit(dir, ['commit', '-qm', 'conclude merge']), SC_STILL_HELD);
+    scReg(dir, '', WT_HEADER);
+    assertAllowed(scGit(dir, ['commit', '-qm', 'conclude merge']));
+    assert.ok(!fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD')), 'the merge is concluded');
+  });
+
+  test('runtime scope, change mode (idPattern ""): a clean --no-ff merge of refs/heads/task/held is refused', () => {
+    const { dir } = scHeldWork({ json: { schema: 1, idPattern: '' } });
+    const tip = rtRev(dir, 'main');
+    assertRefused(scGit(dir, ['merge', '--no-ff', '-m', 'merge', 'refs/heads/task/held']), SC_HELD_WORK);
+    scGit(dir, ['merge', '--abort']);
+    assert.strictEqual(rtRev(dir, 'main'), tip, 'main did not move');
+  });
+
+  test('runtime scope: git pull --no-ff origin task/held is refused', () => {
+    const { dir, wt } = scHeldWork();
+    const bare = path.join(rtTmp('origin'), 'origin.git');
+    scOk(path.dirname(bare), ['init', '-q', '--bare', bare]);
+    scOk(dir, ['remote', 'add', 'origin', bare]);
+    assertAllowed(scGit(wt, ['push', '-q', 'origin', 'task/held']));
+    assertAllowed(scGit(dir, ['fetch', '-q', 'origin']));
+    assertRefused(scGit(dir, ['pull', '-q', '--no-ff', '--no-edit', 'origin', 'task/held']), SC_HELD_WORK);
+  });
+
+  test('runtime scope: a linked worktree reads the lock held in the main checkout', () => {
+    const dir = scRepo();
+    const wt = path.join(rtTmp('wt'), 'wt');
+    scOk(dir, ['worktree', 'add', '-q', wt, '-b', 'task/T-QQ-1-wt']);
+    assertRefused(scCommit(wt), /carries T-QQ-1, which holds no row/);
+    scReg(dir, `| 1 | \`T-QQ-1\` | 1 | task/T-QQ-1-wt | ${wt} | 2026-10-09T11:00Z |`, WT_HEADER);
+    assertAllowed(scCommit(wt));
+  });
+
+  test('runtime scope: a merge that only removes this task row from a tracked registry is not a release commit', () => {
+    const dir = scTracked({ schema: 1, bindings: { 'harness-guard': { SCOPE: 'repo' } } });
+    scReg(dir, '| 1 | T-AB-12 | 1 | seg/other | 2026-10-09T10:00Z |');
+    scOk(dir, ['add', '.claude/registry.md']);
+    scOk(dir, ['commit', '-qm', 'claim', '--no-verify'], RT_OWNER); // set-up: claimed on main
+    // a side branch whose only change is the release; --no-verify: the row is still held here
+    scOk(dir, ['switch', '-qc', 'side']);
+    scReg(dir, '');
+    scOk(dir, ['add', '.claude/registry.md']);
+    scOk(dir, ['commit', '-qm', 'release', '--no-verify']);
+    scOk(dir, ['switch', '-q', 'main']);
+    scOk(dir, ['switch', '-qc', 'task/T-AB-12-x']);
+    assertAllowed(scCommit(dir, {}, 'own.txt')); // its row is held: allowed
+    assertRefused(scGit(dir, ['merge', '--no-ff', '-m', 'merge side', 'side']), /Claim the lock first/);
+  });
+
+  // ---- B. the landing check through the runtime (G2): a v14 repository with no committed gate ----
+  test('runtime landing: a --no-ff merge into main runs the runtime gate with --landing <tree> --base <main before>, cwd the top, no bindings or NODE_* variable; it lands', () => {
+    const dir = scRepo();
+    const before = scTaskX(dir);
+    const n = scRecords(SC_GATE_REC).length;
+    assertAllowed(scGit(dir, ['merge', '--no-ff', '-m', 'land task/x', 'task/x'], SC_G2));
+    const merged = rtRev(dir, 'main');
+    assert.notStrictEqual(merged, before, 'the merge landed');
+    assert.strictEqual(rtRev(dir, 'main^1'), before, 'main before is the first parent');
+    const runs = scRecords(SC_GATE_REC).slice(n);
+    assert.ok(runs.length >= 1, 'the runtime gate ran');
+    const [first] = runs;
+    assert.strictEqual(first.argv[0], '--landing');
+    assert.match(first.argv[1], HEX40, `a tree id: ${first.argv[1]}`);
+    assert.strictEqual(first.argv[1], rtRev(dir, 'main^{tree}'), 'the tree that landed');
+    assert.deepStrictEqual(first.argv.slice(2, 4), ['--base', before]);
+    assert.strictEqual(first.argv.length, 4, `no --trust without a remote: ${first.argv.join(' ')}`);
+    for (const r of runs) {
+      assert.strictEqual(r.cwd, dir, 'cwd the repository top');
+      assert.strictEqual(r.HARNESS_BINDINGS, null, 'HARNESS_BINDINGS reached the gate');
+      assert.strictEqual(r.HARNESS_BINDINGS_REF, null, 'HARNESS_BINDINGS_REF reached the gate');
+      assert.strictEqual(r.NODE_OPTIONS, null, 'NODE_OPTIONS reached the gate');
+      assert.deepStrictEqual(r.argv.slice(2, 4), ['--base', before]);
+    }
+    // the reference-transaction hook checks the same commit again, as a move of main
+    assert.strictEqual(runs.length, 2, `pre-merge-commit and reference-transaction: ${JSON.stringify(runs.map((r) => r.argv))}`);
+    assert.deepStrictEqual(runs[1].argv, ['--landing', `${merged}^{tree}`, '--base', before]);
+  });
+
+  test('runtime landing: the gate refusing, the merge is refused (the landing check refused this merge), main unchanged, one guard-log line landing-check', () => {
+    const dir = scRepo();
+    const before = scTaskX(dir);
+    const logged = rtLog(scHH, dir).length;
+    fs.writeFileSync(SC_GATE_TOGGLE, '');
+    try {
+      const r = scGit(dir, ['merge', '--no-ff', '-m', 'land task/x', 'task/x'], SC_G2);
+      assertRefused(r, /the landing check refused this merge: Landing: x REFUSE\./);
+    } finally {
+      fs.rmSync(SC_GATE_TOGGLE, { force: true });
+    }
+    scGit(dir, ['merge', '--abort']);
+    assert.strictEqual(rtRev(dir, 'main'), before, 'main did not move');
+    const e = rtLast(scHH, dir, logged);
+    assert.strictEqual(e.rule, 'landing-check');
+    assert.strictEqual(e.decision, 'deny');
+    assert.strictEqual(e.cmd, 'pre-merge-commit');
+  });
+
+  test('runtime landing: merge --ff-only task/x on main runs the gate from reference-transaction with --base <main before>; refusing, main stays', () => {
+    const dir = scRepo();
+    const before = scTaskX(dir);
+    const x = rtRev(dir, 'task/x');
+    let n = scRecords(SC_GATE_REC).length;
+    fs.writeFileSync(SC_GATE_TOGGLE, '');
+    try {
+      assertRefused(scGit(dir, ['merge', '-q', '--ff-only', 'task/x'], SC_G2), /the landing check refused this move of main: Landing: x REFUSE\./);
+    } finally {
+      fs.rmSync(SC_GATE_TOGGLE, { force: true });
+    }
+    assert.strictEqual(rtRev(dir, 'main'), before, 'main did not move');
+    assert.deepStrictEqual(scRecords(SC_GATE_REC).slice(n).map((r) => r.argv), [['--landing', `${x}^{tree}`, '--base', before]]);
+    n = scRecords(SC_GATE_REC).length;
+    scOk(dir, ['reset', '-q', '--hard'], RT_OWNER);
+    assertAllowed(scGit(dir, ['merge', '-q', '--ff-only', 'task/x'], SC_G2));
+    assert.strictEqual(rtRev(dir, 'main'), x, 'the fast-forward landed');
+    const runs = scRecords(SC_GATE_REC).slice(n);
+    assert.deepStrictEqual(runs.map((r) => r.argv), [['--landing', `${x}^{tree}`, '--base', before]]);
+    assert.deepStrictEqual([runs[0].cwd, runs[0].HARNESS_BINDINGS, runs[0].HARNESS_BINDINGS_REF, runs[0].NODE_OPTIONS], [dir, null, null, null]);
+  });
+
+  test("runtime landing: a base that commits its own scripts/review-gate.mjs runs that copy, not the runtime's", () => {
+    const dir = scRepo();
+    fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'scripts', 'review-gate.mjs'), scGateText(SC_BASE_REC, `${SC_BASE_REC}.refuse`));
+    fs.writeFileSync(path.join(dir, 'scripts', 'lib', '.keep'), '');
+    scOk(dir, ['add', 'scripts']);
+    scOk(dir, ['commit', '-qm', 'a committed gate'], RT_OWNER);
+    const before = scTaskX(dir);
+    const runtimeRuns = scRecords(SC_GATE_REC).length;
+    const baseRuns = scRecords(SC_BASE_REC).length;
+    assertAllowed(scGit(dir, ['merge', '--no-ff', '-m', 'land task/x', 'task/x']));
+    const runs = scRecords(SC_BASE_REC).slice(baseRuns);
+    assert.ok(runs.length >= 1, 'the committed gate ran');
+    assert.deepStrictEqual(runs[0].argv.slice(2), ['--base', before]);
+    assert.strictEqual(scRecords(SC_GATE_REC).length, runtimeRuns, "the runtime's gate ran");
+  });
+
+  test('runtime landing: a runtime copy with no templates/scripts/review-gate.mjs refuses the merge (found no review gate in the host runtime)', () => {
+    const dir = scRepo();
+    const before = scTaskX(dir);
+    const gate = path.join(scRuntime, 'templates', 'scripts', 'review-gate.mjs');
+    const aside = `${gate}.aside`;
+    fs.renameSync(gate, aside);
+    try {
+      assertRefused(scGit(dir, ['merge', '--no-ff', '-m', 'land task/x', 'task/x']), /the landing check found no review gate in the host runtime \(/);
+    } finally {
+      fs.renameSync(aside, gate);
+    }
+    scGit(dir, ['merge', '--abort']);
+    assert.strictEqual(rtRev(dir, 'main'), before, 'main did not move');
+  });
+
+  test('runtime landing: update-ref of main from inside .git is refused with an absolute hooksPath; with the relative .githooks no hook runs and main moves', () => {
+    const dir = scRepo();
+    assertAllowed(scCommit(dir, RT_OWNER));
+    const tip = rtRev(dir, 'main');
+    const parent = rtRev(dir, 'main~1');
+    const gitDir = path.join(dir, '.git');
+    scOk(dir, ['config', 'core.hooksPath', path.join(dir, '.githooks')]);
+    const logged = rtLog(scHH, dir).length;
+    // the sh guard's outside-the-working-tree refusal fires: from inside .git it finds no working tree
+    const r = scGit(dir, ['-C', gitDir, 'update-ref', 'refs/heads/main', parent]);
+    assertRefused(r, /the landing check refused this move of main: git ran outside the working tree/);
+    assert.ok(!r.stderr.includes('mainline-rewind'), r.stderr);
+    assert.strictEqual(rtRev(dir, 'main'), tip, 'main did not move');
+    const e = rtLast(scHH, dir, logged);
+    assert.strictEqual(e.decision, 'deny');
+    assert.strictEqual(e.rule, 'outside-worktree');
+    // the documented hole: git runs a relative hooksPath from where the hooks run, here .git, which holds none
+    scOk(dir, ['config', 'core.hooksPath', '.githooks']);
+    assertAllowed(scGit(dir, ['-C', gitDir, 'update-ref', 'refs/heads/main', parent]));
+    assert.strictEqual(rtRev(dir, 'main'), parent, 'main moved with the relative hooksPath');
+  });
+
+  test('runtime landing: ruleOf names the outside-the-working-tree refusal outside-worktree, not landing-check', () => {
+    const mark = 'harness guard: REFUSE - ';
+    const cases = [
+      [`${mark}the landing check refused this move of main: git ran outside the working tree (inside .git, or with --git-dir or GIT_DIR from another directory), where the check cannot read it. main did not move. Run git from the working tree.\n`, 'outside-worktree'],
+      [`${mark}the landing check refused this move of main: x\n`, 'landing-check'],
+      [`${mark}mainline-rewind: x\n`, 'mainline-rewind'],
+    ];
+    const out = rtNode(`
+      import { ruleOf } from ${JSON.stringify(rtUrl('git-hooks/common.mjs'))};
+      const cases = ${JSON.stringify(cases.map(([stderr]) => stderr))};
+      process.stdout.write(JSON.stringify(cases.map((s) => ruleOf(s).rule)));
+    `);
+    assert.deepStrictEqual(JSON.parse(out), cases.map(([, rule]) => rule));
+  });
+
+  // ---- C. runPrecommit wiring ----
+  test('runtime precommit: a branch commit hands runPrecommit the top, the two staged paths and the harness.json project; it lands', () => {
+    const dir = scRepo({ json: { schema: 1, project: 'ledger' } });
+    scOk(dir, ['switch', '-qc', 'fix/p']);
+    fs.mkdirSync(path.join(dir, 'b'));
+    fs.writeFileSync(path.join(dir, 'b', 'two.txt'), '2\n');
+    fs.writeFileSync(path.join(dir, 'a.txt'), '1\n');
+    scOk(dir, ['add', 'b/two.txt', 'a.txt']);
+    const n = scRecords(SC_PRE_REC).length;
+    const tip = rtRev(dir, 'fix/p');
+    assertAllowed(scGit(dir, ['commit', '-qm', 'two files']));
+    assert.notStrictEqual(rtRev(dir, 'fix/p'), tip, 'the commit landed');
+    assert.deepStrictEqual(scRecords(SC_PRE_REC).slice(n), [{ top: dir, staged: ['a.txt', 'b/two.txt'], project: 'ledger' }]);
+  });
+
+  test('runtime precommit: runPrecommit returning 3 refuses the commit, the branch tip unchanged, one guard-log line precommit', () => {
+    const dir = scRepo();
+    scOk(dir, ['switch', '-qc', 'fix/p']);
+    const tip = rtRev(dir, 'fix/p');
+    const logged = rtLog(scHH, dir).length;
+    fs.writeFileSync(SC_PRE_TOGGLE, '3\n');
+    let r;
+    try {
+      r = scCommit(dir);
+    } finally {
+      fs.rmSync(SC_PRE_TOGGLE, { force: true });
+    }
+    assert.notStrictEqual(r.status, 0, 'the commit went through');
+    assert.strictEqual(rtRev(dir, 'fix/p'), tip, 'the branch moved');
+    const e = rtLast(scHH, dir, logged);
+    assert.strictEqual(e.rule, 'precommit');
+    assert.strictEqual(e.decision, 'deny');
+    assert.strictEqual(e.cmd, 'pre-commit');
+  });
+
+  test('runtime precommit: a commit the commit guard refuses never calls runPrecommit', () => {
+    const dir = scRepo();
+    scOk(dir, ['switch', '-qc', 'task/p2-50']);
+    const n = scRecords(SC_PRE_REC).length;
+    assertRefused(scCommit(dir), /carries P2-50, which holds no row/);
+    assert.strictEqual(scRecords(SC_PRE_REC).length, n, 'runPrecommit ran');
+  });
+
+  test('runtime precommit: a --no-ff merge commit (pre-merge-commit) never calls runPrecommit', () => {
+    const dir = scRepo();
+    scOk(dir, ['switch', '-qc', 'fix/n']);
+    assertAllowed(scCommit(dir, {}, 'n.txt'));
+    scOk(dir, ['switch', '-qc', 'fix/m', 'main']);
+    assertAllowed(scCommit(dir, {}, 'm.txt'));
+    const n = scRecords(SC_PRE_REC).length;
+    assertAllowed(scGit(dir, ['merge', '--no-ff', '-m', 'merge fix/n', 'fix/n']));
+    assert.ok(fs.existsSync(path.join(dir, 'n.txt')), 'the merge landed');
+    assert.strictEqual(rtRev(dir, 'fix/m^2'), rtRev(dir, 'fix/n'), 'a merge commit');
+    assert.strictEqual(scRecords(SC_PRE_REC).length, n, 'runPrecommit ran on a merge commit');
+  });
+
   for (const d of rtDirs) fs.rmSync(d, { recursive: true, force: true });
 }
 

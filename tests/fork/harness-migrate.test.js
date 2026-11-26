@@ -1115,10 +1115,52 @@ function registerCases() {
         assert.match(got[0], new RegExp(`^MIGRATE ${name} (OK|SKIP|DIFF)( |$)`));
       }
 
-      // c. commit: the owner lands the migration. --no-verify until S4 builds `harness git-hook` (the S0
-      // placeholder exits 3, NOT BUILT); the reference-transaction stub still runs and checks the landing.
       fxGit(fx, ['add', '-A']);
+      // the owner commit with hooks on: the built git-hook runs the commit guard, whose row scope refuses it
+      const tipBefore = fxGit(fx, ['rev-parse', exp.mainline]).trim();
+      const localDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const guardLog = (days) => [...new Set(days)].flatMap((day) => {
+        const f = join(fx.harnessHome, 'guard-log', `${day}.jsonl`);
+        return existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+      });
+      const dayBefore = localDate(new Date());
+      const loggedBefore = guardLog([dayBefore]).length;
+      const hooked = spawnSync('git', ['-C', fx.repo, ...COMMIT.slice(0, -3), 'commit', '-q', '-m', 'migrate'], {
+        env: { ...fx.env, HARNESS_LANDING: 'owner' }, encoding: 'utf8',
+      });
+      assert.notStrictEqual(hooked.status, 0, `the owner commit with hooks on went through: ${hooked.stdout}${hooked.stderr}`);
+      assert.match(hooked.stderr, /REFUSE/, hooked.stderr);
+      assert.match(hooked.stderr, /a run holds a row/, hooked.stderr);
+      assert.strictEqual(fxGit(fx, ['rev-parse', exp.mainline]).trim(), tipBefore, 'the mainline moved');
+      const dayAfter = localDate(new Date());
+      const newLines = guardLog(dayAfter === dayBefore ? [dayBefore] : [dayBefore, dayAfter]).slice(loggedBefore);
+      assert.strictEqual(newLines.length, 1, `one new guard-log line: ${JSON.stringify(newLines)}`);
+      assert.strictEqual(newLines[0].decision, 'deny');
+      assert.strictEqual(newLines[0].rule, 'scope');
+      // the same bypass without the owner key: it skips pre-commit only, so the reference-transaction
+      // stub runs the built runtime and refuses the move of the mainline
+      const denies = () => guardLog([dayBefore, localDate(new Date())]).filter((e) => e.decision === 'deny');
+      const deniesBefore = denies().length;
+      const noOwner = { ...fx.env };
+      delete noOwner.HARNESS_LANDING;
+      const bypass = spawnSync('git', ['-C', fx.repo, ...COMMIT.slice(0, -3), 'commit', '-q', '--no-verify', '-m', 'migrate'], {
+        env: noOwner, encoding: 'utf8',
+      });
+      assert.notStrictEqual(bypass.status, 0, `the bypass commit without the owner key landed: ${bypass.stdout}${bypass.stderr}`);
+      assert.strictEqual(fxGit(fx, ['rev-parse', exp.mainline]).trim(), tipBefore, 'the mainline moved');
+      const bypassDenies = denies().slice(deniesBefore);
+      assert.strictEqual(bypassDenies.length, 1, `one new deny line: ${JSON.stringify(bypassDenies)}`);
+      assert.strictEqual(bypassDenies[0].cmd, 'reference-transaction prepared', JSON.stringify(bypassDenies[0]));
+      assert.strictEqual(bypassDenies[0].rule, 'landing-check', JSON.stringify(bypassDenies[0]));
+      // c. commit: a run holds row 1, so the row scope refuses this commit on the mainline even for the owner
+      // (asserted above, through the built git-hook); the owner's documented bypass is --no-verify, which skips
+      // pre-commit only: the reference-transaction stub still runs the built runtime and the landing check.
+      const ownerDeniesBefore = denies().length;
       fxGit(fx, [...COMMIT.slice(0, -3), 'commit', '-q', '--no-verify', '-m', 'migrate'], { HARNESS_LANDING: 'owner' });
+      const landed = fxGit(fx, ['rev-parse', 'HEAD']).trim();
+      assert.strictEqual(fxGit(fx, ['rev-parse', exp.mainline]).trim(), landed, 'HEAD is the mainline');
+      assert.notStrictEqual(landed, tipBefore, 'the mainline did not move');
+      assert.strictEqual(denies().length, ownerDeniesBefore, 'the owner bypass logged a deny line');
 
       // d. --check before the judgment half
       const pre = migrate(fx, '--check');

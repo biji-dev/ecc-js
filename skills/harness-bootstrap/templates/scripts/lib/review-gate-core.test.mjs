@@ -1369,6 +1369,45 @@ test('trivial tier: a dependency bump or one two-line file skips; anything else 
   });
 });
 
+test('trivial tier: a guard, an instruction file, a harness path, a binary or a file that adds no line is reviewed as small', () => {
+  for (const kind of ['slice', 'unit']) {
+    // `over` rebinds beside CRITICAL (src/core/), in the same injection: bound() inside would reset it
+    const at = (over, tier, files) => withBindings({ CRITICAL: [/^src\/core\//], ...over }, () => decide({ files, kind, tier }));
+    const trivial = (files) => at({}, 'trivial', files);
+    const asSmall = (files) => at({}, 'small', files);
+    const reviewedAsSmall = (files, named, why, over = {}) => {
+      const [t, s] = [at(over, 'trivial', files), at(over, 'small', files)];
+      assert.notEqual(t.decision, 'skip', `${kind} ${why}`);
+      assert.deepEqual([t.decision, t.reviewers, t.reason], [s.decision, s.reviewers, `not trivial (${named}): reviewed as small; ${s.reason}`], `${kind} ${why}`);
+    };
+    reviewedAsSmall([ns('.githooks/pre-commit', 1, 1)], '.githooks/pre-commit', 'a two-line guard edit');
+    reviewedAsSmall([ns('AGENTS.md', 1, 1)], 'AGENTS.md', 'a two-line instruction file edit');
+    reviewedAsSmall([ns('.claude/rules/x.md', 1, 0)], '.claude/rules/x.md', 'a one-line instruction file edit, no guard');
+    reviewedAsSmall([ns('scripts/retro.mjs', 1, 0)], 'scripts/retro.mjs', 'a one-line harness-lane script');
+    reviewedAsSmall([ns('src/x.js', 0, 1)], 'src/x.js', 'a one-line deletion');
+    reviewedAsSmall([{ path: 'src/x.js', lines: 1 }], 'src/x.js', 'a file record without counts');
+    reviewedAsSmall([ns('package.json', 0, 0, true)], 'package.json', 'a binary manifest');
+    reviewedAsSmall([ns('package.json', 0, 3)], 'package.json', 'a manifest that only deletes');
+    reviewedAsSmall([ns('package.json', 1, 1), ns('package-lock.json', 0, 40)], 'package-lock.json', 'a bump beside a deleted lockfile');
+    // a guard the harness paths do not hold (the template HARNESS has no scripts/), and a guard manifest
+    const noScripts = { HARNESS: [...INJECTED.INSTRUCTIONS, /^\.githooks\//] };
+    assert.equal(at(noScripts, 'trivial', [ns('scripts/retro.mjs', 1, 0)]).decision, 'skip', `${kind} a harness-free script still skips`);
+    reviewedAsSmall([ns('scripts/run-gates.sh', 1, 1)], 'scripts/run-gates.sh', 'a two-line gate edit outside HARNESS', noScripts);
+    reviewedAsSmall([ns('package.json', 1, 1)], 'package.json', 'a manifest bound as a guard', { GUARDS: [...INJECTED.GUARDS, /^package\.json$/] });
+    // no reviewed path: docs alone, or nothing, route exactly as tier small, never as the trivial skip
+    for (const files of [[], [ns('docs/a.md', 1, 0)]]) {
+      const [t, s] = [trivial(files), asSmall(files)];
+      assert.deepEqual([t.decision, t.reviewers, t.reason], [s.decision, s.reviewers, s.reason], `${kind} ${files.length} docs`);
+      assert.doesNotMatch(t.reason, /^trivial: /, `${kind} no reviewed path`);
+    }
+    // still trivial: a bump whose every path adds a line, one cold file that adds one
+    const bump = trivial([ns('package.json', 1, 1), ns('package-lock.json', 3, 2)]);
+    assert.deepEqual([bump.decision, bump.reviewers, bump.reason], ['skip', [], 'trivial: 2 manifest/lockfile path(s), no review'], kind);
+    const one = trivial([ns('src/x.js', 1, 1)]);
+    assert.deepEqual([one.decision, one.reviewers, one.reason], ['skip', [], 'trivial: one production file, 2 lines, no review'], kind);
+  }
+});
+
 test('landing 9: an AGENTS.md edit outside the harness markers is not a guard; inside a block it is', () => {
   const AG = ['# Project', 'Our own text.', '<!-- harness:begin rules -->', 'Rule one.', '<!-- harness:end rules -->', '', '  <!-- harness:begin policy -->  ', 'Stakes: production: live', '<!-- harness:end policy -->', ''].join('\n');
   assert.deepEqual(harnessBlocks(AG), [{ id: 'rules', text: 'Rule one.' }, { id: 'policy', text: 'Stakes: production: live' }]);

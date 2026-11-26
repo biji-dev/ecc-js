@@ -17,7 +17,7 @@ const CORE_REL = path.join('lib', 'review-gate-core.mjs');
 const WRAPPER_REL = 'review-gate.mjs';
 
 // The number of tests in the shipped suite. Adding or removing a test changes this on purpose.
-const EXPECTED_TESTS = 111;
+const EXPECTED_TESTS = 112;
 
 let passed = 0;
 let failed = 0;
@@ -209,7 +209,7 @@ test('a bound TRIVIAL is the trivial tier\'s list: a bound lockfile skips, an un
   const url = JSON.stringify(pathToFileURL(path.join(SCRIPTS, CORE_REL)).href);
   const code = `import { decide } from ${url};
 const run = (files) => decide({ files, kind: 'slice', tier: 'trivial', writer: 'claude' }).reason;
-console.log(JSON.stringify([run([{ path: 'shop/ledger.lock', lines: 80 }]), run([{ path: 'package.json', lines: 2 }, { path: 'package-lock.json', lines: 80 }])]));`;
+console.log(JSON.stringify([run([{ path: 'shop/ledger.lock', lines: 80, added: 40, deleted: 40 }]), run([{ path: 'package.json', lines: 2 }, { path: 'package-lock.json', lines: 80 }])]));`;
   const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env: hermeticEnv({ HARNESS_BINDINGS: file }) });
   assert.strictEqual(res.status, 0, res.stderr);
   const [bound, unbound] = JSON.parse(res.stdout);
@@ -473,10 +473,11 @@ test('mutant: production none keeping the P3 batch', () => {
   mutantRun("return none ? out('skip', [], NO_P3_BATCH) : out('p3-batch', [], P3_BATCH);\n  }", "return out('p3-batch', [], P3_BATCH);\n  }");
 });
 
-// ---- the CLI in a temp repo, under CRITICAL bound as an install binds it (CLI_BINDINGS, through HARNESS_BINDINGS)
+// ---- the CLI in a temp repo, under CRITICAL bound as an install binds it: a decision reads CLI_BINDINGS
+// through HARNESS_BINDINGS, a landing the same values from the base commit's .agents/harness.json
 
 let cliBindings = null;
-/** The harness.json the CLI cases read through HARNESS_BINDINGS: CRITICAL as REBOUND_CRITICAL. */
+/** The harness.json the CLI's decisions read through HARNESS_BINDINGS: CRITICAL as REBOUND_CRITICAL. */
 const CLI_BINDINGS = () => (cliBindings ??= bindingsFile(CRITICAL_ONLY));
 
 /**
@@ -535,6 +536,7 @@ function cliRepo(mutations = []) {
       cwd,
       encoding: 'utf8',
       env: gateEnv({ HARNESS_HOST: 'claude', HARNESS_BINDINGS: CLI_BINDINGS(), ...env }),
+      timeout: 60_000,
     });
   const gateWith = (env, ...args) => gateIn(repo, env, ...args);
   const gate = (...args) => gateWith({}, ...args);
@@ -542,6 +544,8 @@ function cliRepo(mutations = []) {
   // the ledgers are run records, never part of a unit
   write('.gitignore', '.codex-runs/\n.claude-runs/\n');
   write('README.md', 'x\n');
+  // a landing judges with the base commit's bindings, whatever HARNESS_BINDINGS names
+  write('.agents/harness.json', `${JSON.stringify(CRITICAL_ONLY)}\n`);
   commit('base');
   return { repo, git, write, commit, gate, gateWith, gateIn };
 }
@@ -974,9 +978,171 @@ test('--landing: the base commit\'s bindings judge it, from outside the reposito
 
 test('mutant: the landing judging with the cwd\'s bindings again, so the base\'s critical paths are not read', () => {
   assert.throws(
-    () => landingBaseBindingsCases([[WRAPPER_REL, 'const matchers = baseMatchers(top, base);', 'const matchers = { critical: CRITICAL, guards: GUARDS, problems: [] };']]),
+    () => landingBaseBindingsCases([[WRAPPER_REL, 'process.env.HARNESS_BINDINGS = copy;', '']]),
     /the base binds src\/core\/ critical/
   );
+});
+
+/**
+ * The caller's HARNESS_BINDINGS and HARNESS_BINDINGS_REF never change a landing, and every binding it
+ * uses is the base commit's (F-1, F-2, F-3): the base binds src/core/ critical and the branch edits
+ * src/core/x.js; a base with no bindings file keeps every template default, and a working-tree file
+ * never stands in for it; a base file that does not parse is exit 2 whatever HARNESS_BINDINGS names.
+ * Throws on the first verdict that differs.
+ */
+function landingCallerBindingsCases(mutations = []) {
+  const CORE_X = 'src/core/x.js';
+  const LOOSE = { schema: 1, paths: { critical: [] }, bindings: { 'review-gate-core': { NON_PRODUCTION: [{ re: '.' }] } } };
+  let r = cliRepo(mutations);
+  r.write('.agents/harness.json', `${JSON.stringify({ schema: 1, paths: { critical: ['^src/core/'] } })}\n`);
+  r.write(CORE_X, 'a\n');
+  r.commit('bindings');
+  // a commit that binds nothing critical, for a caller's HARNESS_BINDINGS_REF to name
+  r.git('checkout', '-q', '-b', 'loose');
+  r.write('.agents/harness.json', `${JSON.stringify(LOOSE)}\n`);
+  r.commit('loose');
+  r.git('checkout', '-q', '-b', 'feat', 'main');
+  r.write(CORE_X, 'b\n');
+  r.commit('work');
+  let result = r.git('rev-parse', 'feat^{tree}');
+  const reReview = `Landing: ${result.slice(0, 12)} RE-REVIEW \u2014 ${RE_REVIEW(r.git('rev-parse', 'main'), result, [CORE_X])}\n`;
+  const loose = bindingsFile({ schema: 1, paths: { critical: [] } });
+  let res;
+  // 1. HARNESS_BINDINGS unset, off, or a file that binds no critical path; a HARNESS_BINDINGS_REF the caller names
+  for (const [why, env] of [
+    ['HARNESS_BINDINGS unset', { HARNESS_BINDINGS: undefined }],
+    ['HARNESS_BINDINGS off', { HARNESS_BINDINGS: 'off' }],
+    ['HARNESS_BINDINGS a file binding critical []', { HARNESS_BINDINGS: loose }],
+    ['HARNESS_BINDINGS_REF naming a loose commit', { HARNESS_BINDINGS: undefined, HARNESS_BINDINGS_REF: 'loose' }],
+  ]) {
+    res = r.gateWith(env, '--landing', 'feat', '--base', 'main');
+    assert.strictEqual(res.stdout, reReview, why);
+    assert.strictEqual(res.status, 1, `${why}: ${res.stderr}`);
+  }
+  // 3. an uncommitted working-tree file that makes every path non-production: still the base's classes
+  r.write('.agents/harness.json', `${JSON.stringify({ ...LOOSE, paths: { critical: ['^src/core/'] } })}\n`);
+  res = r.gateWith({ HARNESS_BINDINGS: undefined }, '--landing', 'feat', '--base', 'main');
+  assert.strictEqual(res.stdout, reReview, 'a working-tree NON_PRODUCTION matching every path');
+  assert.strictEqual(res.status, 1, res.stderr);
+  r.git('checkout', '--', '.agents/harness.json');
+
+  // 2. a base with no bindings file: the template's GUARDS, never an untracked working-tree file's
+  r = cliRepo(mutations);
+  r.git('rm', '-q', '.agents/harness.json');
+  r.write('scripts/run-gates.sh', 'echo old\n');
+  r.commit('no bindings');
+  r.git('checkout', '-q', '-b', 'gate');
+  r.write('scripts/run-gates.sh', 'echo new\n');
+  r.commit('gate edit');
+  result = r.git('rev-parse', 'gate^{tree}');
+  const none = GUARD_LINE(result, 'scripts/run-gates.sh');
+  for (const [why, value] of [['unset', undefined], ['off', 'off']]) {
+    res = r.gateWith({ HARNESS_BINDINGS: value }, '--landing', 'gate', '--base', 'main');
+    assert.strictEqual(res.stdout, none, `no base bindings, HARNESS_BINDINGS ${why}`);
+    assert.strictEqual(res.status, 1, res.stderr);
+  }
+  r.write('.agents/harness.json', `${JSON.stringify({ schema: 1, bindings: { 'review-gate-core': { GUARDS: [] } } })}\n`);
+  res = r.gateWith({ HARNESS_BINDINGS: undefined }, '--landing', 'gate', '--base', 'main');
+  assert.strictEqual(res.stdout, none, 'an untracked working-tree file binding GUARDS []');
+  assert.strictEqual(res.status, 1, res.stderr);
+  fs.rmSync(path.join(r.repo, '.agents', 'harness.json'));
+
+  // 4. a base whose bindings file does not parse: exit 2, whatever HARNESS_BINDINGS names
+  r.git('checkout', '-q', 'main');
+  r.write('.agents/harness.json', '{ not json\n');
+  r.commit('broken');
+  r.git('checkout', '-q', '-b', 'later');
+  r.write('scripts/run-gates.sh', 'echo later\n');
+  r.commit('more');
+  for (const [why, value] of [['off', 'off'], ['a readable file', loose]]) {
+    res = r.gateWith({ HARNESS_BINDINGS: value }, '--landing', 'later', '--base', 'main');
+    assert.strictEqual(res.status, 2, `unreadable base bindings, HARNESS_BINDINGS ${why}: ${res.stdout}${res.stderr}`);
+    assert.strictEqual(res.stdout, '');
+    assert.match(res.stderr, /^review-gate: --landing cannot read the bindings at --base main: [0-9a-f]{40}:\.agents\/harness\.json: [^\n]+\n$/, `HARNESS_BINDINGS ${why}`);
+  }
+}
+
+test('--landing: the caller\'s HARNESS_BINDINGS never changes it, and every binding it uses is the base commit\'s', () => {
+  landingCallerBindingsCases();
+});
+
+test('mutant: the caller\'s HARNESS_BINDINGS kept for a landing, so =off or a loose file passes an unread critical edit', () => {
+  assert.throws(() => landingCallerBindingsCases([[WRAPPER_REL, "process.env.HARNESS_BINDINGS = 'off';", '']]), /an untracked working-tree file binding GUARDS \[\]/);
+});
+
+/**
+ * The gate reads the base's .agents/harness.json with its own git (FX1 round 2): 5. a replace ref that
+ * swaps the base's bindings blob for one binding no critical path never loosens the landing; 6. a base
+ * whose bindings file is a symlink is exit 2, never read through the link nor taken as the defaults
+ * (a link whose text parses as bindings would otherwise bind every default). Throws on the first that differs.
+ */
+function landingBaseFileCases(mutations = []) {
+  const CORE_X = 'src/core/x.js';
+  const LOOSE_TEXT = `${JSON.stringify({ schema: 1, paths: { critical: [] } })}\n`;
+  // 5. a replace ref for the base's bindings blob
+  let r = cliRepo(mutations);
+  r.write('.agents/harness.json', `${JSON.stringify({ schema: 1, paths: { critical: ['^src/core/'] } })}\n`);
+  r.write(CORE_X, 'a\n');
+  r.commit('bindings');
+  r.write('loose.json', LOOSE_TEXT);
+  const looseBlob = r.git('hash-object', '-w', 'loose.json');
+  fs.rmSync(path.join(r.repo, 'loose.json'));
+  r.git('replace', r.git('rev-parse', 'main:.agents/harness.json'), looseBlob);
+  r.git('checkout', '-q', '-b', 'feat');
+  r.write(CORE_X, 'b\n');
+  r.commit('work');
+  const result = r.git('rev-parse', 'feat^{tree}');
+  let res = r.gateWith({ HARNESS_BINDINGS: undefined }, '--landing', 'feat', '--base', 'main');
+  assert.strictEqual(res.stdout, `Landing: ${result.slice(0, 12)} RE-REVIEW \u2014 ${RE_REVIEW(r.git('rev-parse', 'main'), result, [CORE_X])}\n`, `a replace ref for the base's bindings blob: ${res.stderr}`);
+  assert.strictEqual(res.status, 1, res.stderr);
+
+  // 6. a base whose bindings file is a symlink to a file binding critical []; the second link's text
+  // `{"schema":1}` parses as bindings of its own, which binds every default when read as the file
+  for (const target of ['loose.json', '{"schema":1}']) {
+    r = cliRepo(mutations);
+    r.write(CORE_X, 'a\n');
+    r.write(`.agents/${target}`, LOOSE_TEXT);
+    fs.rmSync(path.join(r.repo, '.agents', 'harness.json'));
+    fs.symlinkSync(target, path.join(r.repo, '.agents', 'harness.json'));
+    r.commit('linked bindings');
+    r.git('checkout', '-q', '-b', 'feat');
+    r.write(CORE_X, 'b\n');
+    r.commit('work');
+    res = r.gateWith({ HARNESS_BINDINGS: undefined }, '--landing', 'feat', '--base', 'main');
+    assert.strictEqual(res.status, 2, `a symlinked base bindings file (-> ${target}): ${res.stdout}${res.stderr}`);
+    assert.strictEqual(res.stdout, '');
+    assert.match(
+      res.stderr,
+      /^review-gate: --landing cannot read the bindings at --base main: [0-9a-f]{40}:\.agents\/harness\.json: \.agents\/harness\.json is not a regular file \(mode 120000, blob\)\n$/,
+      `a symlinked base bindings file (-> ${target})`
+    );
+  }
+}
+
+test('--landing: the gate reads the base\'s bindings file with its own git; a replace ref or a symlink never loosens it', () => {
+  landingBaseFileCases();
+});
+
+test('mutant: the base\'s bindings blob read without the gate\'s git env, so a replace ref serves a looser file', () => {
+  assert.throws(
+    () =>
+      landingBaseFileCases([
+        [WRAPPER_REL, "const text = git(top, 'cat-file', 'blob', m[3]);", "const text = execFileSync('git', ['cat-file', 'blob', m[3]], { cwd: top, encoding: 'utf8' });"],
+      ]),
+    /a replace ref for the base's bindings blob/
+  );
+});
+
+test('mutant: the trivial tier skipping a guard again, so a two-line gate edit outside HARNESS owes no review', () => {
+  mutantRun('const adds = (x) => !isGuard(x.path) && x.added >= 1;', 'const adds = (x) => x.added >= 1;');
+});
+
+test('mutant: the trivial tier skipping a file that adds no line again, so a deletion owes no review', () => {
+  mutantRun('const adds = (x) => !isGuard(x.path) && x.added >= 1;', 'const adds = (x) => !isGuard(x.path);');
+});
+
+test('mutant: the trivial tier skipping a harness-lane path again', () => {
+  mutantRun('!isInstruction(one.path) && !isHarness(one.path) && ', '!isInstruction(one.path) && ');
 });
 
 test('harness review-gate runs the template script and passes its exit code through', () => {

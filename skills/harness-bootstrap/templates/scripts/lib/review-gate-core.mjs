@@ -56,8 +56,9 @@
 // V14: TWO FIX ROUNDS, THEN THE CUT. A product fix round 3 or later that fixed a P1 or P0, cold or
 // critical, whoever wrote it, is `cut`: the open area goes behind a flag or out of the diff and what
 // is green lands. The one redesign belongs to the tripwire (harness-bootstrap's reference/rules.md
-// section 2), never to a round count. A dependency bump or a one-file, two-line change is the trivial tier. `.agents/harness.json`
-// is always a guard, and the landing check judges with the base commit's bindings, never the branch's.
+// section 2), never to a round count. A dependency bump or a one-file, two-line change is the trivial tier,
+// never a guard, an instruction file, a harness path, a binary or a deletion. `.agents/harness.json` is
+// always a guard, and the landing check judges with every binding as the base commit binds it, never the branch's.
 
 import { HOSTS } from './harness-host-core.mjs';
 import { b } from './bindings.mjs';
@@ -413,10 +414,12 @@ export function roundBelowLedger(round, recorded, file = "the unit's state file"
  *               silent-failure hunter; a fix on critical code is re-read by the cross-family
  *               reviewer where live would name the Opus code-reviewer. A slice is the same at both.
  *               null is unbound: routed as live, and said so in notChecked.
- * tier 'trivial': a slice or unit whose reviewed paths are all TRIVIAL manifests and lockfiles, none
- *               critical, or one production file of at most 2 lines, neither critical nor a test, is
- *               'skip'; any other is the tier small decision, its reason prefixed
- *               `not trivial (<path>): reviewed as small; `. A fix at tier trivial routes as small.
+ * tier 'trivial': a slice or unit whose reviewed paths (at least one) are all TRIVIAL manifests and
+ *               lockfiles, none critical, a guard or binary, each adding a line, or one production file
+ *               of at most 2 lines adding one, neither critical, a test, a guard, an instruction file,
+ *               a HARNESS path nor binary, is 'skip'; any other is the tier small decision, its reason
+ *               prefixed `not trivial (<path>): reviewed as small; ` (`no reviewed path` for none).
+ *               A fix, and docs only, at tier trivial route as small.
  * A diff of tests alone with no line deleted and no binary (assertions only added) routes as cold,
  * even under a critical path; `critical` still lists those paths.
  * decision: 'skip' | 'defer' | 'required' | 'second-family' | 'review' | 'p3-batch' |
@@ -494,13 +497,20 @@ export function decide({ files, kind, tier = 'full', writer, maxFixed = null, ro
     // docs only, route exactly as tier small
     const small = () => ({ ...decide({ files, kind, tier: 'small', writer, maxFixed, round, stakes, ledgerRound }), tier });
     if (kind === 'fix' || docsOnly) return small();
+    // a reviewer reads these whatever their size: a guard (GUARDS, .agents/harness.json), and a file
+    // that adds no line -- a deletion (under --no-renames, a rename's old side too), or a record
+    // without counts, which is never assumed to add one. The records carry no status, so `added` decides
+    const adds = (x) => !isGuard(x.path) && x.added >= 1;
     const manifest = (x) => isTrivial(x.path) && !isCritical(x.path);
-    if (reviewed.every(manifest)) return out('skip', [], `trivial: ${reviewed.length} manifest/lockfile path(s), no review`);
+    const bump = (x) => manifest(x) && adds(x) && !x.binary;
+    if (reviewed.length > 0 && reviewed.every(bump)) return out('skip', [], `trivial: ${reviewed.length} manifest/lockfile path(s), no review`);
     const [one] = reviewed;
-    if (reviewed.length === 1 && isProduction(one.path) && !isTest(one.path) && !isCritical(one.path) && !one.binary && one.lines <= 2)
+    // one tiny production file outside the harness: an instruction file or a harness-lane path (HARNESS) is read
+    if (reviewed.length === 1 && isProduction(one.path) && !isTest(one.path) && !isCritical(one.path) && !isInstruction(one.path) && !isHarness(one.path) && adds(one) && !one.binary && one.lines <= 2)
       return out('skip', [], `trivial: one production file, ${one.lines} lines, no review`);
     const asSmall = small();
-    return { ...asSmall, reason: `not trivial (${reviewed.find((x) => !manifest(x)).path}): reviewed as small; ${asSmall.reason}` };
+    const first = reviewed.find((x) => !bump(x));
+    return { ...asSmall, reason: `not trivial (${first ? first.path : 'no reviewed path'}): reviewed as small; ${asSmall.reason}` };
   }
 
   if (kind === 'slice') {

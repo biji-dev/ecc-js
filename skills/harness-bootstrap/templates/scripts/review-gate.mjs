@@ -19,9 +19,10 @@
  *                  after its last fix group); --max-fixed is the highest severity it fixed (required),
  *                  --round counts fix rounds on this area (1, 2, 3 ...); two fix rounds, then the
  *                  cut: a round 3 or later that fixed a P1 or P0 cuts the open area
- *   --tier trivial a dependency bump (manifests and lockfiles alone, TRIVIAL) or one production
- *                  file of at most 2 lines, none critical, is skipped; anything else is reviewed
- *                  as --tier small and says so
+ *   --tier trivial a dependency bump (manifests and lockfiles alone, TRIVIAL, each adding a line) or
+ *                  one production file of at most 2 lines adding one, none critical, a guard, an
+ *                  instruction file, a harness path or binary, is skipped; anything else is
+ *                  reviewed as --tier small and says so
  *   --state <file> with --kind fix: the unit's state file. Its ## Ledger rows `8 fix r<N>` name the
  *                  highest round already run, and a lower --round is exit 2: rounds never restart.
  *                  A file with no ## Ledger section is exit 2 too (it is no unit's state file).
@@ -51,8 +52,11 @@
  *                  ledger rows recorded. A changed guard, gate or reviewed harness block is the
  *                  owner's to merge; a critical path no review read is RE-REVIEW from --base. It
  *                  takes only --base, --trust and --json; a decision option beside it is a usage error.
- *                  It judges with CRITICAL and GUARDS as --base binds them (its .agents/harness.json,
- *                  else the core's values), never the branch's; bindings it cannot read are exit 2
+ *                  It judges with every binding as --base binds it (its .agents/harness.json, read
+ *                  by the gate's own git with no replace refs and no grafts, else every template
+ *                  default), never the branch's or the working tree's; the caller's HARNESS_BINDINGS
+ *                  and HARNESS_BINDINGS_REF never change a landing. A bindings file it cannot read at
+ *                  --base (not a regular file, or one that does not parse) is exit 2, never the defaults
  *
  * Prints exactly one line (`--json`: the result object, with `host` and `role` -- the --writer given):
  *   review-gate: <decision> — <reason> → <reviewers joined by ' + ' or 'none'> [<n> production files, <n> lines; stakes <none|live>; not checked: ...]
@@ -65,33 +69,13 @@
  * Read-only in both modes: it never writes into the repository.
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { join, posix } from 'node:path';
-import { detectHost } from './lib/harness-host-core.mjs';
-import { bindingErrors, bindingFrom, loadBindings } from './lib/bindings.mjs';
-import {
-  CRITICAL,
-  DEFAULT_CRITICAL,
-  DEFAULT_GUARDS,
-  GUARDS,
-  blocksDiffer,
-  decide,
-  formatLanding,
-  formatLine,
-  holdsBlocks,
-  isGuardWith,
-  isLandingCriticalWith,
-  landing,
-  ledgerFixRound,
-  parseArgs,
-  parseNumstat,
-  qualifyingRows,
-  readStakes,
-  roundBelowLedger,
-  writerRole,
-} from './lib/review-gate-core.mjs';
-import { CLAUDE_LEDGER_DIR, LEDGER_DIR, defaultLedger } from './lib/run-sources.mjs';
+// bindings.mjs reads no binding when it is imported. Every module that calls b() at import
+// (review-gate-core, harness-host-core, run-sources and what it imports) loads below, once a landing
+// has bound them to --base.
+import { bindingErrors } from './lib/bindings.mjs';
 
 const USAGE = [
   'usage: review-gate.mjs --base <sha> --kind slice|unit|fix --writer main|bounded|second|mixed (on Claude Code also claude|sonnet|codex) [--host claude|codex|zcode|kimi] [--head <ref>] [--tier small|full|harness|trivial] [--max-fixed P0|P1|P2|P3] [--round N] [--state <state file>] [--stakes none|live] [--json]',
@@ -115,11 +99,86 @@ const git = (cwd, ...a) =>
 
 const gitFailure = (e) => `git failed: ${String(e.stderr || e.message).trim().split('\n')[0]}`;
 
-// Options are parsed before anything else, so `--help` is help only as an option of its own:
-// `--landing --help` is a usage error, never the usage text and exit 0.
+const BINDINGS_FILE = '.agents/harness.json';
+// what bindToBase could not read at --base (the landing is exit 2), and the copy it wrote
+let baseBindingsProblem = null;
+let baseBindingsCopy = null;
+
+/**
+ * --landing judges with every binding as --base binds it, never the branch's, the working tree's or
+ * the caller's (C3; S3 review F-1, F-2, F-3): before any module that calls b() at import loads, the
+ * caller's HARNESS_BINDINGS and HARNESS_BINDINGS_REF go and HARNESS_BINDINGS names the base's file.
+ * The gate reads that file itself, through its own git (no replace refs, no grafts): `ls-tree` lists
+ * .agents/harness.json at the base commit, and a regular file's blob is copied into a fresh 0600 file
+ * that bindings.mjs then reads (removed on exit). A base with no such entry binds every default
+ * (HARNESS_BINDINGS=off). Any other entry (a symlink, a tree, a submodule) or a git or write failure
+ * is a problem, and the landing is exit 2: never a fallback to the defaults. Only --landing and the
+ * last --base are read here, as parseArgs reads them (a value never starts with --, so these two tokens
+ * are always options on a line that parses); parseArgs still judges the whole line once the core has
+ * loaded. A --base that names no commit binds every default: the landing refuses it below anyway.
+ */
+function bindToBase(argv) {
+  delete process.env.HARNESS_BINDINGS_REF;
+  // the caller's HARNESS_BINDINGS goes; until the base's own file is in hand, nothing else is read
+  process.env.HARNESS_BINDINGS = 'off';
+  const at = argv.lastIndexOf('--base');
+  const rev = at >= 0 ? argv[at + 1] : undefined;
+  if (rev === undefined || rev.startsWith('-')) return;
+  let top;
+  let base;
+  try {
+    top = git(process.cwd(), 'rev-parse', '--show-toplevel').trim();
+    base = commitOf(top, rev);
+  } catch {
+    return; // no repository, or no commit: the landing says so with its own message
+  }
+  try {
+    const entries = git(top, '--literal-pathspecs', 'ls-tree', '-z', '--full-tree', base, '--', BINDINGS_FILE).split('\0').filter(Boolean);
+    if (entries.length === 0) return; // the base has no bindings file: every default
+    const m = /^(\d{6}) (\S+) ([0-9a-f]{40,64})\t([\s\S]*)$/.exec(entries[0]);
+    if (entries.length !== 1 || !m || m[4] !== BINDINGS_FILE) throw new Error(`git ls-tree listed ${entries.length} odd entr(ies) for ${BINDINGS_FILE}`);
+    if (m[2] !== 'blob' || (m[1] !== '100644' && m[1] !== '100755')) throw new Error(`${BINDINGS_FILE} is not a regular file (mode ${m[1]}, ${m[2]})`);
+    const text = git(top, 'cat-file', 'blob', m[3]);
+    const dir = mkdtempSync(join(os.tmpdir(), 'review-gate-'));
+    process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+    const copy = join(dir, 'harness.json');
+    writeFileSync(copy, text, { mode: 0o600, flag: 'wx' });
+    baseBindingsCopy = { file: copy, label: `${base}:${BINDINGS_FILE}` };
+    process.env.HARNESS_BINDINGS = copy;
+  } catch (e) {
+    baseBindingsProblem = `${base}:${BINDINGS_FILE}: ${e.stderr ? gitFailure(e) : e.message}`;
+  }
+}
+
+const argv = process.argv.slice(2);
+if (argv.includes('--landing')) bindToBase(argv);
+const { detectHost } = await import('./lib/harness-host-core.mjs');
+const {
+  CRITICAL,
+  GUARDS,
+  blocksDiffer,
+  decide,
+  formatLanding,
+  formatLine,
+  holdsBlocks,
+  isGuardWith,
+  isLandingCriticalWith,
+  landing,
+  ledgerFixRound,
+  parseArgs,
+  parseNumstat,
+  qualifyingRows,
+  readStakes,
+  roundBelowLedger,
+  writerRole,
+} = await import('./lib/review-gate-core.mjs');
+const { CLAUDE_LEDGER_DIR, LEDGER_DIR, defaultLedger } = await import('./lib/run-sources.mjs');
+
+// Options are parsed before anything else but the landing's binding, so `--help` is help only as an
+// option of its own: `--landing --help` is a usage error, never the usage text and exit 0.
 let args;
 try {
-  args = parseArgs(process.argv.slice(2));
+  args = parseArgs(argv);
 } catch (e) {
   fail(e.message, true);
 }
@@ -250,19 +309,17 @@ function linkedBlocks(top, base, result) {
 }
 
 /**
- * CRITICAL and GUARDS as the base commit binds them: its .agents/harness.json read through git, never
- * the working tree's, so a branch never loosens its own landing (C3). A base with no bindings file
- * keeps the core's values (a v13 install, or a copy whose lines were rebound by text). `problems`
- * lists what could not be read: the landing refuses rather than judge on defaults it fell back to.
+ * CRITICAL and GUARDS as the base commit binds them: the core's own, which bindToBase bound to --base
+ * before the core loaded, as it bound every other binding the landing reads. A base with no bindings
+ * file keeps every template default (a v13 install, or a copy whose lines were rebound by text).
+ * `problems` lists the base's file when bindToBase could not read it, and every binding that could not
+ * be read, named as `<base>:.agents/harness.json` rather than the copy: the landing refuses rather than
+ * judge on defaults it fell back to.
  */
-function baseMatchers(top, base) {
-  const before = bindingErrors().length;
-  const loaded = loadBindings({ cwd: top, ref: base });
-  const data = loaded.data;
-  const critical = data ? bindingFrom(data, 'review-gate-core', 'CRITICAL', [...DEFAULT_CRITICAL]) : CRITICAL;
-  const guards = data ? bindingFrom(data, 'review-gate-core', 'GUARDS', [...DEFAULT_GUARDS]) : GUARDS;
-  const problems = [...new Set([...loaded.errors, ...bindingErrors().slice(before)])];
-  return { critical, guards, problems };
+function baseMatchers() {
+  const named = (p) => (baseBindingsCopy ? p.split(baseBindingsCopy.file).join(baseBindingsCopy.label) : p);
+  const problems = [...(baseBindingsProblem ? [baseBindingsProblem] : []), ...bindingErrors().map(named)];
+  return { critical: CRITICAL, guards: GUARDS, problems: [...new Set(problems)] };
 }
 
 /** The landing check (C8.3): prints its line and exits 0 PASS, 1 RE-REVIEW or NONE. */
@@ -283,7 +340,7 @@ function runLanding() {
     const top = git(process.cwd(), 'rev-parse', '--show-toplevel').trim();
     const base = commitOf(top, args.base);
     // the gate judges with the base commit's bindings; ones it could not read are no judgement
-    const matchers = baseMatchers(top, base);
+    const matchers = baseMatchers();
     if (matchers.problems.length) fail(`--landing cannot read the bindings at --base ${args.base}: ${matchers.problems.join('; ').replace(/\n/g, ' ')}`, false);
     const result = treeOf(top, args.landing);
     const trust = (args.trust ?? []).map((t) => commitOf(top, t));

@@ -21,6 +21,8 @@ import {
 import { recordCreated, restoreSnapshot, takeSnapshot } from './snapshot.mjs';
 
 export const HARNESS_JSON = '.agents/harness.json';
+// DEC-60: the --accept file replay held in force, copied into the repository for review
+export const ACCEPT_COPY = '.agents/harness/migrate-accept.json';
 const HOOKS_DIR = '.githooks';
 const KEEP_DIRS = new Set([HOOKS_DIR, '.agents']);
 const KIND = { '.claude/settings.json': 'claude', '.codex/hooks.json': 'codex', '.zcode/config.json': 'zcode' };
@@ -149,16 +151,18 @@ async function runCheck(c, ctx) {
   const lines = raw.length
     ? raw.map((l) => (/^MIGRATE /.test(l) ? one(l) : `MIGRATE ${c.name} ${status} ${one(l)}`))
     : [`MIGRATE ${c.name} ${status}${r && r.status === status ? '' : ` unknown status ${one(JSON.stringify(r && r.status))}`}`];
-  return { status, lines };
+  // replay's verdict on an --accept file (run.mjs replaySummary), kept for the copy after the checks
+  return r && r.accept && typeof r.accept === 'object' ? { status, lines, accept: r.accept } : { status, lines };
 }
 
 /**
  * Applies a ready migrate plan to the repository at `top`.
  * plan = {manifest, bindings, files, ready}; checks and afterChecks = [{name, run({top, oldDir})}];
- * writeStubs({top}) -> {lines, created}. -> {code, lines, snapshotDir}
+ * writeStubs({top}) -> {lines, created}. acceptFile (an absolute path or null) is replay's --accept file: when
+ * a check's result carries accept.given, it is copied to ACCEPT_COPY if in force (DEC-60). -> {code, lines, snapshotDir}
  */
 export async function applyMigration({
-  top, harnessHome, project, plan, now = new Date(), writeStubs, checks = [], afterChecks = [], runtimeDir = null,
+  top, harnessHome, project, plan, now = new Date(), writeStubs, checks = [], afterChecks = [], runtimeDir = null, acceptFile = null,
 } = {}) {
   const lines = [];
   const blocked = (why, snapshotDir = null) => {
@@ -224,6 +228,7 @@ export async function applyMigration({
     MANIFEST_PATH, ...provided, ...deletedTests, ...ownHooks.filter((h) => !h.carry).map((h) => h.path),
     ...ownHooks.filter((h) => h.movesTo && !h.carry).map((h) => h.movesTo),
     ...removeFiles, '.gitignore', ...grantFiles.keys(), HARNESS_JSON,
+    ...(acceptFile !== null ? [ACCEPT_COPY] : []),
   ];
   let snap;
   try {
@@ -240,6 +245,7 @@ export async function applyMigration({
     return recordCreated(dir, paths);
   };
   let setHooksPath = false;
+  let accepted = []; // the REPLAY DIFF lines an --accept file in force accepted, for the checklist
 
   const undo = (why) => {
     const r = restoreSnapshot({ dir, top });
@@ -264,6 +270,7 @@ export async function applyMigration({
 
     // 4. checks: DIFF or FAIL restores
     const oldDir = join(dir, 'old');
+    let verdict = null;
     for (const c of list(checks)) {
       const r = await runCheck(c, { top, oldDir });
       lines.push(...r.lines);
@@ -271,6 +278,21 @@ export async function applyMigration({
         const res = restoreSnapshot({ dir, top });
         lines.push(...res.lines);
         return blocked(c.name, dir);
+      }
+      if (r.accept && r.accept.given) verdict = r.accept;
+    }
+
+    // 4b. DEC-60: the --accept file replay held in force is copied byte for byte (a created path, or a
+    // snapshot file when one was there), so the repository keeps what was accepted
+    if (acceptFile !== null && verdict !== null) {
+      if (verdict.inForce) {
+        const bytes = readFileSync(acceptFile);
+        if (!inSnap.has(ACCEPT_COPY)) created([ACCEPT_COPY]);
+        writeAtomic(abs(top, ACCEPT_COPY), bytes, 0o644);
+        accepted = list(verdict.accepted);
+        lines.push(`MIGRATE accept OK copied ${one(acceptFile)} to ${ACCEPT_COPY} (${accepted.length} accepted)`);
+      } else {
+        lines.push(`MIGRATE accept SKIP not in force (${one(verdict.why)})`);
       }
     }
 
@@ -456,7 +478,7 @@ export async function applyMigration({
   }
 
   // 13. the judgment-half checklist
-  lines.push(...checklist({ plan, top, snapshotDir: dir, runtimeDir: runtimeDir || join(harnessHome, 'runtime', 'current') }));
+  lines.push(...checklist({ plan, top, snapshotDir: dir, runtimeDir: runtimeDir || join(harnessHome, 'runtime', 'current'), accepted }));
   lines.push('MIGRATE READY');
   return { code: 0, lines, snapshotDir: dir };
 }

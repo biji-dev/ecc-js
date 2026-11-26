@@ -45,9 +45,10 @@ export const lineCount = (text) => (text === '' ? 0 : text.replace(/\n$/, '').sp
 
 /**
  * The checklist lines for the session's judgment half, in DEC-3's order. `plan` is the apply plan
- * ({bindings, files, ...}), `snapshotDir` the snapshot (holding `old/`), `runtimeDir` the runtime copy.
+ * ({bindings, files, ...}), `snapshotDir` the snapshot (holding `old/`), `runtimeDir` the runtime copy,
+ * `accepted` the REPLAY DIFF lines an --accept file in force accepted (DEC-60), without ` ACCEPTED`.
  */
-export function checklist({ plan, top, snapshotDir, runtimeDir } = {}) {
+export function checklist({ plan, top, snapshotDir, runtimeDir, accepted = [] } = {}) {
   const b = (plan && plan.bindings) || {};
   const lines = [];
   const item = (text) => lines.push(`MIGRATE checklist ${one(text)}`);
@@ -101,6 +102,9 @@ export function checklist({ plan, top, snapshotDir, runtimeDir } = {}) {
   for (const x of list(b.retired)) {
     const names = [...Object.keys(x.values || {}), ...list(x.functions)];
     item(`retired ${x.path} template ${x.template}: nothing carried${names.length ? `: ${names.join(', ')}` : ''}`);
+  }
+  for (const d of list(accepted)) {
+    item(`accepted ${d}: re-create it as a binding or project rule, or let v14 stand; say which on the project page`);
   }
 
   if (existsSync(join(top, '.zcode', 'config.json'))) {

@@ -132,6 +132,21 @@ if (mode === 'ok') {
   out(0, ['REPLAY RELEASE twelve', 'REPLAY SAME 2']);
 } else if (mode === 'replay-release-flag') {
   out(0, ['REPLAY RELEASE v9 flag', 'REPLAY SAME 4']);
+} else if (mode === 'replay-accepted') {
+  out(0, [
+    'REPLAY DIFF m1 gates old=a new=b ACCEPTED',
+    'REPLAY DIFF m2 gates old=a new=b INTENDED template-default',
+    'REPLAY RELEASE v12 accepted 0123456789ab',
+    'REPLAY SAME 3',
+  ]);
+} else if (mode === 'replay-accepted-open') {
+  out(1, ['REPLAY DIFF m1 gates old=a new=b ACCEPTED', 'REPLAY DIFF m2 gates old=a new=c', 'REPLAY SAME 2']);
+} else if (mode === 'replay-accept-skip') {
+  out(0, ['REPLAY DIFF m1 gates old=a new=b INTENDED r1', 'REPLAY SKIP accept (core differs from the accepted one)', 'REPLAY SAME 5']);
+} else if (mode === 'replay-accept-reason') {
+  out(0, ['REPLAY SKIP accept (unreadable)', 'REPLAY SKIP gates (scripts/run-gates.sh not found)', 'REPLAY SAME 0']);
+} else if (mode === 'replay-accept-alone') {
+  out(0, ['REPLAY SKIP accept (unreadable)', 'REPLAY SAME 0']);
 } else if (mode === 'matrix-ok') {
   out(0, ['MATRIX 76/76']);
 } else if (mode === 'matrix-diff') {
@@ -361,6 +376,78 @@ async function main() {
       });
       // replay's --release <k> override: migrate never passes it, but the line reads the same
       assert.deepStrictEqual(await replay('replay-release-flag'), { status: 'OK', lines: ['MIGRATE replay OK SAME 4 INTENDED 0 RELEASE v9 flag'] });
+    });
+  });
+
+  await test('replay --accept (DEC-60): the table entry passes the file after --old; childCheck hands acceptFile to args', async () => {
+    const entry = CHECKS.find((c) => c.name === 'replay');
+    assert.deepStrictEqual(entry.args('/snap/old'), ['replay', '--old', '/snap/old']);
+    assert.deepStrictEqual(entry.args('/snap/old', { acceptFile: null }), ['replay', '--old', '/snap/old']);
+    assert.deepStrictEqual(entry.args('/snap/old', { acceptFile: '/work/accept.json' }), ['replay', '--old', '/snap/old', '--accept', '/work/accept.json']);
+    for (const c of [...CHECKS, ...AFTER_CHECKS].filter((x) => x.name !== 'replay')) {
+      assert.deepStrictEqual(c.args('/snap/old', { acceptFile: '/work/accept.json' }), c.args('/snap/old'), c.name);
+    }
+    await withRuntime('accept-args', async ({ base, dir }) => {
+      const seen = [];
+      const c = { ...fromTable(CHECKS, 'replay', 'replay-ok', dir), args: (oldDir, opts) => { seen.push([oldDir, opts]); return ['replay-ok', dir]; } };
+      await childCheck(c, { ...base, acceptFile: '/work/accept.json' });
+      await childCheck(c, base);
+      assert.deepStrictEqual(seen, [[base.oldDir, { acceptFile: '/work/accept.json' }], [base.oldDir, { acceptFile: null }]]);
+    });
+  });
+
+  await test('replay --accept: ACCEPTED lines counted apart, RELEASE accepted in the tail, inForce and the accepted lines returned', async () => {
+    await withRuntime('accepted', async ({ base, dir }) => {
+      const withAccept = { ...base, acceptFile: '/work/accept.json' };
+      const replay = (mode, b = withAccept) => childCheck(fromTable(CHECKS, 'replay', mode, dir), b);
+      assert.deepStrictEqual(await replay('replay-accepted'), {
+        status: 'OK',
+        lines: [
+          'MIGRATE replay OK SAME 3 INTENDED 1 ACCEPTED 1 RELEASE v12 accepted 0123456789ab',
+          'REPLAY DIFF m1 gates old=a new=b ACCEPTED',
+          'REPLAY DIFF m2 gates old=a new=b INTENDED template-default',
+        ],
+        accept: { given: true, inForce: true, why: 'replay named no reason', accepted: ['REPLAY DIFF m1 gates old=a new=b'] },
+      });
+      assert.deepStrictEqual(await replay('replay-accepted-open'), {
+        status: 'DIFF',
+        lines: [
+          'MIGRATE replay DIFF SAME 2 INTENDED 0 DIFF 1 ACCEPTED 1',
+          'REPLAY DIFF m2 gates old=a new=c',
+          'REPLAY DIFF m1 gates old=a new=b ACCEPTED',
+        ],
+        accept: { given: true, inForce: true, why: 'replay named no reason', accepted: ['REPLAY DIFF m1 gates old=a new=b'] },
+      });
+    });
+  });
+
+  await test('replay --accept not in force: ACCEPTED 0, the SKIP accept line a detail never counted; without --accept no ACCEPTED word', async () => {
+    await withRuntime('accept-skip', async ({ base, dir }) => {
+      const withAccept = { ...base, acceptFile: '/work/accept.json' };
+      const replay = (mode, b = withAccept) => childCheck(fromTable(CHECKS, 'replay', mode, dir), b);
+      const details = ['REPLAY SKIP accept (core differs from the accepted one)', 'REPLAY DIFF m1 gates old=a new=b INTENDED r1'];
+      assert.deepStrictEqual(await replay('replay-accept-skip'), {
+        status: 'OK',
+        lines: ['MIGRATE replay OK SAME 5 INTENDED 1 ACCEPTED 0', ...details],
+        accept: { given: true, inForce: false, why: 'core differs from the accepted one', accepted: [] },
+      });
+      assert.deepStrictEqual(await replay('replay-accept-skip', base), { status: 'OK', lines: ['MIGRATE replay OK SAME 5 INTENDED 1', ...details] });
+    });
+  });
+
+  await test('replay --accept: a SKIP summary names the other SKIP line; the SKIP accept line alone compared nothing', async () => {
+    await withRuntime('accept-reason', async ({ base, dir }) => {
+      const withAccept = { ...base, acceptFile: '/work/accept.json' };
+      const replay = (mode, b = withAccept) => childCheck(fromTable(CHECKS, 'replay', mode, dir), b);
+      // the reason of a SKIP summary is the first other SKIP line, never the accept one
+      assert.deepStrictEqual(await replay('replay-accept-reason'), {
+        status: 'SKIP',
+        lines: ['MIGRATE replay SKIP gates (scripts/run-gates.sh not found)', 'REPLAY SKIP accept (unreadable)'],
+        accept: { given: true, inForce: false, why: 'unreadable', accepted: [] },
+      });
+      // the only skip: compared nothing and named no skip, as without it
+      const alone = await replay('replay-accept-alone');
+      assert.deepStrictEqual([alone.status, alone.lines], ['FAIL', ['compared nothing and named no skip']], JSON.stringify(alone));
     });
   });
 

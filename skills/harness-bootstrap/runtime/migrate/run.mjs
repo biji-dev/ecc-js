@@ -42,40 +42,67 @@ const lastMatch = (out, re) => {
 
 const SAME_RE = /^REPLAY SAME (\d+)$/;
 const SKIP_RE = /^REPLAY SKIP (.+)$/;
-const RELEASE_RE = /^REPLAY RELEASE (v\d+) (manifest|best-match|flag)$/;
+const ACCEPT_SKIP_RE = /^REPLAY SKIP accept \((.*)\)$/;
+const RELEASE_RE = /^REPLAY RELEASE (v\d+) (manifest|best-match|flag|accepted [0-9a-f]{12})$/;
+const ACCEPTED_SUFFIX = ' ACCEPTED';
 
 /**
- * `harness replay --old <dir>` (C6, Amendment A): DIFF, SKIP when nothing was compared, FAIL when nothing was
- * compared and no skip was named (a replay gone silent blocks), else OK.
+ * `harness replay --old <dir> [--accept <file>]` (C6, Amendment A, DEC-60): DIFF, SKIP when nothing was
+ * compared, FAIL when nothing was compared and no skip was named (a replay gone silent blocks), else OK. A
+ * `REPLAY DIFF ... ACCEPTED` line is counted apart (never open); a `REPLAY SKIP accept (<why>)` line is a detail
+ * among the skips, never counted in SKIP <s> and never a SKIP summary's reason. With `accept` (--accept was
+ * given) the OK and DIFF lines carry ` ACCEPTED <a>`, and the result carries
+ * accept: {given, inForce, why, accepted} (accepted: the ACCEPTED lines without the suffix, in order).
  */
-export function replaySummary(code, out, errLast) {
+export function replaySummary(code, out, errLast, { accept = false } = {}) {
+  const open = [];
+  const intended = [];
+  const accepted = [];
+  const skips = [];
+  const acceptSkips = [];
+  const others = [];
+  const release = lastMatch(out, RELEASE_RE);
+  for (const l of out) {
+    if (SAME_RE.test(l) || RELEASE_RE.test(l)) continue;
+    if (l.startsWith('REPLAY DIFF ')) {
+      if (/ INTENDED \S+$/.test(l)) intended.push(l);
+      else if (l.endsWith(ACCEPTED_SUFFIX) && !l.includes(' INTENDED ')) accepted.push(l);
+      else open.push(l);
+    } else if (SKIP_RE.test(l)) {
+      skips.push(l);
+      if (ACCEPT_SKIP_RE.test(l)) acceptSkips.push(l);
+    } else others.push(l);
+  }
+  const r = replayStatus({ code, out, errLast, release, open, intended, accepted, skips, others, accept });
+  if (!accept) return r;
+  const inForce = Boolean(release && release[2].startsWith('accepted ')) || accepted.length > 0;
+  const why = acceptSkips.length ? ACCEPT_SKIP_RE.exec(acceptSkips[0])[1] : 'replay named no reason';
+  return { ...r, accept: { given: true, inForce, why, accepted: accepted.map((l) => l.slice(0, -ACCEPTED_SUFFIX.length)) } };
+}
+
+/** replaySummary's status and lines from the classified lines. */
+function replayStatus({ code, out, errLast, release, open, intended, accepted, skips, others, accept }) {
   const same = lastMatch(out, SAME_RE);
   if (!same) return failOf(`no REPLAY SAME line (exit ${code})`, errLast);
   const n = Number(same[1]);
-  const release = lastMatch(out, RELEASE_RE);
   const tail = release ? ` RELEASE ${release[1]} ${release[2]}` : '';
-  const open = [];
-  const intended = [];
-  const skips = [];
-  const others = [];
-  for (const l of out) {
-    if (SAME_RE.test(l) || RELEASE_RE.test(l)) continue;
-    if (l.startsWith('REPLAY DIFF ')) (/ INTENDED \S+$/.test(l) ? intended : open).push(l);
-    else if (SKIP_RE.test(l)) skips.push(l);
-    else others.push(l);
-  }
+  const counted = skips.filter((l) => !ACCEPT_SKIP_RE.test(l));
   const m = intended.length;
   const k = open.length;
+  const a = accepted.length;
+  const acc = accept ? ` ACCEPTED ${a}` : '';
   if (code === 1 || k > 0) {
-    return { status: 'DIFF', lines: [`MIGRATE replay DIFF SAME ${n} INTENDED ${m} DIFF ${k}${tail}`, ...detailsOf(open, skips, intended, others)] };
+    return { status: 'DIFF', lines: [`MIGRATE replay DIFF SAME ${n} INTENDED ${m} DIFF ${k}${acc}${tail}`, ...detailsOf(open, skips, accepted, intended, others)] };
   }
-  if (n === 0 && m === 0 && skips.length) {
-    const reason = SKIP_RE.exec(skips[0])[1];
-    return { status: 'SKIP', lines: [`MIGRATE replay SKIP ${reason}${tail}`, ...detailsOf(skips.slice(1), intended, others)] };
+  // an accepted DIFF was compared: only a run with nothing compared, intended or accepted is the SKIP or FAIL
+  if (n === 0 && m === 0 && a === 0 && counted.length) {
+    const reason = SKIP_RE.exec(counted[0])[1];
+    const at = skips.indexOf(counted[0]);
+    return { status: 'SKIP', lines: [`MIGRATE replay SKIP ${reason}${tail}`, ...detailsOf([...skips.slice(0, at), ...skips.slice(at + 1)], intended, others)] };
   }
-  if (n === 0 && m === 0) return failOf('compared nothing and named no skip', errLast);
-  const s =skips.length ? ` SKIP ${skips.length}` : '';
-  return { status: 'OK', lines: [`MIGRATE replay OK SAME ${n} INTENDED ${m}${s}${tail}`, ...detailsOf(skips, intended, others)] };
+  if (n === 0 && m === 0 && a === 0) return failOf('compared nothing and named no skip', errLast);
+  const s = counted.length ? ` SKIP ${counted.length}` : '';
+  return { status: 'OK', lines: [`MIGRATE replay OK SAME ${n} INTENDED ${m}${acc}${s}${tail}`, ...detailsOf(skips, accepted, intended, others)] };
 }
 
 const TOTAL_RE = /^MATRIX (\d+)\/(\d+)$/;
@@ -129,9 +156,15 @@ export function testsSummary(code, out, errLast) {
 }
 
 // The checks apply runs as children of this runtime's own CLI: before anything is deleted (a DIFF or FAIL
-// restores), and after (anything but OK is a DIFF). Each one's summary reads its exit 0 or 1.
+// restores), and after (anything but OK is a DIFF). Each one's summary reads its exit 0 or 1. args(oldDir,
+// {acceptFile}) and summary(code, lines, errLast, {accept}): only replay reads the --accept file (DEC-60).
 export const CHECKS = [
-  { name: 'replay', args: (oldDir) => ['replay', '--old', oldDir], timeoutMs: 600 * 1000, summary: replaySummary },
+  {
+    name: 'replay',
+    args: (oldDir, { acceptFile = null } = {}) => ['replay', '--old', oldDir, ...(acceptFile !== null ? ['--accept', acceptFile] : [])],
+    timeoutMs: 600 * 1000,
+    summary: replaySummary,
+  },
   { name: 'matrix', args: () => ['guard', 'matrix'], timeoutMs: 600 * 1000, summary: matrixSummary },
 ];
 export const AFTER_CHECKS = [
@@ -234,10 +267,11 @@ const MAX_OUTPUT = 64 * 1024 * 1024;
  * group is gone (at close, else right after the SIGKILL), or KILL_GRACE_MS after the SIGKILL with what was
  * read while a pipe is still open. An exit 0 or 1 goes to c.summary when the check has one. onOutput, when
  * given, is called once before the promise settles with {status, code, signal, stopped, stdout, stderr}: the
- * whole text read (capped at MAX_OUTPUT).
- * -> Promise<{status: OK|DIFF|FAIL|SKIP, lines}>
+ * whole text read (capped at MAX_OUTPUT). acceptFile (an absolute path, or null) goes to c.args and, as
+ * {accept}, to c.summary.
+ * -> Promise<{status: OK|DIFF|FAIL|SKIP, lines[, accept]}>
  */
-export function childCheck(c, { runtimeDir, home, top, oldDir, onOutput }) {
+export function childCheck(c, { runtimeDir, home, top, oldDir, onOutput, acceptFile = null }) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('NODE_')) env[k] = v;
   env.HARNESS_HOME = home;
@@ -285,7 +319,7 @@ export function childCheck(c, { runtimeDir, home, top, oldDir, onOutput }) {
       if (code === 3 && text.stderr.includes('NOT BUILT')) return { status: 'SKIP', lines: ['not built in this runtime'] };
       if (c.summary && (code === 0 || code === 1)) {
         try {
-          return c.summary(code, nonEmpty(text.stdout), lastErr());
+          return c.summary(code, nonEmpty(text.stdout), lastErr(), { accept: acceptFile !== null });
         } catch (error) {
           return { status: 'FAIL', lines: [`summary threw: ${firstLine(error)}`] };
         }
@@ -323,7 +357,7 @@ export function childCheck(c, { runtimeDir, home, top, oldDir, onOutput }) {
       }, KILL_GRACE_MS));
     };
     try {
-      child = spawn(process.execPath, [join(runtimeDir, 'runtime', 'harness.mjs'), ...c.args(oldDir)], {
+      child = spawn(process.execPath, [join(runtimeDir, 'runtime', 'harness.mjs'), ...c.args(oldDir, { acceptFile })], {
         cwd: top, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (error) {
@@ -411,16 +445,22 @@ function register({ top, ctx, host, project, home, write }) {
 /** `lines` with `line` put before the last one (the READY line). */
 const beforeLast = (lines, line) => [...lines.slice(0, -1), line, ...lines.slice(-1)];
 
+const ACCEPT_NOT_RUN = 'MIGRATE accept SKIP replay runs only at --apply';
+
 /**
  * Runs one migrate mode for the repository holding cwd.
- * {mode: 'dry-run'|'apply'|'check', accept: [key], cwd, ctx: {home, runtimeDir}}
+ * {mode: 'dry-run'|'apply'|'check', acceptFile: an absolute path or null, cwd, ctx: {home, runtimeDir}}
+ * acceptFile is replay's --accept file (DEC-60): --apply passes it to the replay check; --dry-run and --check
+ * run no replay and, given one, say so in one line before the last.
  * -> {mode, code, ready, lines, snapshotDir, checks}; checks holds each check child's whole output, in run
  * order ([] when none ran).
  */
-export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }) {
+export async function runMigrate({ mode, acceptFile = null, cwd = process.cwd(), ctx }) {
   if (!MODES.includes(mode)) throw new Error(`migrate: unknown mode ${JSON.stringify(mode)}`);
   const reports = [];
-  const done = ({ code, lines, snapshotDir = null }) => ({ mode, code, ready: code === 0, lines, snapshotDir, checks: reports });
+  const done = ({ code, lines, snapshotDir = null }) => ({
+    mode, code, ready: code === 0, lines: mode !== 'apply' && acceptFile !== null ? beforeLast(lines, ACCEPT_NOT_RUN) : lines, snapshotDir, checks: reports,
+  });
   const blocked = (why, lines = []) => done({ code: 1, lines: [...lines, `MIGRATE BLOCKED ${one(why)}`] });
 
   const top = gitTop(cwd);
@@ -477,7 +517,7 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
   try {
     const history = loadHistory();
     bindings = planBindings({
-      top, manifest: m.manifest, history, runtimeDir: ctx.runtimeDir, aliasOf, host, project, accept, existing, validate,
+      top, manifest: m.manifest, history, runtimeDir: ctx.runtimeDir, aliasOf, host, project, accept: [], existing, validate,
     });
     files = planFiles({
       top,
@@ -512,8 +552,9 @@ export async function runMigrate({ mode, accept = [], cwd = process.cwd(), ctx }
   // apply
   const lines = report.lines.slice(0, -1);
   const mainline = bindings.harnessJson.mainline ?? 'main';
-  const base = { runtimeDir: ctx.runtimeDir, home: ctx.home };
+  const base = { runtimeDir: ctx.runtimeDir, home: ctx.home, acceptFile };
   const r = await applyMigration({
+    acceptFile,
     top,
     harnessHome: ctx.home,
     project,

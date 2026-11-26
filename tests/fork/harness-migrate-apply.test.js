@@ -589,6 +589,93 @@ test('apply: the dry run after apply has nothing to do; an after-check DIFF neve
   assert.deepStrictEqual(again.lines, ['MIGRATE READY nothing to do']);
 });
 
+// ---- fx4b (DEC-60, DEC-65): the --accept file replay held in force is copied into the repository --------
+
+const ACCEPT_COPY = '.agents/harness/migrate-accept.json';
+const ACCEPTED_DIFF = 'REPLAY DIFF m1 gates old=a new=b';
+const IN_FORCE = { given: true, inForce: true, why: 'replay named no reason', accepted: [ACCEPTED_DIFF] };
+const NOT_IN_FORCE = { given: true, inForce: false, why: 'core differs from the accepted one', accepted: [] };
+/** A fake replay check that returns OK with the given accept verdict (as replaySummary does with --accept). */
+const replayWith = accept => ({
+  name: 'replay',
+  run: async () => ({ status: 'OK', lines: ['MIGRATE replay OK SAME 3 INTENDED 0 ACCEPTED 1', `${ACCEPTED_DIFF} ACCEPTED`], accept }),
+});
+/** An --accept file outside the repository: CRLF, no final newline, mode 0600, so a copy that is not byte for byte shows. */
+function acceptFileOf(tag) {
+  const file = path.join(tmpDir(`${tag}-accept`), 'accept.json');
+  const bytes = Buffer.from(`{"schema":1,\r\n"release":"v12","core":"${'a'.repeat(64)}","diffs":["${ACCEPTED_DIFF}"],"why":"reviewed"}`);
+  fs.writeFileSync(file, bytes);
+  fs.chmodSync(file, 0o600);
+  return { file, bytes };
+}
+const ACCEPTED_ITEM = `MIGRATE checklist accepted ${ACCEPTED_DIFF}: re-create it as a binding or project rule, or let v14 stand; say which on the project page`;
+
+test('apply --accept in force: the file is copied byte for byte at 0644, the OK line and one checklist item; a restore removes the copy', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { restoreSnapshot } = await load('snapshot.mjs');
+  const { top, home, plan } = await buildRepo('accept-in');
+  const { file, bytes } = acceptFileOf('accept-in');
+  const before = walk(top);
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs, checks: [replayWith(IN_FORCE)], acceptFile: file });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  assert.ok(fs.readFileSync(path.join(top, ACCEPT_COPY)).equals(bytes), 'the same bytes');
+  assert.strictEqual((fs.statSync(path.join(top, ACCEPT_COPY)).mode & 0o777).toString(8), '644');
+  const ok = `MIGRATE accept OK copied ${file} to ${ACCEPT_COPY} (1 accepted)`;
+  assert.strictEqual(r.lines[r.lines.indexOf(`MIGRATE replay OK ${ACCEPTED_DIFF} ACCEPTED`) + 1], ok, r.lines.join('\n'));
+  // one item per accepted line, before the last item
+  assert.deepStrictEqual(r.lines.filter(l => l.startsWith('MIGRATE checklist accepted ')), [ACCEPTED_ITEM], r.lines.join('\n'));
+  assert.ok(r.lines.indexOf(ACCEPTED_ITEM) < r.lines.indexOf('MIGRATE checklist run harness migrate --check'), r.lines.join('\n'));
+  assert.ok(r.lines.includes(`MIGRATE snapshot OK ${r.snapshotDir} 8 files`), r.lines.join('\n'));
+  // the copy is a created path: a restore takes it away with the rest
+  const res = restoreSnapshot({ dir: r.snapshotDir, top });
+  assert.strictEqual(res.ok, true, res.lines.join('\n'));
+  assert.deepStrictEqual(walk(top), before);
+});
+
+test('apply --accept not in force: the SKIP line names why, nothing is copied, no checklist item', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('accept-out');
+  const { file } = acceptFileOf('accept-out');
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs, checks: [replayWith(NOT_IN_FORCE)], acceptFile: file });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  assert.ok(r.lines.includes('MIGRATE accept SKIP not in force (core differs from the accepted one)'), r.lines.join('\n'));
+  assert.ok(!r.lines.some(l => l.startsWith('MIGRATE accept OK ')), r.lines.join('\n'));
+  assert.strictEqual(exists(top, ACCEPT_COPY), false);
+  assert.ok(!r.lines.some(l => l.startsWith('MIGRATE checklist accepted ')), r.lines.join('\n'));
+});
+
+test('apply --accept: a failure after the copy restores the repository: no copy left, or the earlier one back byte for byte', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  for (const earlier of [false, true]) {
+    const tag = earlier ? 'accept-undo-earlier' : 'accept-undo';
+    const { top, home, plan } = await buildRepo(tag, earlier ? { extra: { [ACCEPT_COPY]: [lines('{"earlier":true}'), 0o644] } } : {});
+    const { file } = acceptFileOf(tag);
+    const before = walk(top);
+    // a grant file that is gone throws in step 11, after the copy
+    const files = { ...plan.files, grants: [...plan.files.grants, { file: 'docs/gone.md', line: 1, text: 'Grant: x', action: 'REWRITE' }] };
+    const r = await applyMigration({
+      top, harnessHome: home, project: 'fixture', plan: { ...plan, files }, now: NOW, writeStubs: fakeStubs, checks: [replayWith(IN_FORCE)], acceptFile: file,
+    });
+    assert.strictEqual(r.code, 1, r.lines.join('\n'));
+    assert.ok(r.lines.includes(`MIGRATE accept OK copied ${file} to ${ACCEPT_COPY} (1 accepted)`), r.lines.join('\n'));
+    assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED apply failed: grant file docs/gone.md is gone; restored ${r.snapshotDir}`);
+    if (earlier) assert.strictEqual(read(top, ACCEPT_COPY), lines('{"earlier":true}'));
+    else assert.strictEqual(exists(top, ACCEPT_COPY), false);
+    assert.deepStrictEqual(walk(top), before, tag);
+  }
+});
+
+test('checklist: one accepted item per line, after the bindings items', async () => {
+  const { checklist } = await load('checklist.mjs');
+  const top = tmpDir('accept-checklist');
+  const plan = { bindings: { retired: [{ path: 'scripts/x.mjs', template: 'templates/x.mjs', values: {} }] }, files: {} };
+  const ls = checklist({ plan, top, snapshotDir: '/snap', runtimeDir: '/rt', accepted: [ACCEPTED_DIFF, 'REPLAY DIFF m2 cells old=c new=d'] });
+  const items = ls.filter(l => l.startsWith('MIGRATE checklist accepted '));
+  assert.deepStrictEqual(items, [ACCEPTED_ITEM, ACCEPTED_ITEM.replace(ACCEPTED_DIFF, 'REPLAY DIFF m2 cells old=c new=d')]);
+  assert.strictEqual(ls.indexOf(items[0]), ls.findIndex(l => l.startsWith('MIGRATE checklist retired ')) + 1, ls.join('\n'));
+  assert.deepStrictEqual(checklist({ plan, top, snapshotDir: '/snap', runtimeDir: '/rt' }).filter(l => l.includes(' accepted ')), []);
+});
+
 // ---- A1 (DEC-53, DEC-56): migrate never silently turns off a hook git runs ----------------------------
 
 const STUBS_URL = pathToFileURL(path.join(SKILL, 'runtime', 'stubs', 'index.mjs')).href;

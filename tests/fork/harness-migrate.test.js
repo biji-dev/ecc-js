@@ -1118,11 +1118,17 @@ function registerCases() {
       assert.strictEqual(dirname(snapDir), join(fx.harnessHome, 'migrate', path.basename(fx.repo)));
       assert.ok(lstatSync(snapDir).isDirectory());
       assert.ok(!snapDir.startsWith(`${fx.repo}${sep}`));
-      // the checks apply runs: one line each
+      // the checks apply runs (DEC-47): one summary line each, then at most 20 of the child's own lines
       for (const name of ['replay', 'matrix', 'tests']) {
         const got = apply.lines.filter((l) => l.startsWith(`MIGRATE ${name} `));
-        assert.strictEqual(got.length, 1, `${name}: ${got.join(' | ')}`);
-        assert.match(got[0], new RegExp(`^MIGRATE ${name} (OK|SKIP|DIFF)( |$)`));
+        assert.match(got[0] || '', new RegExp(`^MIGRATE ${name} (OK|SKIP|DIFF)( |$)`), `${name}: ${got.join(' | ')}`);
+        assert.ok(got.length <= 21, `${name}: ${got.length} lines`);
+        const status = got[0].split(' ')[2];
+        for (const l of got.slice(1)) {
+          assert.ok(l.startsWith(`MIGRATE ${name} ${status} `), `${name}: ${l}`);
+          if (name === 'replay') assert.match(l, /^MIGRATE replay \S+ REPLAY (DIFF|SKIP) /, l);
+        }
+        if (name === 'replay' && shape !== 'v6') assert.ok(got.slice(1).some((l) => l.includes(' INTENDED ')), `${name}: ${got.join(' | ')}`);
       }
 
       fxGit(fx, ['add', '-A']);

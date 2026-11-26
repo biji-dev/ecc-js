@@ -91,7 +91,7 @@
 #   | PASS <name> <secs>s <retry logpath> (flaky: <id>[; <id>...], retried)
 #   SUMMARY <p> passed, <f> failed, <s> skipped[, <k> known] (<full|scoped|light>)
 #   [BUDGET <full|light|scoped|snapshot> <m> min over <budget> min]          (see Budgets)
-#   A refused admission prints "NOT ADMITTED (exit <n>)" instead and exits 97: no gate ran, no SUMMARY.
+#   A refused admission prints "run-gates: requeued (<reason>)" on stderr and is run again (see Admission).
 #   A FAIL in under RUN_GATES_INSTANT_SECS seconds (default 10) ends with
 #   " (instant: if the log shows no real failure, check the command/env before re-running)":
 #   a gate that dies at once is often the command or the environment, not the code (a
@@ -126,6 +126,11 @@
 #   that did not change since it (committed, uncommitted or untracked; no mainline or no merge base:
 #   no retry) and that holds the test's title, as for a known red. A red the branch causes in a test
 #   file it did not touch is retried too: a second fail prints FAIL; a pass is a flake in the register.
+#   The retry's gate sees RUN_COUNTED_ONLY=<the absolute path of $LOG/<name>.only>, the failing tests'
+#   files (each id's part before ` :: `, each once, sorted), a line each; the first run never sees it.
+#   The retry so runs only the failing files when run-counted can narrow the runner's command
+#   (`run-counted: narrowed to <n> file(s)` in the retry log), else the whole command (`run-counted:
+#   cannot narrow (<why>); the whole command runs`).
 #   A pass on the retry prints the flaky PASS line above, with the retry's log and both runs' time,
 #   appends {"at","gate","ids","tree","top"} as one JSON line to <cache dir>/flakes.jsonl (shared by
 #   every worktree) and counts as a PASS, so the run can be cached. A second fail prints FAIL, as the
@@ -147,7 +152,11 @@
 #   gate's group the same way before the EXIT cleanup (snapshot, lock). With no group (set -m made
 #   none) the signals go to the gate's pid alone, never to run-gates' own group. A run-gates killed
 #   with KILL runs no trap: each gate's watchdog sees it gone within a second and stops the gate's
-#   group the same way (GATE_TIMEOUT 0 starts no watchdog, so nothing does).
+#   group the same way (with GATE_TIMEOUT 0 and the heartbeat off no watchdog starts, so nothing does).
+# Heartbeat: while a gate runs, every RUN_GATES_HEARTBEAT_SECS seconds (default 300; 0 = off; not a
+#   number: 300) its watchdog writes "HEARTBEAT <gate> <m> min" (m = whole minutes since the gate
+#   started) to run-gates' own stderr: never the gate's log, a result line or a record. The watchdog
+#   runs when the timeout or the heartbeat is on; with parallel gates each running gate beats on its own.
 # Parallel gates: [B] GATE_JOBS (env RUN_GATES_GATE_JOBS overrides; default 1 = one gate at a time,
 #   in the run-gates shell) gates run at once, each in a background worker of its own with its own
 #   process group, watchdog, log and retry. The result lines still print in registration order, each
@@ -162,7 +171,8 @@
 #   <repo top>` runs ([B] ADMIT, scripts/lib/admission.mjs: memory, disk, load and the host lease, one of
 #   LEASE_SLOTS slot files in ~/.harness/leases, HARNESS_LEASE_DIR overrides, printed `LEASE <path>`;
 #   with every slot held by a live run it waits as for memory). The EXIT trap removes the slot (the one
-#   printed and any naming this pid), and a run a wait turns scoped removes it then: a scoped run never
+#   printed and any naming this pid) and the queue tickets naming this pid (<lease dir>/queue/*-<pid>:
+#   an admission KILLed meanwhile leaves none), and a run a wait turns scoped removes it then: a scoped run never
 #   holds one; a slot whose run died is taken over by the next. A run that then waits for this
 #   worktree's lock keeps its slot through the wait, so a FULL run in another worktree may wait on
 #   "lease held" meanwhile: the slots bound FULL runs admitted, not only those running gates. Its
@@ -173,13 +183,24 @@
 #   ADMIT's node, not only the bash wrapping it), or the admission's pid alone when set -m made no
 #   group, the group and the pid are checked every 0.1 s and get KILL when either is still there
 #   after 100 sleeps, only then is the admission reaped, and what it printed (the CLI's closing pair
-#   included) is passed through. A non-zero exit prints "NOT ADMITTED (exit <n>)" and exits 97. After
-#   a wait the changed files, the mode, the variant and the tree are worked out again and the cache
-#   is read again, as after a lock wait. A cache hit never runs it. After a lock wait that is not a
-#   cache hit, a FULL run runs it once more, given `--wait 0 --holder <pid> --top <repo top>`, while it holds the
-#   lock: the machine may have gone short meanwhile; a refusal exits 97 (the EXIT trap releases the
-#   lock); it never waits for the machine holding the lock. So an ADMIT override must not fix its
-#   own --wait (the CLI refuses a repeated flag: exit 2, so 97).
+#   included) is passed through. Its exit: 0 goes on. A non-zero exit whose output holds a
+#   `NOT ADMITTED <reason>` line (a refusal at a --wait bound: an install's own in ADMIT, or the
+#   re-check below) requeues in-process: the slot is released, "run-gates: requeued (<reason>)" goes
+#   to stderr (<reason> up to `; free:`) and admission runs again, until admitted; 97 is not used.
+#   A requeue waits RUN_GATES_REQUEUE_SECS seconds (default 30; 0 = no pause; not a number: 30)
+#   before admission runs again.
+#   Exit 130 or 143 (the CLI's 128 + SIGINT or SIGTERM: interrupted) ends the run as INT does: exit
+#   130, the EXIT trap releasing the lock, the lease and the snapshot. Any other non-zero exit (a
+#   broken ADMIT: usage 2, a missing script) prints "run-gates: the admission command failed (exit
+#   <n>): <ADMIT>" on stderr and exits 99: fail closed, never a loop. After a wait or a requeue the
+#   changed files, the mode, the variant and the tree are worked out again and the cache is read
+#   again, as after a lock wait. A cache hit never runs it. After a lock wait that is not a cache
+#   hit, a FULL run runs it once more, given `--wait 0 --holder <pid> --top <repo top>`, while it holds the
+#   lock: the machine may have gone short meanwhile; a refusal releases the lock and the slot, prints
+#   the requeued line, runs admission again (with no bound of its own: it waits in the host queue)
+#   and goes back to the lock and these checks; it never waits for the machine holding the lock. So
+#   an ADMIT override must not fix its own --wait (the CLI refuses a repeated flag: usage exit 2, so
+#   run-gates exits 99).
 # Reuse: the working tree (tracked, staged, unstaged and untracked files, minus
 #   .review-work/, the log dir and every path RECORDS matches) is hashed with `git write-tree` into a
 #   temporary index; the real index is never touched. [B] RECORDS (an extended regex, env
@@ -228,9 +249,10 @@
 #   the new mode's lock (waiting as usual), then makes these checks again. A lock whose pid is dead
 #   is taken over (only while it still names that pid); a lock is removed only by its owner;
 #   after the wait limit the run goes ahead without the lock.
-# Exit status = number of FAIL lines (capped at 98; KNOWN lines do not count); 97 = not admitted (no SUMMARY line);
-#   99 = usage error (including no gates bound, a refused --snapshot, a snapshot that could
-#   not be built and a FULL run under HARNESS_ROLE=executor, a promoted one included).
+# Exit status = number of FAIL lines (capped at 98; KNOWN lines do not count); 97 is not used (a refused
+#   admission requeues in-process); 99 = usage error (including no gates bound, a refused --snapshot,
+#   a snapshot that could not be built, a failed admission command and a FULL run under
+#   HARNESS_ROLE=executor, a promoted one included); 130 = INT, or an admission ended by a signal.
 # Known limits: a gate's child that starts its own session (setsid, a daemon) outlives the gate:
 #   the gate must stop what it starts. --snapshot does not see an edit to a file whose index entry
 #   has the skip-worktree bit (git status hides it): a sparse checkout sets that bit on every file
@@ -244,7 +266,8 @@
 #      common dir, which worktrees of one repository share). RUN_GATES_NO_CACHE,
 #      RUN_GATES_DOCS_ONLY, RUN_GATES_KEY_EXTRA, RUN_GATES_LOCK_WAIT, RUN_GATES_LOCK_POLL,
 #      RUN_GATES_INSTANT_SECS: above. RUN_GATES_ADMIT overrides ADMIT (empty = no admission).
-#      RUN_GATES_GATE_TIMEOUT overrides GATE_TIMEOUT (seconds; 0 = no limit).
+#      RUN_GATES_GATE_TIMEOUT overrides GATE_TIMEOUT (seconds; 0 = no limit). RUN_GATES_HEARTBEAT_SECS:
+#      see Heartbeat. RUN_GATES_REQUEUE_SECS: see Admission.
 #      RUN_GATES_MAINLINE overrides MAINLINE (empty = no known-red baseline, no paths skip and no
 #      flaky retry). RUN_GATES_PRODUCT_PATHS, RUN_GATES_RECORDS, RUN_GATES_RETRY_FLAKY,
 #      RUN_GATES_GATE_JOBS, RUN_GATES_SERIAL, RUN_GATES_LIGHT_PATHS, RUN_GATES_BUDGET_FULL_MIN,
@@ -352,7 +375,7 @@ KEY_EXTRA=''
 # A name with no glob character that is missing is a usage error.
 SNAPSHOT_COPY='node_modules .env*'
 # [B] admission: the command run before a FULL run's gates (see Admission above), given --top <repo
-# top>; a non-zero exit refuses the run (97). Its floors are the [B] block of scripts/lib/admission-core.mjs.
+# top>; a refusal requeues the run (see Admission above). Its floors are the [B] block of scripts/lib/admission-core.mjs.
 # The default is the admission.mjs beside this script (see HERE above), else node scripts/lib/admission.mjs.
 ADMIT=$ADMIT_DEFAULT
 # [B] seconds a gate may run before its process group is stopped (see Timeout above); 0 = no limit.
@@ -482,6 +505,8 @@ DOCS_RX="${RUN_GATES_DOCS_ONLY-$DOCS_ONLY}"
 KEY_EXTRA_CMD="${RUN_GATES_KEY_EXTRA-$KEY_EXTRA}"
 ADMIT_CMD="${RUN_GATES_ADMIT-$ADMIT}"
 GATE_TIMEOUT_S=$(num_or "${RUN_GATES_GATE_TIMEOUT:-}" "$(num_or "$GATE_TIMEOUT" 3600)")
+HEARTBEAT_S=$(num_or "${RUN_GATES_HEARTBEAT_SECS:-}" 300)
+REQUEUE_S=$(num_or "${RUN_GATES_REQUEUE_SECS:-}" 30)
 MAINLINE_B="${RUN_GATES_MAINLINE-$MAINLINE}"
 PRODUCT_RX="${RUN_GATES_PRODUCT_PATHS-$PRODUCT_PATHS}"
 RECORDS_RX="${RUN_GATES_RECORDS-$RECORDS}"
@@ -763,13 +788,16 @@ stop_admit() {
 # Runs $ADMIT_CMD given "$@", --holder <this run's pid> and --top <repo top>, in the background under wait
 # (a trap interrupts wait, and the INT or TERM trap stops it), in a process group of its own (set -m: the
 # group id is its pid). Passes its stdout through once it ends and keeps it in ADMIT_TEXT, and the slot
-# its `LEASE <path>` line names in LEASE_PATH; a non-zero exit prints NOT ADMITTED (exit <n>) and exits 97.
-# Its lines go through echo, never emit, so no record carries a wait.
+# its `LEASE <path>` line names in LEASE_PATH. Its exit (see Admission in the header): 0 returns 0; a
+# refusal (a `NOT ADMITTED <reason>` line) returns 1 with the reason in ADMIT_REASON; 130 or 143 ends the
+# run as INT does; any other exits 99. Its lines go through echo, never emit, so no record carries a wait.
 ADMIT_TEXT=""
+ADMIT_REASON=""
 LEASE_PATH=""
 LEASE_ASKED=0
 run_admission() {
-  local rc=0 l
+  local rc=0 l reason
+  ADMIT_REASON=""
   ADMIT_OUT=$(mktemp "${TMPDIR:-/tmp}/run-gates-admit.XXXXXX") || usage "cannot create a temp file for the admission output"
   LEASE_ASKED=1
   set -m
@@ -784,10 +812,19 @@ run_admission() {
   [ -z "$ADMIT_TEXT" ] || printf '%s\n' "$ADMIT_TEXT"
   l=$(printf '%s\n' "$ADMIT_TEXT" | sed -n 's/^LEASE //p' | tail -n 1)
   [ -z "$l" ] || LEASE_PATH=$l
-  if [ "$rc" -ne 0 ]; then
-    echo "NOT ADMITTED (exit $rc)"
-    exit 97
+  [ "$rc" -ne 0 ] || return 0
+  # interrupted: never a requeue
+  case "$rc" in
+    130 | 143) on_signal 130 ;;
+  esac
+  reason=$(printf '%s\n' "$ADMIT_TEXT" | sed -n 's/^NOT ADMITTED //p' | tail -n 1)
+  reason=${reason%%; free:*}
+  if [ -n "$reason" ]; then
+    ADMIT_REASON=$reason
+    return 1
   fi
+  echo "run-gates: the admission command failed (exit $rc): $ADMIT_CMD" >&2
+  exit 99
 }
 # The running gate (see Timeout in the header): GATE_PID is its pid and its process group's id, WATCH_PID
 # its watchdog's. kill_gate <signal> signals the gate's group, or its pid alone when there is no such group
@@ -796,16 +833,19 @@ GATE_PID=""
 WATCH_PID=""
 kill_gate() { kill -"$1" -- -"$GATE_PID" 2>/dev/null || kill -"$1" "$GATE_PID" 2>/dev/null; }
 alive_gate() { kill -0 -- -"$GATE_PID" 2>/dev/null || kill -0 "$GATE_PID" 2>/dev/null; }
-# The watchdog, started in the background in a group of its own: after GATE_TIMEOUT_S seconds it creates
-# the timeout mark ($1), sends the gate TERM and, 10 s later, KILL. It sleeps a second at a time and
-# stops the gate the same way, with no mark, once run-gates ($RUN_PID) is gone (KILLed: no trap ran).
+# The watchdog, started in the background in a group of its own: after GATE_TIMEOUT_S seconds (0: never)
+# it creates the timeout mark ($1), sends the gate TERM and, 10 s later, KILL. It sleeps a second at a
+# time and stops the gate the same way, with no mark, once run-gates ($RUN_PID) is gone (KILLed: no trap
+# ran). Every HEARTBEAT_S of those seconds (0: never) it writes `HEARTBEAT <gate ($2)> <m> min` to fd 3,
+# run-gates' own stderr; PIPE is ignored, so a closed stderr never ends the watchdog before its gate.
 # TERM ends it at once, its sleep with it: the trap kills the sleep it knows and flags the rest, so a
 # TERM that lands between a sleep's start and `s=$!` (an instant gate's end_gate) still ends that sleep.
 watch_gate() {
-  local s="" stop="" left=$GATE_TIMEOUT_S
+  local s="" stop="" left=$GATE_TIMEOUT_S beat=0 t0=$SECONDS
   trap 'stop=1; [ -z "$s" ] || kill "$s" 2>/dev/null' TERM
+  trap '' PIPE
   while :; do
-    if [ "$left" -le 0 ]; then
+    if [ "$GATE_TIMEOUT_S" -gt 0 ] && [ "$left" -le 0 ]; then
       : >"$1"
       break
     fi
@@ -817,6 +857,11 @@ watch_gate() {
     s=""
     left=$((left - 1))
     kill -0 "$RUN_PID" 2>/dev/null || break
+    beat=$((beat + 1))
+    if [ "$HEARTBEAT_S" -gt 0 ] && [ "$beat" -ge "$HEARTBEAT_S" ]; then
+      beat=0
+      echo "HEARTBEAT $2 $(((SECONDS - t0) / 60)) min" >&3
+    fi
   done
   kill_gate TERM
   sleep 10 &
@@ -913,7 +958,8 @@ on_signal() {
   exit "$1"
 }
 # Removes the host lease slot this run holds: the one the admission named, and any slot in the lease dir
-# that names this run's pid (an admission stopped after it took one). A slot naming another pid is left.
+# that names this run's pid (an admission stopped after it took one), and the queue tickets naming this
+# pid (<lease dir>/queue/*-<pid>). A slot or a ticket naming another pid is left.
 release_lease() {
   local f
   [ "$LEASE_ASKED" -eq 1 ] || return 0
@@ -921,6 +967,8 @@ release_lease() {
     [ -n "$f" ] && [ -f "$f" ] || continue
     if grep -Eq "\"pid\":$$[,}]" "$f" 2>/dev/null; then rm -f "$f"; fi
   done
+  # and the queue tickets naming this run (an admission KILLed while it queued left its own)
+  rm -f "${HARNESS_LEASE_DIR:-${HOME:-/nonexistent}/.harness/leases}"/queue/*-"$$" 2>/dev/null
   LEASE_PATH=""
   return 0
 }
@@ -1096,12 +1144,26 @@ try_reuse() {
 }
 
 # Admission (see the header) for a FULL run: after the cache check (a hit needs no machine), before the
-# lock, so its wait (up to an hour) is never held against another run's lock wait (30 minutes). After a
-# machine wait the tree may have changed and may be a hit, as after a lock wait.
+# lock, so its wait is never held against another run's lock wait (30 minutes). A refusal (an install's
+# own --wait bound in ADMIT) releases the slot, prints the requeued line and runs admission again, until
+# admitted. After a machine wait or a requeue the tree may have changed and may be a hit, as after a
+# lock wait.
 admit_full() {
+  local waited=0 n
   [ -n "$ADMIT_CMD" ] && [ "$MODE" = full ] || return 0
-  run_admission
-  printf '%s\n' "$ADMIT_TEXT" | grep -q '^MACHINE WAIT ' || return 0
+  until run_admission; do
+    release_lease
+    echo "run-gates: requeued ($ADMIT_REASON)" >&2
+    waited=1
+    # a refusal that comes back at once must not spin on a short host; 1 s steps, so INT or TERM acts within a second
+    n=0
+    while [ "$n" -lt "$REQUEUE_S" ]; do
+      sleep 1
+      n=$((n + 1))
+    done
+  done
+  printf '%s\n' "$ADMIT_TEXT" | grep -q '^MACHINE WAIT ' && waited=1
+  [ "$waited" -eq 1 ] || return 0
   if [ "$CACHE_ON" -eq 1 ]; then
     refresh_state || CACHE_ON=0
     if [ "$CACHE_ON" -eq 1 ] && [ "$NO_CACHE" -eq 0 ] && try_reuse; then exit 0; fi
@@ -1195,8 +1257,15 @@ if [ "$CACHE_ON" -eq 1 ]; then
       fi
       # Not a hit: the machine may have gone short while this run waited. A FULL run is checked once
       # more, holding the lock, and never waits for it here (a wait would hold the lock against the
-      # next run's lock wait).
-      if [ -n "$ADMIT_CMD" ] && [ "$MODE" = full ]; then run_admission --wait 0; fi
+      # next run's lock wait): a refusal releases the lock and the slot, waits in the host queue
+      # (admit_full) and goes back to the lock and these checks.
+      if [ -n "$ADMIT_CMD" ] && [ "$MODE" = full ] && ! run_admission --wait 0; then
+        release_lock
+        release_lease
+        echo "run-gates: requeued ($ADMIT_REASON)" >&2
+        admit_full
+        continue
+      fi
       break
     done
   else
@@ -1460,17 +1529,21 @@ skip_line() {
   return 1
 }
 # Runs gate $1 (its index) once, its output in log $2: the gate and its watchdog in a process group of
-# their own, under wait, so a trap can stop them. Sets G_SECS and G_WHY ("" = it passed).
+# their own, under wait, so a trap can stop them. The gate sees RUN_COUNTED_ONLY=$GATE_ONLY when the
+# flaky retry set GATE_ONLY, and no RUN_COUNTED_ONLY otherwise. Sets G_SECS and G_WHY ("" = it passed).
+GATE_ONLY=""
 launch_gate() {
   local logfile=$2 rx=${GATE_RXS[$1]} mark="$2.timeout" t0 rc=0
   rm -f "$mark"
   t0=$SECONDS
   set -m
-  (cd "$GATE_DIR" && RUN_GATES_MODE="$MODE" RUN_GATES_SINCE="$SINCE" RUN_GATES_CHANGED_FILE="$CHANGED_FILE" \
+  (cd "$GATE_DIR" && if [ -n "$GATE_ONLY" ]; then export RUN_COUNTED_ONLY="$GATE_ONLY"; else unset RUN_COUNTED_ONLY; fi &&
+    RUN_GATES_MODE="$MODE" RUN_GATES_SINCE="$SINCE" RUN_GATES_CHANGED_FILE="$CHANGED_FILE" \
     RUN_GATES_TOP="$GATE_DIR" exec bash -c "${GATE_CMDS[$1]}") >"$2" 2>&1 </dev/null &
   GATE_PID=$!
-  if [ "$GATE_TIMEOUT_S" -gt 0 ]; then
-    watch_gate "$mark" </dev/null >/dev/null 2>&1 &
+  if [ "$GATE_TIMEOUT_S" -gt 0 ] || [ "$HEARTBEAT_S" -gt 0 ]; then
+    # fd 3: run-gates' own stderr, for the heartbeat; the watchdog's own output goes nowhere
+    watch_gate "$mark" "${GATE_NAMES[$1]}" 3>&2 </dev/null >/dev/null 2>&1 &
     WATCH_PID=$!
   fi
   set +m
@@ -1506,7 +1579,11 @@ run_gate_job() {
     R_STATUS=FAIL
     if ids=$(flaky_ids "$G_WHY" "$log" "$cmd" "$secs"); then
       log="$LOG/$name.retry.log"
+      # the failing ids' files, for run-counted to narrow the retry to (RUN_COUNTED_ONLY, absolute)
+      case "$LOG" in /*) GATE_ONLY="$LOG/$name.only" ;; *) GATE_ONLY="$TOP/$LOG/$name.only" ;; esac
+      printf '%s\n' "$ids" | sed 's/ :: .*//' | LC_ALL=C sort -u >"$GATE_ONLY"
       launch_gate "$1" "$log"
+      GATE_ONLY=""
       secs=$((secs + G_SECS))
       if [ -z "$G_WHY" ]; then
         R_STATUS=PASS

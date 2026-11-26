@@ -1904,6 +1904,95 @@ atest('reuse at the merge: with a moved mainline (another product commit landed)
   assert.strictEqual(c.n2, 3);
 });
 
+console.log('\nrun-gates.sh: the requeue and the narrowed flaky retry (SK5, SK7)');
+
+atest('admission: a refusal requeues in-process (the requeued line, then the gates, exit 0); a mutant that restores exit 97 on a refusal fails that check', async () => {
+  const dir = tmp('run-gates-requeue-');
+  const refused = path.join(dir, 'refused');
+  const stub = path.join(dir, 'admit.sh');
+  fs.writeFileSync(stub, [
+    `if [ ! -e ${refused} ]; then : > ${refused}; echo "NOT ADMITTED disk 1.0 GB free < 5; free: x"; exit 1; fi`,
+    'echo "ADMISSION admitted"',
+    '',
+  ].join('\n'));
+  const gates = ["gate a always 'true'"];
+  const env = { RUN_GATES_ADMIT: `sh ${stub}`, RUN_GATES_REQUEUE_SECS: '0' };
+  const check = r => {
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.ok(r.stderr.includes('run-gates: requeued (disk 1.0 GB free < 5)\n'), r.stderr);
+    assert.strictEqual(last(r), 'SUMMARY 1 passed, 0 failed, 0 skipped (full)');
+  };
+  check(await runG(makeRepo(withGates(SOURCE, gates)), [], { env }));
+  const from = '    ADMIT_REASON=$reason\n    return 1\n';
+  assert.ok(SOURCE.includes(from), 'mutation anchor present in the shipped file');
+  fs.rmSync(refused);
+  const m = await runG(makeRepo(withGates(SOURCE.replace(from, '    exit 97\n'), gates)), [], { env });
+  assert.strictEqual(m.status, 97, m.stdout + m.stderr);
+  assert.throws(() => check(m), 'the exit-97 mutant passed the requeue check');
+});
+
+const RUN_COUNTED = path.join(SKILL, 'templates', 'scripts', 'run-counted.mjs');
+
+/**
+ * A repo on main with tests/a.test.mjs (title `a flips`: fails while `marker` is missing and writes
+ * it, or always with `always`), tests/b.test.mjs (`b holds`, passes) and tests/run.sh (both files
+ * through node --test, a script run-counted cannot narrow), gated by gate t running `cmd` and by gate
+ * probe, which prints the RUN_COUNTED_ONLY it sees.
+ */
+function retryRepo(cmd, { always = false } = {}) {
+  const marker = path.join(tmp('run-gates-marker-'), 'marker');
+  const gates = [
+    `gate_counted t always '^COUNTED node [1-9][0-9]* passed' '${cmd}'`,
+    'gate probe always \'echo "only=${RUN_COUNTED_ONLY-unset}"\'',
+  ];
+  const repo = makeRepo(withGates(SOURCE, gates));
+  const flip = always
+    ? "throw new Error('red every time');"
+    : `if (!fs.existsSync(${JSON.stringify(marker)})) { fs.writeFileSync(${JSON.stringify(marker)}, ''); throw new Error('red once'); }`;
+  commitFile(repo, 'tests/a.test.mjs', `import fs from 'node:fs';\nimport { test } from 'node:test';\ntest('a flips', () => { ${flip} });\n`);
+  commitFile(repo, 'tests/b.test.mjs', "import { test } from 'node:test';\ntest('b holds', () => {});\n");
+  commitFile(repo, 'tests/run.sh', 'exec node --test --test-reporter=tap tests/a.test.mjs tests/b.test.mjs\n');
+  const logDir = r => path.join(repo, r.lines[0].replace(/^logs: /, ''));
+  const read = (r, f) => fs.readFileSync(path.join(logDir(r), f), 'utf8');
+  const flakes = path.join(repo, '.git', 'run-gates-cache', 'flakes.jsonl');
+  return { repo, read, flakes };
+}
+const NODE_CMD = `node ${RUN_COUNTED} --kind node --min 1 -- node --test --test-reporter=tap tests/a.test.mjs tests/b.test.mjs`;
+
+atest('flaky retry: the retry runs only the failing file (RUN_COUNTED_ONLY, narrowed to 1 file), a pass is PASS (flaky ...) with a flakes row; the first run never sees RUN_COUNTED_ONLY', async () => {
+  const R = retryRepo(NODE_CMD);
+  // an inherited RUN_COUNTED_ONLY never reaches a first run
+  const r = await runG(R.repo, [], { env: { RUN_COUNTED_ONLY: path.join(tmp('run-gates-outer-'), 'outer.only') } });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.ok(r.lines.some(l => /^PASS t \d+s \S+\/t\.retry\.log \(flaky: tests\/a\.test\.mjs :: a flips, retried\)$/.test(l)), r.stdout);
+  assert.strictEqual(R.read(r, 't.only'), 'tests/a.test.mjs\n');
+  const first = R.read(r, 't.log');
+  assert.ok(!/run-counted: (narrowed|cannot narrow)/.test(first), `the first run was narrowed: ${first}`);
+  assert.ok(first.includes('b holds'), first);
+  const retry = R.read(r, 't.retry.log');
+  assert.ok(retry.includes('run-counted: narrowed to 1 file(s)'), retry);
+  assert.ok(retry.includes('a flips') && !retry.includes('b holds'), `the retry ran more than tests/a.test.mjs: ${retry}`);
+  assert.ok(/^COUNTED node 1 passed \(min 1\)$/m.test(retry), retry);
+  assert.strictEqual(R.read(r, 'probe.log'), 'only=unset\n');
+  assert.strictEqual(fs.readFileSync(R.flakes, 'utf8').trim().split('\n').length, 1);
+});
+
+atest('flaky retry: a red on both runs is FAIL and writes no flakes row; a command run-counted cannot narrow retries whole (cannot narrow)', async () => {
+  const red = retryRepo(NODE_CMD, { always: true });
+  const r = await runG(red.repo, []);
+  assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+  assert.ok(r.lines.some(l => /^FAIL t \d+s \S+\/t\.retry\.log \(exit 1\)$/.test(l)), r.stdout);
+  assert.ok(red.read(r, 't.retry.log').includes('run-counted: narrowed to 1 file(s)'));
+  assert.ok(!fs.existsSync(red.flakes), 'a red that repeated was registered as a flake');
+  const script = retryRepo(`node ${RUN_COUNTED} --kind node --min 1 -- sh tests/run.sh`);
+  const s = await runG(script.repo, []);
+  assert.strictEqual(s.status, 0, s.stdout + s.stderr);
+  assert.ok(s.lines.some(l => /^PASS t \d+s \S+\/t\.retry\.log \(flaky: tests\/a\.test\.mjs :: a flips, retried\)$/.test(l)), s.stdout);
+  const retry = script.read(s, 't.retry.log');
+  assert.ok(/^run-counted: cannot narrow \(.+\); the whole command runs$/m.test(retry), retry);
+  assert.ok(retry.includes('b holds'), `the whole command did not run: ${retry}`);
+});
+
 (async () => {
   for (const [name, fn] of asyncTests) {
     try {

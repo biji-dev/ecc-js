@@ -1316,3 +1316,91 @@ test('check (fx4a2): an unread NAME and a nameless line FAIL until the page name
   assert.deepStrictEqual(refusedLines(ok.lines), [ok1], ok.lines.join('\n'));
   assert.strictEqual(ok.lines[1], ok1, 'right after the bindings line (no project-rules line here)');
 });
+
+// ---- fx4b r4: every write, delete and prune checks its parents; a linked parent blocks up front ---------
+
+const TASK_ENTRY = { path: TASK_PAGE, kind: 'generated', template: 'templates/task-runner/SKILL.md' };
+
+/** A check that copies the real directory rel outside, moves it aside and puts a link to the copy there, then returns OK. -> {check, outside, copied()} */
+function lateLink(top, rel, tag) {
+  const outside = tmpDir(tag);
+  let copied = null;
+  const check = {
+    name: 'setup',
+    run: async () => {
+      fs.cpSync(path.join(top, rel), outside, { recursive: true });
+      fs.renameSync(path.join(top, rel), path.join(top, `${rel}.before`));
+      fs.symlinkSync(outside, path.join(top, rel));
+      copied = walk(outside);
+      return { status: 'OK', lines: [] };
+    },
+  };
+  return { check, outside, copied: () => copied };
+}
+
+test('apply (fx4b r4): a check that swaps .githooks for a link blocks before the guard copy goes; no stub is written outside', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('r4-late-githooks', { ownHook: false, guardCopy: true });
+  assert.ok(plan.files.provided.includes('.githooks/pre-merge-commit'), plan.files.provided.join(', '));
+  const { check, outside, copied } = lateLink(top, '.githooks', 'r4-late-githooks-out');
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: await realStubs(), checks: [check] });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.ok(r.lines[r.lines.length - 1].startsWith('MIGRATE BLOCKED apply failed: .githooks is not a directory'), r.lines.join('\n'));
+  assert.ok(copied() && Object.keys(copied()).includes('pre-merge-commit'), JSON.stringify(copied()));
+  assert.deepStrictEqual(walk(outside), copied(), 'the outside dir is byte-identical to the copy the check made');
+  for (const n of STUBS.filter(s => s !== 'pre-merge-commit')) assert.strictEqual(exists(outside, n), false, `no ${n} stub outside`);
+  assert.match(read(outside, 'pre-merge-commit'), /harness-bootstrap commit guard/, 'the guard copy kept');
+});
+
+test('apply (fx4b r4): a check that swaps .agents for a link blocks; the outside harness-models.json and manifest keep the copied bytes', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('r4-late-agents', { ownHook: false, guardCopy: true });
+  const { check, outside, copied } = lateLink(top, '.agents', 'r4-late-agents-out');
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: await realStubs(), checks: [check] });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.ok(r.lines[r.lines.length - 1].startsWith('MIGRATE BLOCKED apply failed: .agents is not a directory'), r.lines.join('\n'));
+  for (const n of ['harness-models.json', 'harness-manifest.json']) {
+    assert.strictEqual(exists(outside, n), true, `${n} still outside`);
+    assert.strictEqual(walk(outside)[n], copied()[n], `${n} keeps the bytes the check copied`);
+  }
+  assert.deepStrictEqual(walk(outside), copied(), 'the outside dir is byte-identical to the copy the check made');
+});
+
+test('apply (fx4b r4): a committed .agents/skills link with a provided copy below it blocks in the prechecks; nothing outside or in the repository changes', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  const { planFiles } = await load('files-plan.mjs');
+  const { formatPlan } = await load('report.mjs');
+  const { loadHistory } = await load('history.mjs');
+  const { top, home, plan } = await buildRepo('r4-skills-link', { entries: [TASK_ENTRY] });
+  const outside = linkCommitted(top, '.agents/skills', 'r4-skills-link-out');
+  // the plan made with the link in place is ready and lists the copy below the link as provided
+  const manifest = readManifest(top);
+  const files = planFiles({ top, manifest: manifest.manifest, history: loadHistory(), gates: plan.bindings.harnessJson.gates || [] });
+  const report = formatPlan({ manifest, bindings: plan.bindings, files });
+  assert.strictEqual(report.ready, true, report.lines.join('\n'));
+  assert.ok(files.provided.includes(TASK_PAGE), files.provided.join(', '));
+  const before = walk(top);
+  const outsideBefore = walk(outside);
+  assert.ok(Object.keys(outsideBefore).includes(path.join('task-runner', 'SKILL.md')), Object.keys(outsideBefore).join(', '));
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan: { ...plan, manifest: manifest.manifest, files, ready: report.ready }, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE BLOCKED .agents/skills is not a directory: migrate writes below it and never through a link');
+  assert.strictEqual(r.snapshotDir, null);
+  assert.deepStrictEqual(fs.readdirSync(home), [], 'no snapshot dir');
+  assert.deepStrictEqual(walk(outside), outsideBefore, 'the outside SKILL.md and task-runner dir unchanged');
+  assert.deepStrictEqual(walk(top), before);
+});
+
+test('apply (fx4b r4): a check that swaps .agents/skills for a link blocks; nothing is unlinked or pruned outside', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('r4-late-skills', { entries: [TASK_ENTRY] });
+  assert.ok(plan.files.provided.includes(TASK_PAGE), plan.files.provided.join(', '));
+  const { check, outside, copied } = lateLink(top, '.agents/skills', 'r4-late-skills-out');
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs, checks: [check] });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.ok(r.lines[r.lines.length - 1].startsWith('MIGRATE BLOCKED apply failed: .agents/skills is not a directory'), r.lines.join('\n'));
+  assert.deepStrictEqual(walk(outside), copied(), 'the outside dir is byte-identical to the copy the check made');
+  assert.strictEqual(exists(outside, 'task-runner/SKILL.md'), true, 'not unlinked');
+  assert.strictEqual(fs.lstatSync(path.join(outside, 'task-runner')).isDirectory(), true, 'not pruned');
+});

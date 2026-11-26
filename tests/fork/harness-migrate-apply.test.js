@@ -676,6 +676,59 @@ test('checklist: one accepted item per line, after the bindings items', async ()
   assert.deepStrictEqual(checklist({ plan, top, snapshotDir: '/snap', runtimeDir: '/rt' }).filter(l => l.includes(' accepted ')), []);
 });
 
+// ---- fx4b r2: apply never writes through a linked directory ---------------------------------------------
+
+test('apply --accept in force: a linked .agents/harness blocks and restores; nothing lands in the link target', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('link-accept');
+  const { file } = acceptFileOf('link-accept');
+  const outside = tmpDir('link-accept-out');
+  fs.symlinkSync(outside, path.join(top, '.agents', 'harness'));
+  const before = walk(top);
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs, checks: [replayWith(IN_FORCE)], acceptFile: file });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED apply failed: .agents/harness is not a directory; restored ${r.snapshotDir}`);
+  assert.ok(!r.lines.some(l => l.startsWith('MIGRATE accept OK ')), r.lines.join('\n'));
+  assert.deepStrictEqual(fs.readdirSync(outside), [], 'no migrate-accept.json in the link target');
+  assert.strictEqual(fs.readlinkSync(path.join(top, '.agents', 'harness')), outside, 'still the same symlink');
+  assert.deepStrictEqual(walk(top), before);
+});
+
+test('apply: a linked .agents blocks before harness.json is written; the link target stays byte for byte', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('link-agents');
+  const outside = tmpDir('link-agents-out');
+  fs.cpSync(path.join(top, '.agents'), outside, { recursive: true });
+  git(top, ['rm', '-r', '-q', '--cached', '.agents']);
+  fs.rmSync(path.join(top, '.agents'), { recursive: true });
+  fs.symlinkSync(outside, path.join(top, '.agents'));
+  git(top, ['add', '.agents']);
+  git(top, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'linked .agents']);
+  const before = walk(top);
+  const outsideBefore = walk(outside);
+  assert.ok(Object.keys(outsideBefore).includes('harness-manifest.json'), Object.keys(outsideBefore).join(', '));
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED apply failed: .agents is not a directory; restored ${r.snapshotDir}`);
+  assert.ok(!r.lines.some(l => l.startsWith('MIGRATE bindings OK ')), r.lines.join('\n'));
+  assert.deepStrictEqual(walk(outside), outsideBefore, 'the link target is byte-identical');
+  assert.strictEqual(fs.readlinkSync(path.join(top, '.agents')), outside);
+  assert.deepStrictEqual(walk(top), before);
+});
+
+test('apply --accept not in force: a linked .agents/harness changes nothing, the SKIP line, nothing written there', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('link-out');
+  const { file } = acceptFileOf('link-out');
+  const outside = tmpDir('link-out-out');
+  fs.symlinkSync(outside, path.join(top, '.agents', 'harness'));
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs, checks: [replayWith(NOT_IN_FORCE)], acceptFile: file });
+  assert.strictEqual(r.code, 0, r.lines.join('\n'));
+  assert.ok(r.lines.includes('MIGRATE accept SKIP not in force (core differs from the accepted one)'), r.lines.join('\n'));
+  assert.deepStrictEqual(fs.readdirSync(outside), [], 'nothing written in the link target');
+  assert.strictEqual(fs.readlinkSync(path.join(top, '.agents', 'harness')), outside);
+});
+
 // ---- A1 (DEC-53, DEC-56): migrate never silently turns off a hook git runs ----------------------------
 
 const STUBS_URL = pathToFileURL(path.join(SKILL, 'runtime', 'stubs', 'index.mjs')).href;

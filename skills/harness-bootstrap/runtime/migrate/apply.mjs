@@ -107,6 +107,16 @@ function hooksPathOf(top) {
   return { value: r.stdout.trim() || null };
 }
 
+/** Each parent prefix of `rel` that exists is a directory (lstat: a symlink is not one); a missing one is fine. */
+function realDirs(top, rel) {
+  const parts = rel.split('/').slice(0, -1);
+  for (let i = 1; i <= parts.length; i += 1) {
+    const prefix = parts.slice(0, i).join('/');
+    const st = lstatOf(abs(top, prefix));
+    if (st && !st.isDirectory()) throw new Error(`${prefix} is not a directory`);
+  }
+}
+
 /** Removes `rel`'s parent directories while they are empty, up to top; never top, .githooks or .agents. */
 function pruneEmpty(top, rel) {
   const parts = rel.split('/').slice(0, -1);
@@ -264,6 +274,7 @@ export async function applyMigration({
   try {
     // 3. harness.json
     const hj = abs(top, HARNESS_JSON);
+    realDirs(top, HARNESS_JSON); // never written through a linked directory
     if (!inSnap.has(HARNESS_JSON)) created([HARNESS_JSON]);
     writeAtomic(hj, `${JSON.stringify(harnessJson, null, 2)}\n`, modeOf(hj));
     lines.push(`MIGRATE bindings OK wrote ${HARNESS_JSON}`);
@@ -286,6 +297,7 @@ export async function applyMigration({
     // snapshot file when one was there), so the repository keeps what was accepted
     if (acceptFile !== null && verdict !== null) {
       if (verdict.inForce) {
+        realDirs(top, ACCEPT_COPY);
         const bytes = readFileSync(acceptFile);
         if (!inSnap.has(ACCEPT_COPY)) created([ACCEPT_COPY]);
         writeAtomic(abs(top, ACCEPT_COPY), bytes, 0o644);
@@ -436,11 +448,7 @@ export async function applyMigration({
     const notes = abs(top, UPSTREAM_NOTES);
     const notesSt = lstatOf(notes);
     if (notesSt === null) {
-      const parts = UPSTREAM_NOTES.split('/').slice(0, -1);
-      for (let i = 1; i <= parts.length; i += 1) {
-        const d = lstatOf(abs(top, parts.slice(0, i).join('/')));
-        if (d && !d.isDirectory()) throw new Error(`${parts.slice(0, i).join('/')} is not a directory`);
-      }
+      realDirs(top, UPSTREAM_NOTES);
       created([UPSTREAM_NOTES]); // a restore removes it and the directories it leaves empty
       writeAtomic(notes, UPSTREAM_NOTES_TEXT, 0o644);
       lines.push(`MIGRATE files OK created ${UPSTREAM_NOTES}`);

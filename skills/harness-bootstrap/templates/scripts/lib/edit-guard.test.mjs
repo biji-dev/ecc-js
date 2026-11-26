@@ -24,7 +24,7 @@ const ALLOWED = [
 const HOOK = fileURLToPath(new URL('../../.claude/hooks/edit-guard.mjs', import.meta.url));
 const ROOT = path.resolve(path.dirname(HOOK), '..', '..');
 // Imported by its path at run time: the hook exists in the project, never beside this template.
-const { PROTECTED, editedPaths, protectedHit } = await import(pathToFileURL(HOOK).href);
+const { PATTERNS, editedPaths, protectedHit } = await import(pathToFileURL(HOOK).href);
 
 const pipe = (payload) => spawnSync(process.execPath, [HOOK], { input: typeof payload === 'string' ? payload : JSON.stringify(payload), encoding: 'utf8' });
 const claude = (tool, rel) => ({
@@ -36,10 +36,10 @@ const patchOf = (lines) => ['*** Begin Patch', ...lines, '*** End Patch', ''].jo
 const codex = (lines, cwd = ROOT) => ({ tool_name: 'apply_patch', tool_input: { command: patchOf(lines) }, cwd });
 const PATCHES = (rel) => [[`*** Add File: ${rel}`, '+x'], [`*** Update File: ${rel}`, '@@', '-a', '+b'], [`*** Delete File: ${rel}`], ['*** Update File: README.md', `*** Move to: ${rel}`, '@@', '-a', '+b']];
 
-test('the bound lists agree with PROTECTED', () => {
-  assert.ok(PROTECTED.length > 0, 'PROTECTED is empty: the hook allows every edit');
-  for (const rel of REFUSED) assert.ok(PROTECTED.some((re) => re.test(rel)), `${rel} is in REFUSED but PROTECTED allows it`);
-  for (const rel of ALLOWED) assert.ok(!PROTECTED.some((re) => re.test(rel)), `${rel} is in ALLOWED but PROTECTED refuses it`);
+test('the bound lists agree with PATTERNS, the list the hook checks', () => {
+  assert.ok(PATTERNS.length > 0, 'PATTERNS is empty: the hook allows every edit');
+  for (const rel of REFUSED) assert.ok(PATTERNS.some((re) => re.test(rel)), `${rel} is in REFUSED but PATTERNS allows it`);
+  for (const rel of ALLOWED) assert.ok(!PATTERNS.some((re) => re.test(rel)), `${rel} is in ALLOWED but PATTERNS refuses it`);
 });
 
 test('Claude Code: Edit, Write, MultiEdit and NotebookEdit of a protected path are refused through the hook', () => {
@@ -223,6 +223,45 @@ test('a bad PROTECTED entry is dropped, never the guard: the built-ins and the g
     }
   } finally {
     fs.rmSync(top, { recursive: true, force: true });
+  }
+});
+
+test('a binding of edit-guard.BUILT_IN changes nothing: both built-ins still refuse', () => {
+  const both = harnessRepo({ schema: 1, project: 'shop', bindings: { 'edit-guard': { BUILT_IN: [], PROTECTED: [{ re: '^gen/' }] } } });
+  const only = harnessRepo({ schema: 1, project: 'shop', bindings: { 'edit-guard': { BUILT_IN: [] } } });
+  try {
+    for (const [rel, exit] of [['.env', 2], ['node_modules/x/y.js', 2], ['gen/a.ts', 2], ['src/a.ts', 0]]) {
+      const r = pipeIn(both, writeAt(both, rel));
+      assert.equal(r.status, exit, `BUILT_IN and PROTECTED bound, ${rel}: ${r.stderr}`);
+    }
+    for (const rel of ['.env', 'node_modules/x/y.js']) {
+      const r = pipeIn(only, writeAt(only, rel));
+      assert.equal(r.status, 2, `only BUILT_IN bound, ${rel}: ${r.stderr}`);
+    }
+  } finally {
+    for (const d of [both, only]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test('with no harness.json, PATTERNS is BUILT_IN by source and flags (two entries) and PROTECTED is BUILT_IN', () => {
+  const plain = harnessRepo(null);
+  try {
+    const env = { ...process.env };
+    delete env.HARNESS_BINDINGS;
+    delete env.HARNESS_BINDINGS_REF;
+    const probe = [
+      `const g = await import(${JSON.stringify(pathToFileURL(HOOK).href)});`,
+      'const shape = (list) => (Array.isArray(list) ? list.map((re) => [re.source, re.flags]) : null);',
+      'process.stdout.write(JSON.stringify({ same: g.PROTECTED === g.BUILT_IN, builtIn: shape(g.BUILT_IN), patterns: shape(g.PATTERNS) }));',
+    ].join('\n');
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', probe], { cwd: plain, env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const got = JSON.parse(r.stdout);
+    assert.equal(got.same, true, 'PROTECTED is not BUILT_IN with no harness.json');
+    assert.equal(got.builtIn?.length, 2, `BUILT_IN: ${JSON.stringify(got.builtIn)}`);
+    assert.deepEqual(got.patterns, got.builtIn, 'PATTERNS is not BUILT_IN with no harness.json');
+  } finally {
+    fs.rmSync(plain, { recursive: true, force: true });
   }
 });
 

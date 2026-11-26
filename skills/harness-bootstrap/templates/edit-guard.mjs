@@ -3,7 +3,7 @@
 // (Edit|Write|MultiEdit|NotebookEdit), Codex PreToolUse (apply_patch|Edit|Write) and ZCode
 // PreToolUse (Edit|Write).
 // [M] mechanism (ship as-is): reading the edited paths from the hook's stdin JSON, the refusal
-//   and the entry check. [B] binding (re-derived per project): the PROTECTED line below.
+//   and the entry check. [B] binding (re-derived per project): the [B] block below (BUILT_IN, PROTECTED).
 // WHY. A hook that reads the paths from an environment variable never runs: one project's .env
 // guard and formatter read $CLAUDE_FILE_PATHS, which Claude Code does not set (none in the
 // 2.1.308 binary), so the guard never blocked and the formatter never formatted. Both hosts hand
@@ -30,7 +30,8 @@ import { b, findTop, usableEntries } from './scripts/lib/bindings.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-// [B] Repo-relative paths (`/` separators) an agent never edits: env files that hold secrets and
+// --- [B] the protected paths: BUILT_IN and PROTECTED
+// Repo-relative paths (`/` separators) an agent never edits: env files that hold secrets and
 // installed packages. An env file is `.env` or `.envrc`, either with a suffix after `.`, `-`, `_` or
 // `~` (.env.local, .env-local, .env~, .envrc.local), or any `<name>.env` (prod.env); a committed
 // template whose last suffix is example, sample or template (.env.example, .env.production.example)
@@ -39,12 +40,17 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 // the two built-in patterns always stay. Every pattern takes `i`, a project's own too: macOS and
 // Windows volumes are case-insensitive by default, so `.ENV` is `.env` there and `NODE_MODULES/x`
 // writes into node_modules.
-export const PROTECTED = [/(^|\/)(?:\.env(?:rc)?(?:[.~_-](?!(?:[^/]*\.)?(?:example|sample|template)$)[^/]*)?|[^/]+\.env)$/i, /(^|\/)node_modules(\/|$)/i, ...b('edit-guard', 'PROTECTED', [])];
+export const BUILT_IN = [/(^|\/)(?:\.env(?:rc)?(?:[.~_-](?!(?:[^/]*\.)?(?:example|sample|template)$)[^/]*)?|[^/]+\.env)$/i, /(^|\/)node_modules(\/|$)/i];
+export const PROTECTED = b('edit-guard', 'PROTECTED', BUILT_IN);
+// --- end [B]
 
+// The project's own list is PROTECTED when b() bound one; the default (BUILT_IN itself) means none.
+// Nothing reads BUILT_IN through b(): a binding of it changes nothing, and a binding only adds.
 // DEC-44(1): a project entry that is not a usable pattern is dropped (the hook logs it), never thrown.
-const OWN = usableEntries('edit-guard', 'PROTECTED', PROTECTED.splice(2));
-PROTECTED.push(...OWN.kept);
+const OWN = usableEntries('edit-guard', 'PROTECTED', PROTECTED === BUILT_IN ? [] : PROTECTED);
 export const DROPPED = OWN.dropped;
+// The list the guard checks: the built-ins always, then the project's usable entries (a repeat is harmless).
+export const PATTERNS = [...BUILT_IN, ...OWN.kept];
 
 /** `p` relative to `root` with `/` separators when inside it, else `p` itself. */
 function repoRel(root, p) {
@@ -139,7 +145,7 @@ export function editedPaths(input, root = rootFor(input)) {
 
 /** The first protected path the call edits, or null. */
 export function protectedHit(input, root = rootFor(input)) {
-  return editedPaths(input, root).find(({ rel, real }) => PROTECTED.some((re) => re.test(rel) || re.test(real))) ?? null;
+  return editedPaths(input, root).find(({ rel, real }) => PATTERNS.some((re) => re.test(rel) || re.test(real))) ?? null;
 }
 
 /** The hook's answer for one call: `{ exit: 0, stderr: '', hit: null }`, or exit 2 with the BLOCKED line and the hit. */

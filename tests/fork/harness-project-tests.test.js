@@ -18,7 +18,7 @@ const TEMPLATES = path.join(ROOT, 'skills', 'harness-bootstrap', 'templates');
 // The number of tests in each shipped suite. Adding or removing a test changes this on purpose.
 const SUITES = {
   'command-guard': 25,
-  'edit-guard': 12,
+  'edit-guard': 14,
   'harness-guard': 65,
   'context-budget': 8,
   'session-resume': 20,
@@ -237,14 +237,14 @@ mutantFails(
 mutantFails(
   'an edit guard that checks only the lexical path, so a link to a protected path gets through',
   '.claude/hooks/edit-guard.mjs',
-  'PROTECTED.some((re) => re.test(rel) || re.test(real))',
-  'PROTECTED.some((re) => re.test(rel))',
+  'PATTERNS.some((re) => re.test(rel) || re.test(real))',
+  'PATTERNS.some((re) => re.test(rel))',
 );
 mutantFails(
   'an edit guard that checks only the physical path, so a .env link to an allowed file gets through',
   '.claude/hooks/edit-guard.mjs',
-  'PROTECTED.some((re) => re.test(rel) || re.test(real))',
-  'PROTECTED.some((re) => re.test(real))',
+  'PATTERNS.some((re) => re.test(rel) || re.test(real))',
+  'PATTERNS.some((re) => re.test(real))',
 );
 mutantFails(
   'an edit guard that drops `..` from a link target as text, so alias -> jump/../x gets through',

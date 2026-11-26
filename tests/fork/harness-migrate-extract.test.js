@@ -375,6 +375,28 @@ test('every current template with [B] extracts with no stray marker and nothing 
   assert.strictEqual(docs.values.CONFIG.rulesDir, '.claude/rules');
 });
 
+test('strictB refuses nothing in any [B] region the runtime ships (runtime/ and templates/, test files left out)', async () => {
+  const { findRegions } = await load('extract.mjs');
+  const { strictB } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'replay', 'strict-b.mjs')).href);
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true })
+    .flatMap((d) => (d.name === 'node_modules' ? [] : d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]));
+  const files = ['runtime', 'templates'].flatMap((d) => walk(path.join(SKILL, d)))
+    .filter((f) => /\.(mjs|cjs|js)$/.test(f) && !/\.test\./.test(path.basename(f)))
+    .map((f) => ({ rel: path.relative(SKILL, f).split(path.sep).join('/'), text: fs.readFileSync(f, 'utf8') }))
+    .filter((t) => t.text.includes('[B]'))
+    .sort((a, b) => (a.rel < b.rel ? -1 : 1));
+  let entries = 0;
+  const refused = [];
+  for (const t of files) {
+    const read = strictB(t.text, findRegions(t.text, 'js'));
+    entries += read.length;
+    for (const e of read) if (!e.ok) refused.push(`${t.rel}:${e.line} ${e.name} ${e.why}`);
+  }
+  assert.deepStrictEqual(refused, [], 'a [B] value migrate reads through strictB would read as nothing');
+  assert.ok(files.length >= 40, `only ${files.length} files with [B] read`);
+  assert.ok(entries >= 110, `only ${entries} entries read`);
+});
+
 test('history.json is current: a rebuild from its builtFrom gives the same bytes, and builtFrom is in HEAD', async () => {
   const builtFrom = builtFromHere();
   if (!builtFrom) return;

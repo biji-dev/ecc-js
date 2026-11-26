@@ -2,13 +2,14 @@
 // `.agents/harness.json`, moves the project's own git hooks aside, puts the v14 stubs in, removes the
 // project-level hook entries, deletes the copies the runtime now provides and the manifest, adds the
 // .gitignore daily line, creates docs/harness/upstream-notes.md when missing and rewrites standing grants.
-// DEC-39: core.hooksPath at the own .githooks stays as written; under husky it stays husky's .husky/_ and
+// DEC-39: core.hooksPath at the own .githooks is written absolute (unset or relative: git reads a relative
+// one from the directory a command runs in), an absolute one stays; under husky it stays husky's .husky/_ and
 // each hook husky wraps calls its stub from .husky/<name>. Every file it touches is snapshotted outside the repository first (N9), and any failure restores that
 // snapshot. Lines follow C6.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, unlinkSync, writeFileSync,
+  chmodSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { checklist } from './checklist.mjs';
@@ -227,9 +228,13 @@ export async function applyMigration({
   const undo = (why) => {
     const r = restoreSnapshot({ dir, top });
     lines.push(...r.lines);
-    if (setHooksPath) {
+    if (setHooksPath && hp.value === null) {
       const u = git(top, ['config', '--unset', 'core.hooksPath']);
       lines.push(u.status === 0 ? 'MIGRATE hooks OK core.hooksPath unset again' : `MIGRATE hooks FAIL core.hooksPath unset: ${one(u.stderr.trim())}`);
+    } else if (setHooksPath) {
+      // the relative value apply rewrote goes back as written
+      const u = git(top, ['config', 'core.hooksPath', hp.value]);
+      lines.push(u.status === 0 ? `MIGRATE hooks OK core.hooksPath ${one(hp.value)} again` : `MIGRATE hooks FAIL core.hooksPath ${one(hp.value)}: ${one(u.stderr.trim())}`);
     }
     return blocked(r.ok ? `${why}; restored ${dir}` : `${why}; restore failed, the snapshot is at ${dir}`, dir);
   };
@@ -313,11 +318,15 @@ export async function applyMigration({
     const stubCreated = list(stubs && stubs.created);
     for (const l of list(stubs && stubs.lines)) lines.push(one(l));
     if (stubCreated.length) created(stubCreated);
-    if (hp.value === null) {
-      const r = git(top, ['config', 'core.hooksPath', HOOKS_DIR]);
-      if (r.status !== 0) throw new Error(`git config core.hooksPath ${HOOKS_DIR}: ${one(r.stderr.trim())}`);
+    // unset or a relative own .githooks: written absolute, so git run from any directory (inside .git
+    // too) finds the stubs; an absolute one and husky's stay as written
+    const relativeOwn = kind.kind === 'githooks' && kind.relative === true;
+    if (kind.kind === 'unset' || relativeOwn) {
+      const absHooks = join(realpathSync(top), HOOKS_DIR);
+      const r = git(top, ['config', 'core.hooksPath', absHooks]);
+      if (r.status !== 0) throw new Error(`git config core.hooksPath ${absHooks}: ${one(r.stderr.trim())}`);
       setHooksPath = true;
-      lines.push(`MIGRATE hooks OK core.hooksPath ${HOOKS_DIR}`);
+      lines.push(relativeOwn ? `MIGRATE hooks REWRITE core.hooksPath -> ${absHooks}` : `MIGRATE hooks OK core.hooksPath ${absHooks}`);
     }
 
     // 7. settings: the project-level hook entries of ours go

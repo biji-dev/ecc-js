@@ -11,7 +11,9 @@ import { beforeEach, test } from 'node:test';
 import {
   ALIASES, FILE, b, bindingErrors, bindingFrom, findTop, loadBindings, resetBindings, revive, toShell, validateBindings,
 } from './bindings.mjs';
+import * as loader from './bindings.mjs';
 
+const { GUARD_LISTS, entryProblem, usableEntries } = loader;
 const LOADER = new URL('./bindings.mjs', import.meta.url).href;
 
 const tempDirs = [];
@@ -328,4 +330,79 @@ test("bindingFrom: b() over a given object, never the loaded file: aliases, modu
   assert.equal(bindingFrom(base, 'run-gates', 'BUDGET_FULL_MIN', 15), 20);
   assert.equal(bindingFrom(base, 'run-gates', 'BUDGET_SCOPED_MIN', 3), 3);
   assert.equal(bindingFrom(base, 'other', 'BUDGET_FULL_MIN', 15), 15, 'a module-qualified alias reaches only its module');
+});
+
+const NOT_PATTERN = 'not a pattern: want {"re": "<regex>", "flags": "<letters>"}';
+const UNTERMINATED = 'does not compile: Invalid regular expression: /(/: Unterminated group';
+const GOOD_RULE = { name: 'no-make', re: '^make$', reason: 'run the scoped build' };
+
+test('GUARD_LISTS: the two guard lists and their entry kinds, exactly', () => {
+  assert.deepEqual(GUARD_LISTS, { 'edit-guard': { PROTECTED: 'pattern' }, 'command-guard': { EXTRA_RULES: 'rule' } });
+});
+
+test('bindingFrom (DEC-44): a guard list entry that does not revive stays as written; the rest revive; nothing throws', () => {
+  const protectedData = { schema: 1, bindings: { 'edit-guard': { PROTECTED: [{ re: '(' }, { re: '^a/' }] } } };
+  assert.deepEqual(bindingFrom(protectedData, 'edit-guard', 'PROTECTED', []), [{ re: '(' }, /^a\//]);
+  const bad = { name: 'bad', re: { re: '(' }, reason: 'x' };
+  const ruleData = { schema: 1, bindings: { 'command-guard': { EXTRA_RULES: [bad, GOOD_RULE] } } };
+  assert.deepEqual(bindingFrom(ruleData, 'command-guard', 'EXTRA_RULES', []), [bad, GOOD_RULE]);
+});
+
+test('bindingFrom (DEC-45): any other binding whose pattern does not compile still throws where it is read; so does revive', () => {
+  assert.throws(() => bindingFrom({ schema: 1, paths: { critical: ['('] } }, 'review-gate', 'CRITICAL', []), /Unterminated group/);
+  assert.throws(() => revive({ re: '(' }), /Unterminated group/);
+});
+
+test('entryProblem pattern: a RegExp or a compiling {re, flags} is usable; each other entry has its why', () => {
+  assert.equal(entryProblem('pattern', /^a/), null);
+  assert.equal(entryProblem('pattern', { re: '^a', flags: 'i' }), null);
+  assert.equal(entryProblem('pattern', '^x/'), NOT_PATTERN);
+  assert.equal(entryProblem('pattern', { re: '^a', other: 1 }), NOT_PATTERN);
+  assert.equal(entryProblem('pattern', { re: '(' }), UNTERMINATED);
+});
+
+test('entryProblem rule: a {name, re, reason, flags, owner} that compiles is usable; each other entry has its why', () => {
+  assert.equal(entryProblem('rule', GOOD_RULE), null);
+  assert.equal(entryProblem('rule', { ...GOOD_RULE, re: /^make$/, flags: 'i', owner: true }), null);
+  assert.equal(entryProblem('rule', 'no-make'), 'not an object');
+  assert.equal(entryProblem('rule', { re: '^make$', reason: 'r' }), 'no name');
+  assert.equal(entryProblem('rule', { name: 'n', re: '', reason: 'r' }), 'no re');
+  assert.equal(entryProblem('rule', { name: 'n', re: '^make$' }), 'no reason');
+  assert.equal(entryProblem('rule', { ...GOOD_RULE, flags: 'zz' }), 'flags must be letters of dgimsuy');
+  assert.equal(entryProblem('rule', { ...GOOD_RULE, owner: 'yes' }), 'owner must be true or false');
+  assert.equal(entryProblem('rule', { ...GOOD_RULE, test: 'x' }), 'unknown key test');
+  assert.equal(entryProblem('rule', { ...GOOD_RULE, re: '(' }), UNTERMINATED);
+});
+
+test('usableEntries: the usable entries compiled, each other one dropped with its index and why; never throws', () => {
+  const p = usableEntries('edit-guard', 'PROTECTED', [{ re: '^gen/' }, '^x/', { re: '(' }]);
+  assert.deepEqual(p.kept, [/^gen\//]);
+  assert.deepEqual(p.dropped, [
+    { module: 'edit-guard', name: 'PROTECTED', index: 1, why: NOT_PATTERN },
+    { module: 'edit-guard', name: 'PROTECTED', index: 2, why: UNTERMINATED },
+  ]);
+  const r = usableEntries('command-guard', 'EXTRA_RULES', [GOOD_RULE, { name: 'n', re: 'x' }, { ...GOOD_RULE, flags: 'zz' }]);
+  assert.deepEqual(r.kept, [{ name: 'no-make', re: /^make$/, reason: 'run the scoped build', owner: false }]);
+  assert.deepEqual(r.dropped, [
+    { module: 'command-guard', name: 'EXTRA_RULES', index: 1, why: 'no reason' },
+    { module: 'command-guard', name: 'EXTRA_RULES', index: 2, why: 'flags must be letters of dgimsuy' },
+  ]);
+  assert.deepEqual(usableEntries('command-guard', 'EXTRA_RULES', {}), { kept: [], dropped: [] });
+});
+
+test('validateBindings (DEC-44): each unusable guard list entry, as written, is a problem; a guard list that is no list is one', () => {
+  const obj = {
+    schema: 1,
+    bindings: {
+      'edit-guard': { PROTECTED: [{ re: '^gen/' }, '^x/', { re: '(' }] },
+      'command-guard': { EXTRA_RULES: [GOOD_RULE, { name: 'n', re: 'x' }, { ...GOOD_RULE, flags: 'zz' }] },
+    },
+  };
+  assert.deepEqual(validateBindings(obj), [
+    `bindings.edit-guard.PROTECTED[1]: ${NOT_PATTERN}; the guard drops it`,
+    `bindings.edit-guard.PROTECTED[2]: ${UNTERMINATED}; the guard drops it`,
+    'bindings.command-guard.EXTRA_RULES[1]: no reason; the guard drops it',
+    'bindings.command-guard.EXTRA_RULES[2]: flags must be letters of dgimsuy; the guard drops it',
+  ]);
+  assert.deepEqual(validateBindings({ schema: 1, bindings: { 'command-guard': { EXTRA_RULES: {} } } }), ['bindings.command-guard.EXTRA_RULES must be a list']);
 });

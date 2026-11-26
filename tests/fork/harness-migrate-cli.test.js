@@ -306,7 +306,7 @@ async function main() {
     assert.strictEqual(exists(top, 'scripts/build.sh'), true);
     for (const n of ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push']) assert.ok(exists(top, `.githooks/${n}`), n);
     assert.ok(allOk(stubsState({ top })), JSON.stringify(stubsState({ top })));
-    assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), '.githooks');
+    assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), path.join(fs.realpathSync(top), '.githooks'));
     const skips = out.filter((l) => /^MIGRATE (replay|matrix|tests) .*SKIP not built in this runtime$/.test(l));
     assert.deepStrictEqual(skips.map((l) => l.split(' ')[1]), ['replay', 'matrix', 'tests'], r.stdout);
     assert.ok(out.some((l) => l.startsWith('MIGRATE checklist ')), r.stdout);

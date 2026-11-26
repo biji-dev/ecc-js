@@ -12,9 +12,12 @@
 //                                 landing check reads the base commit's bindings, never the branch's
 //   otherwise                     <top>/.agents/harness.json, <top> the nearest directory up from cwd
 //                                 that holds one, never past the first directory holding a .git
-// It never throws and prints nothing. A file that does not parse, or a value of the wrong kind,
+// It prints nothing. Loading never throws: a file that does not parse, or a value of the wrong kind,
 // leaves the default in place and adds a line to bindingErrors(): a gate or landing check that
 // reads bindings refuses while that list is not empty, and `harness bindings --check` prints it.
+// A guard list (GUARD_LISTS) never throws either: an entry that does not revive stays as written,
+// for usableEntries to drop. Any other binding whose pattern does not compile throws where it is
+// read, on purpose (fail closed).
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -147,6 +150,84 @@ export function revive(value) {
   return value;
 }
 
+// The guard lists whose every entry must be usable (DEC-44): the guard drops a bad entry and its hook
+// logs it as guard-error; harness bindings --check and harness migrate --check FAIL on it.
+export const GUARD_LISTS = { 'edit-guard': { PROTECTED: 'pattern' }, 'command-guard': { EXTRA_RULES: 'rule' } };
+
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+/** The entry kind of module:NAME when it is a guard list, else null. */
+const guardKind = (module, name) => (hasOwn(GUARD_LISTS, module) && hasOwn(GUARD_LISTS[module], name) ? GUARD_LISTS[module][name] : null);
+const isPlain = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v) && !(v instanceof RegExp);
+const firstLine = (e) => String(e && e.message !== undefined ? e.message : e).split('\n')[0];
+const RULE_KEYS = new Set(['name', 're', 'reason', 'flags', 'owner']);
+
+function compiles(re, flags) {
+  try {
+    new RegExp(re, flags);
+    return null;
+  } catch (e) {
+    return `does not compile: ${firstLine(e)}`;
+  }
+}
+
+function patternProblem(entry) {
+  if (entry instanceof RegExp) return null;
+  const keys = isPlain(entry) ? Object.keys(entry) : [];
+  if (!isPlain(entry) || typeof entry.re !== 'string' || !keys.every(k => k === 're' || k === 'flags')
+    || (entry.flags !== undefined && typeof entry.flags !== 'string')) {
+    return 'not a pattern: want {"re": "<regex>", "flags": "<letters>"}';
+  }
+  return compiles(entry.re, entry.flags === undefined ? '' : entry.flags);
+}
+
+const nonEmpty = (v) => typeof v === 'string' && v !== '';
+
+function ruleProblem(entry) {
+  if (!isPlain(entry)) return 'not an object';
+  if (!nonEmpty(entry.name)) return 'no name';
+  if (!(entry.re instanceof RegExp) && !nonEmpty(entry.re)) return 'no re';
+  if (!nonEmpty(entry.reason)) return 'no reason';
+  if (entry.flags !== undefined && !(typeof entry.flags === 'string' && /^[dgimsuy]*$/.test(entry.flags))) return 'flags must be letters of dgimsuy';
+  if (entry.owner !== undefined && typeof entry.owner !== 'boolean') return 'owner must be true or false';
+  const extra = Object.keys(entry).find(k => !RULE_KEYS.has(k));
+  if (extra !== undefined) return `unknown key ${extra}`;
+  return compiles(entry.re, entry.flags);
+}
+
+/** Why one guard list entry of `kind` ('pattern' or 'rule') is unusable, or null; never throws. */
+export function entryProblem(kind, entry) {
+  if (kind === 'pattern') return patternProblem(entry);
+  if (kind === 'rule') return ruleProblem(entry);
+  return `not a guard list kind: ${String(kind)}`;
+}
+
+/** A guard list's entries split: { kept, dropped: [{ module, name, index, why }] }; never throws. */
+export function usableEntries(module, name, list) {
+  const out = { kept: [], dropped: [] };
+  if (!Array.isArray(list)) return out; // b() kept the default and recorded the kind line
+  const kind = guardKind(module, name);
+  list.forEach((e, index) => {
+    const why = entryProblem(kind, e);
+    if (why !== null) {
+      out.dropped.push({ module, name, index, why });
+    } else if (kind === 'pattern') {
+      out.kept.push(e instanceof RegExp ? e : new RegExp(e.re, e.flags === undefined ? '' : e.flags));
+    } else {
+      out.kept.push({ name: e.name, re: new RegExp(e.re, e.flags), reason: e.reason, owner: e.owner === true });
+    }
+  });
+  return out;
+}
+
+/** revive() for one guard list entry: one that throws stays as written. */
+function reviveEntry(entry) {
+  try {
+    return revive(entry);
+  } catch {
+    return entry;
+  }
+}
+
 const kindOf = (v) => (v === null ? 'null' : v instanceof RegExp ? 'regex' : Array.isArray(v) ? 'array' : typeof v);
 
 function getPath(data, field) {
@@ -179,7 +260,10 @@ export function bindingFrom(data, module, name, fallback) {
   let where;
   // the alias's kind shapes the value whichever place gave it, so bindings[module][NAME] reads as the field does
   if (own && Object.prototype.hasOwnProperty.call(own, name)) {
-    value = shape(alias && alias.kind, revive(own[name]), fallback);
+    // DEC-44: a guard list revives entry by entry; one that does not compile stays for usableEntries to drop
+    value = guardKind(module, name) && Array.isArray(own[name])
+      ? own[name].map(reviveEntry)
+      : shape(alias && alias.kind, revive(own[name]), fallback);
     where = `bindings.${module}.${name}`;
   } else if (alias && getPath(data, alias.field) !== undefined) {
     value = shape(alias.kind, revive(getPath(data, alias.field)), fallback);
@@ -295,6 +379,22 @@ export function validateBindings(obj, text = null) {
       if (!/^[a-z][a-z0-9.-]*$/.test(m)) p.push(`bindings: module ${m} must be a file basename`);
       if (!names || typeof names !== 'object' || Array.isArray(names)) p.push(`bindings.${m} must be an object`);
       else for (const n of Object.keys(names)) if (!/^[A-Z][A-Z0-9_]*$/.test(n)) p.push(`bindings.${m}.${n}: a binding name is UPPER_SNAKE`);
+    }
+    // DEC-44: each guard list entry as written (never revived here: revive throws on the very entries this reports)
+    for (const [m, names] of Object.entries(GUARD_LISTS)) {
+      const bound = obj.bindings[m];
+      if (!isPlain(bound)) continue;
+      for (const [n, kind] of Object.entries(names)) {
+        if (!hasOwn(bound, n)) continue;
+        if (!Array.isArray(bound[n])) {
+          p.push(`bindings.${m}.${n} must be a list`);
+          continue;
+        }
+        bound[n].forEach((e, i) => {
+          const why = entryProblem(kind, e);
+          if (why !== null) p.push(`bindings.${m}.${n}[${i}]: ${why}; the guard drops it`);
+        });
+      }
     }
   }
   const pretty = JSON.stringify(obj, null, 2);

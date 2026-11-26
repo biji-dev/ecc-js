@@ -108,13 +108,41 @@ async function v14Repo(tag) {
   git(top, ['add', '-A']);
   git(top, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'v14']);
   // set after the commit: no stub ever runs here
-  git(top, ['config', 'core.hooksPath', '.githooks']);
+  git(top, ['config', 'core.hooksPath', path.join(fs.realpathSync(top), '.githooks')]);
   return top;
 }
 
-async function check(top) {
+async function check(top, harnessHome = tmpDir('home')) {
   const { checkMigration } = await load('migrate/check.mjs');
-  return checkMigration({ top, harnessHome: tmpDir('home'), runtimeDir: SKILL });
+  return checkMigration({ top, harnessHome, runtimeDir: SKILL });
+}
+
+/** Replace `from` with `to`, refusing unless `from` occurs exactly once. */
+function once(text, from, to) {
+  assert.strictEqual(text.split(from).length - 1, 1, `one occurrence of ${from}`);
+  return text.replace(from, () => to);
+}
+
+const GUARD_TEMPLATE = path.join(SKILL, 'templates', 'command-guard.mjs');
+const FUNCTION_RULES = [
+  'export const EXTRA_RULES = [',
+  '  {',
+  "    name: 'a-rule',",
+  "    test: ({ argv }) => argv[0] === 'make',",
+  "    reason: 'no make here',",
+  '  },',
+  '  {',
+  '    name: "b-rule",',
+  "    test: ({ argv }) => argv[0] === 'rake',",
+  "    reason: 'no rake here',",
+  '  },',
+  '];',
+].join('\n');
+
+/** An old command-guard copy in the snapshot <home>/migrate/<project>/<stamp>/old, its EXTRA_RULES line `rules`. */
+function oldGuard(home, project, stamp, rules) {
+  const text = once(fs.readFileSync(GUARD_TEMPLATE, 'utf8'), 'export const EXTRA_RULES = [];', rules);
+  put(path.join(home, 'migrate', project, stamp, 'old'), '.claude/hooks/command-guard.mjs', text);
 }
 
 /** The result blocks on `what`, its first FAIL. */
@@ -184,22 +212,95 @@ test('check: a stale stub (the mainline changed in harness.json) blocks', async 
   blockedOn(await check(top), 'stub .githooks/pre-push missing');
 });
 
-test('check: core.hooksPath unset or elsewhere blocks; a trailing slash passes', async () => {
+test('check: core.hooksPath unset, relative or elsewhere blocks; absolute passes, with or without a trailing slash', async () => {
   const top = await v14Repo('hookspath');
+  const absHooks = path.join(fs.realpathSync(top), '.githooks');
   git(top, ['config', '--unset', 'core.hooksPath']);
   blockedOn(await check(top), 'core.hooksPath is unset, not .githooks');
   git(top, ['config', 'core.hooksPath', '.husky']);
   blockedOn(await check(top), "core.hooksPath is .husky, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to .githooks, then run harness migrate again");
-  git(top, ['config', 'core.hooksPath', '.githooks/']);
-  ready(await check(top));
+  // a relative own .githooks: git run inside .git reads it from there and runs no hook
+  for (const v of ['.githooks', '.githooks/', './.githooks']) {
+    git(top, ['config', 'core.hooksPath', v]);
+    blockedOn(await check(top), `core.hooksPath is ${v}, a relative path: git reads it from the directory a command runs in, so a git command run inside .git runs no hook: git config core.hooksPath ${absHooks}`);
+  }
   // DEC-39: the own .githooks written absolute passes; a hooks dir outside the repository blocks
-  git(top, ['config', 'core.hooksPath', path.join(top, '.githooks')]);
-  const r = await check(top);
-  ready(r);
-  assert.ok(r.lines.includes('MIGRATE check OK core.hooksPath .githooks'), r.lines.join('\n'));
+  for (const v of [absHooks, `${absHooks}/`]) {
+    git(top, ['config', 'core.hooksPath', v]);
+    const r = await check(top);
+    ready(r);
+    assert.ok(r.lines.includes('MIGRATE check OK core.hooksPath .githooks'), r.lines.join('\n'));
+  }
   const out = tmpDir('hooks-outside');
   git(top, ['config', 'core.hooksPath', out]);
   blockedOn(await check(top), `core.hooksPath is outside the repository: ${out}: copy the hooks this repository needs into .githooks and set core.hooksPath to .githooks, then run harness migrate again`);
+});
+
+test("check: a linked worktree of a checked repository reads its main checkout's absolute .githooks as OK", async () => {
+  const top = await v14Repo('wt-main');
+  const wt = path.join(tmpDir('wt-side'), 'side');
+  git(top, ['worktree', 'add', '-q', '-b', 'side', wt]);
+  assert.strictEqual(git(wt, ['config', '--get', 'core.hooksPath']).trim(), path.join(fs.realpathSync(top), '.githooks'));
+  const r = await check(wt);
+  assert.ok(r.lines.includes('MIGRATE check OK core.hooksPath .githooks'), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => l.startsWith('MIGRATE check FAIL core.hooksPath')), r.lines.join('\n'));
+});
+
+test("check (DEC-43): the newest snapshot's old command-guard with function rules blocks until harness.json binds EXTRA_RULES", async () => {
+  const top = await v14Repo('rules');
+  const home = tmpDir('rules-home');
+  oldGuard(home, 'shop', '20261125-090000', 'export const EXTRA_RULES = [];');
+  oldGuard(home, 'shop', '20261126-101500', FUNCTION_RULES);
+  const why = "command-guard.EXTRA_RULES: the old install's function rules (a-rule, b-rule) are not rewritten: set bindings.command-guard.EXTRA_RULES in .agents/harness.json (an empty list retires them)";
+  const r = await check(top, home);
+  blockedOn(r, why);
+  assert.strictEqual(r.lines[1], `MIGRATE check FAIL ${why}`, 'right after the bindings line');
+  // an empty list retires them
+  put(top, '.agents/harness.json', { ...HJ, bindings: { 'command-guard': { EXTRA_RULES: [] } } });
+  const ok = await check(top, home);
+  ready(ok);
+  assert.strictEqual(ok.lines[1], "MIGRATE check OK project rules: the old install's function rules are rewritten as data");
+});
+
+test('check (DEC-43): no snapshot, or a newest old copy with no function rules, prints no project-rules line; -2 beats the bare stamp', async () => {
+  const top = await v14Repo('rules-none');
+  const noRules = (r) => assert.ok(!r.lines.some((l) => /project rules|command-guard\.EXTRA_RULES/.test(l)), r.lines.join('\n'));
+  const empty = tmpDir('rules-empty');
+  const a = await check(top, empty);
+  ready(a);
+  noRules(a);
+  // the newest copy has EXTRA_RULES = []: an older one with function rules does not count
+  const home = tmpDir('rules-newest');
+  oldGuard(home, 'shop', '20261126-101500', FUNCTION_RULES);
+  oldGuard(home, 'shop', '20261127-080000', 'export const EXTRA_RULES = [];');
+  const b = await check(top, home);
+  ready(b);
+  noRules(b);
+  // a -2 stamp is newer than the same stamp with no suffix, and -10 newer than -2
+  const suffix = tmpDir('rules-suffix');
+  oldGuard(suffix, 'shop', '20261126-101500', 'export const EXTRA_RULES = [];');
+  oldGuard(suffix, 'shop', '20261126-101500-2', FUNCTION_RULES);
+  blockedOn(await check(top, suffix), "command-guard.EXTRA_RULES: the old install's function rules (a-rule, b-rule) are not rewritten: set bindings.command-guard.EXTRA_RULES in .agents/harness.json (an empty list retires them)");
+  oldGuard(suffix, 'shop', '20261126-101500-10', 'export const EXTRA_RULES = [];');
+  const c = await check(top, suffix);
+  ready(c);
+  noRules(c);
+});
+
+test('check (DEC-44): a guard binding entry that does not compile blocks on bindings, every problem on the line', async () => {
+  const top = await v14Repo('guard-entry');
+  put(top, '.agents/harness.json', { ...HJ, bindings: { 'edit-guard': { PROTECTED: [{ re: '(' }] } } });
+  const r = await check(top);
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  const line = r.lines.find((l) => l.startsWith('MIGRATE check FAIL bindings '));
+  assert.match(line, /^MIGRATE check FAIL bindings bindings\.edit-guard\.PROTECTED\[0\]: does not compile: .*; the guard drops it$/);
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${line.slice('MIGRATE check FAIL '.length)}`);
+  put(top, '.agents/harness.json', { ...HJ, bindings: { 'edit-guard': { PROTECTED: [{ re: '(' }, '^x/'] } } });
+  const two = await check(top);
+  assert.strictEqual(two.code, 1, two.lines.join('\n'));
+  const both = two.lines.find((l) => l.startsWith('MIGRATE check FAIL bindings '));
+  assert.match(both, /^MIGRATE check FAIL bindings bindings\.edit-guard\.PROTECTED\[0\]: does not compile: .*; the guard drops it; bindings\.edit-guard\.PROTECTED\[1\]: not a pattern: want \{"re": "<regex>", "flags": "<letters>"\}; the guard drops it$/);
+  assert.strictEqual(two.lines[two.lines.length - 1], `MIGRATE BLOCKED ${both.slice('MIGRATE check FAIL '.length)}`);
 });
 
 test('check (DEC-39, DEC-41): under husky each hook husky wraps runs its stub first; a stub hook husky does not wrap is a DIFF', async () => {

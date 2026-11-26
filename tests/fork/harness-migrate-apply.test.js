@@ -250,8 +250,9 @@ test('apply: READY, every step done, the snapshot outside the repository; restor
   assert.strictEqual((fs.statSync(path.join(top, '.githooks/pre-commit.local')).mode & 0o777).toString(8), '755');
   // the stubs, and core.hooksPath
   for (const n of STUBS) assert.strictEqual(read(top, `.githooks/${n}`), `exec harness git-hook ${n} "$@"\n`);
-  assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), '.githooks');
-  assert.ok(r.lines.includes('MIGRATE hooks OK core.hooksPath .githooks'));
+  const absHooks = path.join(fs.realpathSync(top), '.githooks');
+  assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), absHooks);
+  assert.ok(r.lines.includes(`MIGRATE hooks OK core.hooksPath ${absHooks}`), r.lines.join('\n'));
   // settings: ours gone, the owner's kept
   const settings = JSON.parse(read(top, '.claude/settings.json'));
   assert.deepStrictEqual(settings.hooks, { PostToolUse: [{ matcher: 'Edit|Write', hooks: [{ type: 'command', command: OWNER, timeout: 30 }] }] });
@@ -339,6 +340,43 @@ test('apply (DEC-39): core.hooksPath at the own .githooks, absolute, is left as 
   assert.ok(!r.lines.some((l) => l.startsWith('MIGRATE hooks OK core.hooksPath')), r.lines.join('\n'));
   assert.strictEqual(exists(top, '.githooks/pre-commit.local'), true);
   for (const n of STUBS) assert.strictEqual(read(top, `.githooks/${n}`), `exec harness git-hook ${n} "$@"\n`);
+});
+
+test('apply: a relative core.hooksPath at the own .githooks is rewritten absolute; git run inside .git then finds the hooks', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  for (const v of ['.githooks', './.githooks']) {
+    const { top, home, plan } = await buildRepo(`rel-githooks-${v.length}`, { hooksPath: v });
+    const absHooks = path.join(fs.realpathSync(top), '.githooks');
+    const inGitDir = () => git(path.join(top, '.git'), ['rev-parse', '--git-path', 'hooks']).trim();
+    // the hole: from inside .git, the relative value names .git/.githooks, where no hook is
+    if (v === '.githooks') assert.strictEqual(inGitDir(), '.githooks');
+    const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
+    assert.strictEqual(r.code, 0, r.lines.join('\n'));
+    assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), absHooks, v);
+    assert.ok(r.lines.includes(`MIGRATE hooks REWRITE core.hooksPath -> ${absHooks}`), `${v}\n${r.lines.join('\n')}`);
+    assert.ok(!r.lines.some((l) => l.startsWith('MIGRATE hooks OK core.hooksPath')), r.lines.join('\n'));
+    if (v === '.githooks') assert.strictEqual(inGitDir(), absHooks, 'git run inside .git finds the stubs');
+  }
+});
+
+test('apply: a relative core.hooksPath is put back as written when the apply fails; a failing check never changes it', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('rel-undo', { hooksPath: '.githooks' });
+  const before = walk(top);
+  const checks = [{ name: 'matrix', run: async () => ({ status: 'DIFF', lines: ['MIGRATE matrix DIFF guard: 1 answer changed'] }) }];
+  const d = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs, checks });
+  assert.strictEqual(d.lines[d.lines.length - 1], 'MIGRATE BLOCKED matrix', d.lines.join('\n'));
+  assert.deepStrictEqual(walk(top), before);
+  assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), '.githooks');
+  // a failure after the stubs step (a grant file that is gone throws in step 11) runs the undo
+  const files = { ...plan.files, grants: [...plan.files.grants, { file: 'docs/gone.md', line: 1, text: 'Grant: x', action: 'REWRITE' }] };
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan: { ...plan, files }, now: NOW, writeStubs: fakeStubs });
+  assert.strictEqual(r.code, 1);
+  assert.ok(r.lines.includes(`MIGRATE hooks REWRITE core.hooksPath -> ${path.join(fs.realpathSync(top), '.githooks')}`), r.lines.join('\n'));
+  assert.ok(r.lines.includes('MIGRATE hooks OK core.hooksPath .githooks again'), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED apply failed: grant file docs/gone.md is gone; restored ${r.snapshotDir}`);
+  assert.deepStrictEqual(walk(top), before);
+  assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), '.githooks');
 });
 
 test('apply (DEC-39): under husky each hook husky wraps calls its stub, core.hooksPath stays, and a restore puts the tree back', async () => {

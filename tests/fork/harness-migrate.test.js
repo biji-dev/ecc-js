@@ -986,6 +986,16 @@ async function judgmentHalf(fx, { pageLines }) {
     POINTER_BLOCK.end,
   ];
   writeFileSync(join(fx.repo, 'AGENTS.md'), `${kept}\n\n${pointer.join('\n')}\n`);
+
+  // DEC-43 (2): the owner rewrites the old install's function rule as data in harness.json
+  const harnessFile = join(fx.repo, '.agents/harness.json');
+  const obj = JSON.parse(readFileSync(harnessFile, 'utf8'));
+  if (!obj.bindings || typeof obj.bindings !== 'object') obj.bindings = {};
+  if (!obj.bindings['command-guard'] || typeof obj.bindings['command-guard'] !== 'object') obj.bindings['command-guard'] = {};
+  obj.bindings['command-guard'].EXTRA_RULES = [
+    { name: 'no-db-reset', re: '(^|[\\s;&|])npx\\s+(\\S+\\s+)*db-reset(\\s|$)', reason: 'a database reset drops the shared dev data: ask the owner to run it' },
+  ];
+  writeFileSync(harnessFile, `${JSON.stringify(obj, null, 2)}\n`);
 }
 
 // Shallow clone: every release commit the fixtures read must be here, else no case runs.
@@ -1096,7 +1106,7 @@ function registerCases() {
       for (const c of exp.settingsRemove) assert.ok(!cmds.includes(c), `settings still hold ${c}`);
       for (const c of exp.settingsKeep) assert.ok(cmds.includes(c), `settings lost ${c}`);
       // hooksPath, .gitignore, upstream notes, the manifest
-      assert.strictEqual(fxGit(fx, ['config', '--get', 'core.hooksPath']).trim(), '.githooks');
+      assert.strictEqual(fxGit(fx, ['config', '--get', 'core.hooksPath']).trim(), join(realpathSync(fx.repo), '.githooks'));
       assert.ok(read(fx, '.gitignore').split('\n').includes('.agents/harness/daily/'));
       assert.ok(lstatSync(join(fx.repo, 'docs/harness/upstream-notes.md')).isFile());
       assert.strictEqual(exists(fx, '.agents/harness-manifest.json'), false);
@@ -1166,8 +1176,9 @@ function registerCases() {
       const pre = migrate(fx, '--check');
       assert.strictEqual(pre.status, 1, pre.out);
       for (const l of pre.lines.filter((x) => x.startsWith('MIGRATE check FAIL '))) {
-        assert.match(l.slice('MIGRATE check FAIL '.length), /^(page |process\.md |AGENTS\.md)/, l);
+        assert.match(l.slice('MIGRATE check FAIL '.length), /^(page |process\.md |AGENTS\.md|command-guard\.EXTRA_RULES: )/, l);
       }
+      assert.ok(pre.lines.includes("MIGRATE check FAIL command-guard.EXTRA_RULES: the old install's function rules (no-db-reset) are not rewritten: set bindings.command-guard.EXTRA_RULES in .agents/harness.json (an empty list retires them)"), pre.out);
       for (const what of [
         'bindings .agents/harness.json', 'manifest .agents/harness-manifest.json gone', 'stubs 4 current',
         'core.hooksPath .githooks', 'no harness copy left', 'no harness hook entry left',
@@ -1187,6 +1198,7 @@ function registerCases() {
       assert.strictEqual(ok.status, 0, ok.out);
       assert.strictEqual(last(ok), 'MIGRATE READY', ok.out);
       assert.ok(!ok.lines.some((l) => l.startsWith('MIGRATE check FAIL ')), ok.out);
+      assert.ok(ok.lines.includes("MIGRATE check OK project rules: the old install's function rules are rewritten as data"), ok.out);
 
       // g. nothing to do
       const dry2 = migrate(fx, '--dry-run');

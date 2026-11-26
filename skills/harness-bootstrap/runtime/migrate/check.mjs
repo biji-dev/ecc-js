@@ -1,16 +1,19 @@
 // harness-bootstrap migrate: `harness migrate --check`, the test of a migrated repository (v14). It checks,
-// in order: the bindings, the manifest gone, the four stubs, core.hooksPath (DEC-39: the own .githooks, or
+// in order: the bindings, the project rules (DEC-43: function rules in the newest snapshot's old command-guard
+// are rewritten as bindings.command-guard.EXTRA_RULES), the manifest gone, the four stubs, core.hooksPath
+// (DEC-39: the own .githooks written absolute, or
 // husky's .husky/_ with each hook husky wraps calling its stub), no harness copy left, no hook
 // entry of ours left, no own git hook that runs a harness file that is gone, the project page, AGENTS.md's blocks, the .gitignore daily line, the upstream notes
 // and the own-agent copies. Each line is `MIGRATE check OK|DIFF|FAIL <what>`; the last is `MIGRATE READY`
 // or `MIGRATE BLOCKED <the first FAIL's what>`. DIFF never blocks. It only reads: its one spawn is git.
 import { spawnSync } from 'node:child_process';
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { validateBindings } from '../lib/bindings.mjs';
 import { stubsState, STUB_NAMES } from '../stubs/index.mjs';
 import { OWN_AGENTS } from '../install/copy.mjs';
 import { AGENTS_KEEP, lineCount, PAGE, PAGE_MAX_LINES, POINTER_BLOCK, PROCESS } from './checklist.mjs';
+import { extractBindings } from './extract.mjs';
 import {
   guardCallLines, huskyRunsStub, hooksPathKind, HUSKY_DIR, isHarnessHookCommand, MANIFEST_PATH, pathRefs, SETTINGS_FILES, UPSTREAM_NOTES,
 } from './files-plan.mjs';
@@ -111,8 +114,65 @@ function checkBindings(top, r) {
     return r('FAIL', `bindings ${HARNESS_JSON} does not parse: ${error.message}`);
   }
   const problems = validateBindings(obj, text);
-  if (problems.length) return r('FAIL', `bindings ${problems[0]}`);
+  if (problems.length) return r('FAIL', `bindings ${problems.join('; ')}`);
   return r('OK', `bindings ${HARNESS_JSON}`);
+}
+
+const PROJECT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const SNAPSHOT_DIR = /^(\d{8}-\d{6})(?:-(\d+))?$/;
+const OLD_GUARD = '.claude/hooks/command-guard.mjs';
+
+/** The newest snapshot directory under `dir` (by stamp, then by suffix as a number, none = 1), or null. */
+function newestSnapshot(dir) {
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return null;
+  }
+  const stamps = names.map((n) => SNAPSHOT_DIR.exec(n)).filter(Boolean)
+    .map((m) => ({ name: m[0], stamp: m[1], n: m[2] === undefined ? 1 : Number(m[2]) }))
+    .sort((a, b) => (a.stamp < b.stamp ? -1 : a.stamp > b.stamp ? 1 : a.n - b.n));
+  return stamps.length ? join(dir, stamps[stamps.length - 1].name) : null;
+}
+
+/** harness.json as an object, or null when it is missing or does not parse (the bindings check says so). */
+function harnessJsonOf(top) {
+  const text = readText(abs(top, HARNESS_JSON));
+  if (text === null) return null;
+  try {
+    const obj = parseJson(text);
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * DEC-43 (2): the newest snapshot's old command-guard (read through extract.mjs only: never imported,
+ * never run) had function rules, so harness.json must bind command-guard.EXTRA_RULES as data. No line
+ * when there is no project, harness home, snapshot, old copy or function rule.
+ */
+function checkProjectRules(top, harnessHome, r) {
+  if (!harnessHome) return;
+  const obj = harnessJsonOf(top);
+  if (!obj || typeof obj.project !== 'string' || !PROJECT_NAME.test(obj.project)) return;
+  const snap = newestSnapshot(join(harnessHome, 'migrate', obj.project));
+  if (snap === null) return;
+  const file = abs(join(snap, 'old'), OLD_GUARD);
+  if (!isFile(file)) return;
+  const source = readText(file);
+  if (source === null) return;
+  const ext = extractBindings(source, { kind: 'js' });
+  const unparsed = ext.unparsed.find((u) => u.name === 'EXTRA_RULES');
+  const decl = Object.prototype.hasOwnProperty.call(ext.functions, 'EXTRA_RULES') ? ext.functions.EXTRA_RULES : unparsed ? unparsed.source : null;
+  if (decl === null) return;
+  const ruleNames = [...new Set([...String(decl).matchAll(/name:\s*(['"])([^'"\n]*)\1/g)].map((m) => m[2]))];
+  const own = obj.bindings && typeof obj.bindings === 'object' ? obj.bindings['command-guard'] : null;
+  if (own && typeof own === 'object' && Array.isArray(own.EXTRA_RULES)) {
+    return r('OK', "project rules: the old install's function rules are rewritten as data");
+  }
+  return r('FAIL', `command-guard.EXTRA_RULES: the old install's function rules (${ruleNames.length ? ruleNames.join(', ') : 'unnamed'}) are not rewritten: set bindings.command-guard.EXTRA_RULES in .agents/harness.json (an empty list retires them)`);
 }
 
 /** The mainline harness.json names (a string or an array's first element), else main. */
@@ -148,7 +208,9 @@ function checkHooksPath(top, r) {
   }
   const v = g.status === 0 ? g.stdout.trim() : '';
   const kind = hooksPathKind(top, v || null);
-  if (kind.kind === 'githooks') r('OK', `core.hooksPath ${HOOKS_DIR}`);
+  if (kind.kind === 'githooks' && kind.relative === true) {
+    r('FAIL', `core.hooksPath is ${v}, a relative path: git reads it from the directory a command runs in, so a git command run inside .git runs no hook: git config core.hooksPath ${join(realpathSync(top), HOOKS_DIR)}`);
+  } else if (kind.kind === 'githooks') r('OK', `core.hooksPath ${HOOKS_DIR}`);
   else if (kind.kind === 'unset') r('FAIL', `core.hooksPath is unset, not ${HOOKS_DIR}`);
   else if (kind.why) r('FAIL', kind.why);
   if (kind.kind !== 'husky') return kind;
@@ -383,11 +445,11 @@ function checkOwnAgents(top, r) {
 }
 
 /**
- * Checks a migrated repository at `top`. harnessHome and runtimeDir are taken for the command's call
- * and not read. -> {code, lines}: code 0 with a last line `MIGRATE READY`, else 1 and `MIGRATE BLOCKED <what>`.
+ * Checks a migrated repository at `top`. harnessHome is read for the newest migrate snapshot (DEC-43),
+ * runtimeDir for its templates. -> {code, lines}: code 0 with a last line `MIGRATE READY`, else 1 and
+ * `MIGRATE BLOCKED <what>`.
  */
 export async function checkMigration({ top, harnessHome = null, runtimeDir = null } = {}) {
-  void harnessHome;
   const lines = [];
   let firstFail = null;
   const r = (status, what) => {
@@ -405,6 +467,7 @@ export async function checkMigration({ top, harnessHome = null, runtimeDir = nul
   };
 
   run('bindings', () => checkBindings(top, r));
+  run('project rules', () => checkProjectRules(top, harnessHome, r));
   run('manifest', () => (lstatOf(abs(top, MANIFEST_PATH))
     ? r('FAIL', 'manifest still present: run harness migrate --apply')
     : r('OK', `manifest ${MANIFEST_PATH} gone`)));

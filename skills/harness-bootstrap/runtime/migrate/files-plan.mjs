@@ -1302,7 +1302,9 @@ export function tildePath(p) {
 
 /**
  * DEC-39: what core.hooksPath `value` is for the repository at `top`: {kind, dir, why}. kind 'unset';
- * 'githooks' (its real path is `<top>/.githooks`, written absolute or relative: left as written); 'husky'
+ * 'githooks' (its real path is `<top>/.githooks`, or in a linked worktree its main checkout's .githooks,
+ * core.hooksPath being shared config), with `relative` true when the value as written (after `~`) is not
+ * an absolute path, which git reads from the directory a command runs in; 'husky'
  * (husky's `<top>/.husky/_`, with its runner `h`: kept, the hooks are `.husky/<name>`); 'inside' (another
  * directory of the repository) or 'outside' (any other place). For the last two `why` is the block, naming
  * the fix; `dir` is the directory whose files git runs as hooks, from top (null when none is read).
@@ -1317,9 +1319,15 @@ export function hooksPathKind(top, value) {
   };
   const p = tildePath(v);
   if (p === null) return outside;
-  const rel = toPosix(relative(realish(top), realish(isAbsolute(p) ? p : join(top, p))));
-  if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) return outside;
-  if (rel === GITHOOKS) return { kind: 'githooks', dir: GITHOOKS, why: null };
+  const resolved = realish(isAbsolute(p) ? p : join(top, p));
+  const rel = toPosix(relative(realish(top), resolved));
+  if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {
+    // a linked worktree reads the shared config: its main checkout's absolute .githooks is what apply writes
+    const main = linkedWorktreeMain(top);
+    if (main !== null && resolved === join(main, GITHOOKS)) return { kind: 'githooks', dir: GITHOOKS, why: null, relative: false };
+    return outside;
+  }
+  if (rel === GITHOOKS) return { kind: 'githooks', dir: GITHOOKS, why: null, relative: !isAbsolute(p) };
   const runner = lstatOf(join(top, HUSKY_DIR, '_', 'h'));
   if (rel === `${HUSKY_DIR}/_` && runner && runner.isFile()) return { kind: 'husky', dir: HUSKY_DIR, why: null };
   return {

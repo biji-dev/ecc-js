@@ -7,8 +7,11 @@
  *      one in the same transaction), so a sync passes and local work does not. A deletion line is the sh
  *      guard's: it refuses it as delete-mainline, but for pack-refs' prune, which passes on every host.
  *   2. The commit guard templates/harness-guard.sh, bound from harness.json and run from the runtime, with
- *      the same args and stdin. With no repository or no harness.json it still runs (the template's own
- *      defaults): it decides a bare repository and a move from outside the working tree.
+ *      the same args and stdin. The bindings come from the committed mainline first (DEC-58, guardValues
+ *      with the stub's HARNESS_STUB_MAINLINE; in `prepared` the mainline ref still holds its old value):
+ *      refs/heads/<mainline>, else HEAD, else the working tree when no commit holds harness.json. With no
+ *      repository, or harness.json in none of the three, it still runs (the template's own defaults): it
+ *      decides a bare repository and a move from outside the working tree.
  *   3. .githooks/reference-transaction.local with the same args and stdin.
  * Each refusal appends a deny line to the guard log.
  */
@@ -26,7 +29,7 @@ export async function run({ args = [], stdin = Buffer.alloc(0), ctx, env = proce
   if (state !== 'prepared') return 0;
   const cwd = process.cwd();
   const top = repoOf(cwd);
-  const g = guardValues(ctx.runtimeDir, top);
+  const g = guardValues(ctx.runtimeDir, top, env);
   const mainline = g.values.MAINLINE;
   const cmd = `reference-transaction ${state}`;
   const deny = (rule, reason) => appendGuardLog(ctx.home, {

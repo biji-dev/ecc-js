@@ -1452,6 +1452,27 @@ if (!hasGit) {
     assert.strictEqual(rtLog(hhAlpha, dir).length, quiet, 'a branch commit wrote a guard-log line');
   });
 
+  test('runtime git hooks: with no registry file, reset --hard HEAD~1 on main is refused (mainline-rewind) and branch -D main (delete-mainline); a fast-forward and a branch commit pass', () => {
+    const dir = rtRepo(hhAlpha);
+    assertAllowed(rtCommit(dir, hhAlpha, RT_OWNER));
+    fs.rmSync(path.join(dir, '.claude', 'registry.md'));
+    const tip = rtRev(dir, 'main');
+    let before = rtLog(hhAlpha, dir).length;
+    assertRefused(rtGit(dir, ['reset', '-q', '--hard', 'HEAD~1'], hhAlpha), /REFUSE - mainline-rewind: /);
+    assert.strictEqual(rtRev(dir, 'main'), tip, 'main did not move');
+    assert.strictEqual(rtLast(hhAlpha, dir, before).rule, 'mainline-rewind');
+    rtOk(dir, ['reset', '-q', '--hard'], hhAlpha);
+    rtOk(dir, ['switch', '-qc', 'fix/r'], hhAlpha);
+    assertAllowed(rtCommit(dir, hhAlpha));
+    before = rtLog(hhAlpha, dir).length;
+    assertRefused(rtGit(dir, ['branch', '-D', 'main'], hhAlpha), /REFUSE - delete-mainline: /);
+    assert.strictEqual(rtRev(dir, 'main'), tip, 'main is still there');
+    assert.strictEqual(rtLast(hhAlpha, dir, before).rule, 'delete-mainline');
+    rtOk(dir, ['switch', '-q', 'main'], hhAlpha);
+    assertAllowed(rtGit(dir, ['merge', '-q', '--ff-only', 'fix/r'], hhAlpha));
+    assert.strictEqual(rtRev(dir, 'main'), rtRev(dir, 'fix/r'), 'the fast-forward moved main');
+  });
+
   test('runtime git hooks: pre-push sends to main only merges and record-only commits that landed, never a deletion or a rewrite', () => {
     const dir = rtRepo(hhAlpha);
     const bare = rtBare(dir, hhAlpha);
@@ -1558,6 +1579,80 @@ if (!hasGit) {
     rtRefused(rtGit(dir, ['push', '-q', 'origin', 'main'], hhBeta), 'home-host', /main is pushed only from alpha \(\.agents\/harness\.json home\); this host is beta\./);
   });
 
+  test('runtime git hooks (r1b): on main, git rm .agents/harness.json then a commit is refused as a main commit is (home-host), main unchanged', () => {
+    const dir = rtRepo(hhBeta, { json: { schema: 1, home: 'alpha' } });
+    const HOME_HOST = /main commits only on alpha \(\.agents\/harness\.json home\); this host is beta\./;
+    // control: a main commit with harness.json in place
+    rtRefused(rtCommit(dir, hhBeta), 'home-host', HOME_HOST);
+    const head = rtRev(dir, 'main');
+    rtOk(dir, ['rm', '-q', '.agents/harness.json'], hhBeta);
+    const r = rtGit(dir, ['commit', '-qm', 'drop harness.json'], hhBeta);
+    rtRefused(r, 'home-host', HOME_HOST);
+    assert.strictEqual(rtRev(dir, 'main'), head, 'main did not move');
+  });
+
+  test('runtime git hooks (r1c hole 2): a feature that deleted .agents/harness.json pushing feature:main is refused (push-mainline) as the control push is; origin main stays', () => {
+    const dir = rtRepo(hhAlpha);
+    const bare = rtBare(dir, hhAlpha);
+    const originMain = rtOk(bare, ['rev-parse', 'main'], hhAlpha);
+    const pushLine = (branch) => {
+      const r = rtGit(dir, ['push', '-q', 'origin', `${branch}:main`], hhAlpha);
+      rtRefused(r, 'push-mainline');
+      assert.strictEqual(rtOk(bare, ['rev-parse', 'main'], hhAlpha), originMain, `${branch}: origin main did not move`);
+      const line = r.stderr.split('\n').find((l) => l.startsWith('harness: push-mainline: '));
+      return line.replace(/\b[0-9a-f]{12}\b/g, '<sha>');
+    };
+    rtOk(dir, ['switch', '-qc', 'fix/p'], hhAlpha);
+    assertAllowed(rtCommit(dir, hhAlpha, {}, 'p.txt'));
+    const control = pushLine('fix/p');
+    rtOk(dir, ['switch', '-q', 'main'], hhAlpha);
+    rtOk(dir, ['switch', '-qc', 'fix/q'], hhAlpha);
+    rtOk(dir, ['rm', '-q', '.agents/harness.json'], hhAlpha);
+    assertAllowed(rtGit(dir, ['commit', '-qm', 'drop harness.json'], hhAlpha));
+    assert.ok(!fs.existsSync(path.join(dir, '.agents', 'harness.json')), 'the checkout has no harness.json');
+    assert.strictEqual(pushLine('fix/q'), control, 'the push of the feature without harness.json is refused as the control is');
+  });
+
+  test('runtime git hooks (r1c): guardValues reads refs/heads/<HARNESS_STUB_MAINLINE>, else HEAD, else the working tree; a name that is no branch name or starts with - reads no ref', () => {
+    // main holds project from-main; HEAD (fix/s) holds from-head; the working tree holds from-tree
+    const dir = rtRepo(hhAlpha, { json: { schema: 1, project: 'from-main' } });
+    // a branch named -x that holds the file too, made with update-ref (git branch refuses the name)
+    rtOk(dir, ['update-ref', 'refs/heads/-x', 'main'], hhAlpha);
+    rtOk(dir, ['switch', '-qc', 'fix/s'], hhAlpha);
+    fs.writeFileSync(path.join(dir, '.agents', 'harness.json'), `${JSON.stringify({ schema: 1, project: 'from-head' })}\n`);
+    rtOk(dir, ['add', '.agents/harness.json'], hhAlpha);
+    assertAllowed(rtGit(dir, ['commit', '-qm', 'HEAD holds from-head'], hhAlpha));
+    fs.writeFileSync(path.join(dir, '.agents', 'harness.json'), `${JSON.stringify({ schema: 1, project: 'from-tree' })}\n`);
+    const trace = path.join(rtTmp('trace'), 'git.trace');
+    const probe = (stub) => JSON.parse(rtNode(`
+      import { guardValues } from ${JSON.stringify(rtUrl('git-hooks/common.mjs'))};
+      process.env.GIT_TRACE = ${JSON.stringify(trace)};
+      const env = ${JSON.stringify(stub === undefined ? {} : { HARNESS_STUB_MAINLINE: stub })};
+      const g = guardValues(${JSON.stringify(RT_SKILL)}, ${JSON.stringify(dir)}, env);
+      process.stdout.write(JSON.stringify({ source: g.source, project: g.project, harness: g.harness }));
+    `));
+    assert.deepStrictEqual(probe('main'), { source: 'mainline', project: 'from-main', harness: true });
+    assert.deepStrictEqual(probe(undefined), { source: 'head', project: 'from-head', harness: true });
+    for (const bad of ['a b', '-x']) {
+      fs.rmSync(trace, { force: true });
+      assert.deepStrictEqual(probe(bad), { source: 'head', project: 'from-head', harness: true }, `HARNESS_STUB_MAINLINE ${JSON.stringify(bad)}`);
+      const seen = fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8') : '';
+      assert.ok(seen.includes('HEAD:.agents/harness.json'), `the trace shows the HEAD read: ${seen}`);
+      assert.ok(!seen.includes(`refs/heads/${bad}`), `a ref was read with ${JSON.stringify(bad)}: ${seen}`);
+    }
+    // a first install: no commit holds the file, the working tree does
+    const fresh = rtTmp('fresh');
+    rtOk(fresh, ['init', '-q', '-b', 'main'], hhAlpha);
+    fs.mkdirSync(path.join(fresh, '.agents'));
+    fs.writeFileSync(path.join(fresh, '.agents', 'harness.json'), `${JSON.stringify({ schema: 1, project: 'first' })}\n`);
+    const g = JSON.parse(rtNode(`
+      import { guardValues } from ${JSON.stringify(rtUrl('git-hooks/common.mjs'))};
+      const g = guardValues(${JSON.stringify(RT_SKILL)}, ${JSON.stringify(fresh)}, { HARNESS_STUB_MAINLINE: 'main' });
+      process.stdout.write(JSON.stringify({ source: g.source, project: g.project, harness: g.harness }));
+    `));
+    assert.deepStrictEqual(g, { source: 'worktree', project: 'first', harness: true });
+  });
+
   test('runtime git hooks: with home unset beta moves main; a host.json with no host turns the home-host check off and says so', () => {
     const plain = rtRepo(hhBeta);
     assertAllowed(rtCommit(plain, hhBeta));
@@ -1618,6 +1713,69 @@ if (!hasGit) {
     e = rtLast(hhOpen, dir, before);
     assert.strictEqual(e.decision, 'deny');
     assert.strictEqual(e.rule, 'guard-error');
+  });
+
+  // GIT_HOOK_UNDER_TEST points this test at another copy of git-hook.mjs.
+  test('runtime git-hook (C7): its inline HOOK_NAMES equals STUB_NAMES, and every static import is a node: built-in', () => {
+    const file = process.env.GIT_HOOK_UNDER_TEST || path.join(RT_SKILL, 'runtime', 'commands', 'git-hook.mjs');
+    const src = fs.readFileSync(file, 'utf8');
+    const m = src.match(/^const HOOK_NAMES = (\[[^\]]*\]);$/m);
+    assert.ok(m, `${file}: no one-line const HOOK_NAMES = [...]`);
+    const names = JSON.parse(m[1].replace(/'/g, '"'));
+    const stubNames = JSON.parse(rtNode(`import { STUB_NAMES } from '${rtUrl('stubs/index.mjs')}'; console.log(JSON.stringify(STUB_NAMES));`));
+    assert.deepStrictEqual(names, stubNames, `HOOK_NAMES ${JSON.stringify(names)} is not STUB_NAMES ${JSON.stringify(stubNames)}`);
+    const froms = [...src.matchAll(/^import\s+(?:[^;]*?\sfrom\s+)?['"]([^'"]+)['"]/gm)].map((x) => x[1]);
+    assert.ok(froms.length > 0, `${file}: no static import found`);
+    assert.deepStrictEqual(froms.filter((x) => !x.startsWith('node:')), [], `${file}: a static import that is not node:`);
+  });
+
+  test('runtime git hooks (C7): a runtime copy without runtime/guard/log.mjs still answers G9: a branch commit passes with the guard-error line, a main commit is refused', () => {
+    rtSetup();
+    const root = rtTmp('broken');
+    const copy = path.join(root, 'copy');
+    fs.cpSync(RT_SKILL, copy, { recursive: true, filter: (p) => !p.endsWith('.test.mjs') });
+    const hh = path.join(root, 'hh');
+    fs.mkdirSync(path.join(hh, 'runtime'), { recursive: true });
+    fs.symlinkSync(copy, path.join(hh, 'runtime', 'current'));
+    rtNode(`import { writeShim } from ${JSON.stringify(rtUrl('install/shim.mjs'))}; writeShim({ harnessHome: ${JSON.stringify(hh)}, node: process.execPath });`);
+    const dir = rtRepo(hh);
+    fs.rmSync(path.join(copy, 'runtime', 'guard', 'log.mjs'));
+    rtOk(dir, ['switch', '-qc', 'fix/c7'], hh);
+    const r = rtCommit(dir, hh);
+    assertAllowed(r);
+    assert.ok(/^harness git-hook pre-commit: .*; passed \(the change is not to main\)\.$/m.test(r.stderr), r.stderr);
+    rtOk(dir, ['switch', '-q', 'main'], hh);
+    const m = rtCommit(dir, hh);
+    assert.notStrictEqual(m.status, 0, 'a main commit went through a runtime with no log.mjs');
+    assert.ok(m.stderr.includes('; the change to main is refused until the runtime works (harness doctor).'), m.stderr);
+  });
+
+  test('runtime git hooks (C7): a runtime copy without runtime/stubs/index.mjs still loads git-hook: a branch commit passes and the commit guard still runs', () => {
+    rtSetup();
+    const root = rtTmp('nostubs');
+    const copy = path.join(root, 'copy');
+    fs.cpSync(RT_SKILL, copy, { recursive: true, filter: (p) => !p.endsWith('.test.mjs') });
+    const hh = path.join(root, 'hh');
+    fs.mkdirSync(path.join(hh, 'runtime'), { recursive: true });
+    fs.symlinkSync(copy, path.join(hh, 'runtime', 'current'));
+    rtNode(`import { writeShim } from ${JSON.stringify(rtUrl('install/shim.mjs'))}; writeShim({ harnessHome: ${JSON.stringify(hh)}, node: process.execPath });`);
+    const dir = rtRepo(hh);
+    fs.rmSync(path.join(copy, 'runtime', 'stubs', 'index.mjs'));
+    rtOk(dir, ['switch', '-qc', 'fix/c7'], hh);
+    const r = rtCommit(dir, hh);
+    assertAllowed(r);
+    assert.ok(!r.stderr.includes('Cannot find module'), r.stderr);
+    rtOk(dir, ['switch', '-qc', 'task/p2-70'], hh);
+    assertRefused(rtCommit(dir, hh), /carries P2-70, which holds no row/);
+  });
+
+  test('runtime git hooks: git-hook turns a .local exit of 127 into 1, so it never reads as a gone node', () => {
+    const dir = rtRepo(hhAlpha);
+    rtOk(dir, ['switch', '-qc', 'fix/l127'], hhAlpha);
+    fs.writeFileSync(path.join(dir, '.githooks', 'pre-commit.local'), '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+    const r = rtSpawn(path.join(hhAlpha, 'bin', 'harness'), ['git-hook', 'pre-commit'], { cwd: dir, env: rtEnv(hhAlpha), input: '' });
+    assert.strictEqual(r.status, 1, `git-hook pre-commit with a .local exit 127: ${r.status} ${r.stderr}`);
+    assert.notStrictEqual(rtCommit(dir, hhAlpha).status, 0, 'a .local exit 127 let the commit through');
   });
 
   test('runtime git hooks: no harness here (no .agents/harness.json): main and a branch commit, no guard-log line', () => {
@@ -1936,6 +2094,66 @@ if (!hasGit) {
     assert.strictEqual(e.rule, 'landing-check');
     assert.strictEqual(e.decision, 'deny');
     assert.strictEqual(e.cmd, 'pre-merge-commit');
+  });
+
+  /** A --no-ff merge of branch into main with the gate refusing: refused, main at before. -> its guard-log line's {rule, decision, cmd, reason}. */
+  const scMergeRefused = (dir, before, branch) => {
+    const logged = rtLog(scHH, dir).length;
+    fs.writeFileSync(SC_GATE_TOGGLE, '');
+    let r;
+    try {
+      r = scGit(dir, ['merge', '--no-ff', '-m', `land ${branch}`, branch]);
+    } finally {
+      fs.rmSync(SC_GATE_TOGGLE, { force: true });
+    }
+    scGit(dir, ['merge', '--abort']);
+    scGit(dir, ['reset', '-q', '--hard'], RT_OWNER);
+    assertRefused(r, /the landing check refused this merge: Landing: x REFUSE\./);
+    assert.strictEqual(rtRev(dir, 'main'), before, `${branch}: main did not move`);
+    const e = rtLast(scHH, dir, logged);
+    return { rule: e.rule, decision: e.decision, cmd: e.cmd, reason: e.reason };
+  };
+  /** branch off main with one commit that changes .agents/harness.json (edit: the new JSON; null: git rm), back on main. */
+  const scHarnessJsonBranch = (dir, branch, edit) => {
+    scOk(dir, ['switch', '-qc', branch]);
+    if (edit === null) scOk(dir, ['rm', '-q', '.agents/harness.json']);
+    else {
+      fs.writeFileSync(path.join(dir, '.agents', 'harness.json'), `${JSON.stringify(edit, null, 2)}\n`);
+      scOk(dir, ['add', '.agents/harness.json']);
+    }
+    assertAllowed(scGit(dir, ['commit', '-qm', `harness.json on ${branch}`]));
+    scOk(dir, ['switch', '-q', 'main']);
+  };
+
+  test('runtime landing (r1b/r1c): a --no-ff merge of a branch that deleted .agents/harness.json is landing-checked as the same merge without the deletion', () => {
+    const dir = scRepo();
+    const before = scTaskX(dir);
+    scHarnessJsonBranch(dir, 'task/y', null);
+    const control = scMergeRefused(dir, before, 'task/x');
+    assert.deepStrictEqual(control, { rule: 'landing-check', decision: 'deny', cmd: 'pre-merge-commit', reason: control.reason });
+    assert.deepStrictEqual(scMergeRefused(dir, before, 'task/y'), control, 'the merge that deletes harness.json is refused as the control is');
+  });
+
+  test('runtime landing (r1c hole 1): a branch that sets mainline to another name in harness.json is landing-checked on its merge into main as the control is', () => {
+    const dir = scRepo();
+    const before = scTaskX(dir);
+    scHarnessJsonBranch(dir, 'task/m', { schema: 1, mainline: 'trunk' });
+    const control = scMergeRefused(dir, before, 'task/x');
+    assert.deepStrictEqual(control, { rule: 'landing-check', decision: 'deny', cmd: 'pre-merge-commit', reason: control.reason });
+    assert.deepStrictEqual(scMergeRefused(dir, before, 'task/m'), control, 'the merge that re-points mainline is refused as the control is');
+  });
+
+  test('runtime precommit (r1c control): an edit of harness.json committed on main by the owner applies from the next commit on, not to its own commit', () => {
+    const dir = scRepo({ json: { schema: 1, project: 'p-old' } });
+    fs.writeFileSync(path.join(dir, '.agents', 'harness.json'), `${JSON.stringify({ schema: 1, project: 'p-new' }, null, 2)}\n`);
+    scOk(dir, ['add', '.agents/harness.json']);
+    let n = scRecords(SC_PRE_REC).length;
+    assertAllowed(scGit(dir, ['commit', '-qm', 'project p-new'], RT_OWNER));
+    assert.deepStrictEqual(scRecords(SC_PRE_REC).slice(n).map((x) => x.project), ['p-old'], 'the commit that makes the edit runs under the old value');
+    scOk(dir, ['switch', '-qc', 'fix/next']);
+    n = scRecords(SC_PRE_REC).length;
+    assertAllowed(scCommit(dir, {}, 'next.txt'));
+    assert.deepStrictEqual(scRecords(SC_PRE_REC).slice(n).map((x) => x.project), ['p-new'], 'the next commit runs under the new value');
   });
 
   test('runtime landing: merge --ff-only task/x on main runs the gate from reference-transaction with --base <main before>; refusing, main stays', () => {

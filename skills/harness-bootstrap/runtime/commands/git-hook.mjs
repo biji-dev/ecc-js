@@ -13,13 +13,21 @@
  * pre-merge-commit: the current branch is it; reference-transaction and pre-push: stdin names
  * refs/heads/<it>, or the mainline cannot be told) and passes otherwise, each with one stderr line and a
  * guard-log line (deny or failopen, rule guard-error). No name or an unknown one: usage, exit 1.
+ *
+ * C7: the only static imports are node: built-ins, so this file loads even when another runtime file is
+ * missing (a hook module that does not load is a throw, and G9 answers it). The four hook names are this
+ * file's own constant; the guard log is imported inside failSafe, and when that import fails failSafe
+ * still writes its stderr line and returns the same code, with no log line.
+ *
+ * A hook's 127 is returned as 1: the stubs read the shim's 127 as "the node it bakes is gone" and take
+ * the missing-runtime path, so a .githooks/<name>.local that exits 127 must never reach them as 127.
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { STUB_NAMES } from '../stubs/index.mjs';
-import { appendGuardLog } from '../guard/log.mjs';
 
+// the same four names as STUB_NAMES in runtime/stubs/index.mjs, kept here so this file imports nothing else
+const HOOK_NAMES = ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push'];
 const USAGE = 'harness git-hook: usage: harness git-hook <pre-commit|pre-merge-commit|reference-transaction|pre-push> [args...]';
 const WITH_STDIN = new Set(['reference-transaction', 'pre-push']);
 
@@ -72,8 +80,18 @@ function cmdOf(name, args) {
   return name;
 }
 
-/** G9: a hook that threw. Refused when the change touches the mainline, else passed; both logged. */
-function failSafe(name, args, stdin, ctx, error) {
+/** The guard log's appendGuardLog, or null when runtime/guard/log.mjs does not load. */
+async function guardLog() {
+  try {
+    const { appendGuardLog } = await import(new URL('../guard/log.mjs', import.meta.url).href);
+    return typeof appendGuardLog === 'function' ? appendGuardLog : null;
+  } catch {
+    return null;
+  }
+}
+
+/** G9: a hook that threw. Refused when the change touches the mainline, else passed; both logged when the log loads. */
+async function failSafe(name, args, stdin, ctx, error) {
   const first = String(error && error.message ? error.message : error).split('\n')[0];
   const top = repoTop();
   const m = mainlineNow(top);
@@ -86,27 +104,30 @@ function failSafe(name, args, stdin, ctx, error) {
     touches = !m.known || stdin.toString('utf8').split('\n').some((l) => l.trim().split(/\s+/)[2] === ref);
   }
   const entry = { project: m.project, top, session: null, host: ctx.host ?? null, rule: 'guard-error', reason: first, cmd: cmdOf(name, args) };
+  const code = touches ? 1 : 0;
   if (touches) {
     process.stderr.write(`harness git-hook ${name}: ${first}; the change to ${m.name} is refused until the runtime works (harness doctor).\n`);
-    appendGuardLog(ctx.home, { ...entry, decision: 'deny' });
-    return 1;
+  } else {
+    process.stderr.write(`harness git-hook ${name}: ${first}; passed (the change is not to ${m.name}).\n`);
   }
-  process.stderr.write(`harness git-hook ${name}: ${first}; passed (the change is not to ${m.name}).\n`);
-  appendGuardLog(ctx.home, { ...entry, decision: 'failopen' });
-  return 0;
+  const append = await guardLog();
+  if (append) append(ctx.home, { ...entry, decision: touches ? 'deny' : 'failopen' });
+  return code;
 }
 
 export async function run(argv, ctx) {
   const [name, ...args] = argv;
-  if (name === undefined || !STUB_NAMES.includes(name)) {
+  if (name === undefined || !HOOK_NAMES.includes(name)) {
     process.stderr.write(`${USAGE}\n`);
     return 1;
   }
   const stdin = WITH_STDIN.has(name) ? await readStdin() : Buffer.alloc(0);
+  let code;
   try {
     const mod = await import(new URL(`../git-hooks/${name}.mjs`, import.meta.url).href);
-    return await mod.run({ args, stdin, ctx, env: process.env });
+    code = await mod.run({ args, stdin, ctx, env: process.env });
   } catch (error) {
     return failSafe(name, args, stdin, ctx, error);
   }
+  return code === 127 ? 1 : code;
 }

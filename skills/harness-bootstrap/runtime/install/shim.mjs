@@ -19,11 +19,15 @@ function absolute(value, what) {
 /**
  * The shim text: move each NODE_<x> to HARNESS_CALLER_NODE_<x> and unset it (DEC-34: the harness's node never
  * sees the caller's NODE_*; a nested call finds none and leaves the outer HARNESS_CALLER_* alone), export
- * HARNESS_HOME and HARNESS_RUNTIME, the hook fast path, exec node.
+ * HARNESS_HOME and HARNESS_RUNTIME, the hook fast path, exec node. The line before exec checks the baked
+ * node: when it is gone (an nvm or brew upgrade removed it) the shim prints one line and exits 127, which
+ * means only that; the git stubs then take their missing-runtime path. The exec line stays as doctor's
+ * bakedNode reads it.
  */
 export function shimText({ node, harnessHome }) {
   absolute(node, 'node');
   absolute(harnessHome, 'harnessHome');
+  const q = shQuote(node);
   // A quote inside the baked HARNESS_HOME is a literal character of the path, not shell syntax; shellcheck's
   // SC2089/SC2090 heuristic cannot tell, so the file says so only in that case.
   const quoted = harnessHome.includes("'") ? ['# shellcheck disable=SC2089,SC2090'] : [];
@@ -42,7 +46,8 @@ export function shimText({ node, harnessHome }) {
     '    case $d in */*) d=${d%/*} ;; *) exit 0 ;; esac',
     '  done',
     'fi',
-    `exec ${shQuote(node)} "$HARNESS_RUNTIME/runtime/harness.mjs" "$@"`,
+    `[ -x ${q} ] || { printf 'harness: the node this shim runs, %s, is gone: run harness install\\n' ${q} >&2; exit 127; }`,
+    `exec ${q} "$HARNESS_RUNTIME/runtime/harness.mjs" "$@"`,
     '',
   ].join('\n');
 }

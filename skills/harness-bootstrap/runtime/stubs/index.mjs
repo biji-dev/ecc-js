@@ -3,9 +3,21 @@
 // through the shim, `${HARNESS_HOME:-$HOME/.agents/harness}/bin/harness git-hook <name>`, with every NODE_*
 // variable unset. reference-transaction keeps the shell fast path of templates/harness-guard.sh: a state
 // other than `prepared`, or a transaction with no mainline line, ends in the stub with no shim run.
+// pre-commit, pre-merge-commit and pre-push first pass, with no shim run, only when .agents/harness.json is
+// in none of the working tree (git runs them at its root), HEAD and refs/heads/$MAINLINE: the runtime
+// passes there too, so such a stub passes even a mainline commit or push when the runtime is missing. A
+// checkout, branch or merge that deleted the file is still checked. reference-transaction has no such
+// line: the guard runs there with or without harness.json, and its shell fast path is unchanged.
+// DEC-58: every shim run gets HARNESS_STUB_MAINLINE="$MAINLINE", set by the stub itself (a caller's value
+// never reaches the runtime), and the runtime reads harness.json from refs/heads/<that name> first, then
+// HEAD, then the working tree (runtime/git-hooks/common.mjs guardValues).
 // With the shim or its runtime missing a stub passes, except when the change would commit to or move the
-// mainline: then it prints `harness: install the harness runtime: harness install` and exits 1;
-// HARNESS_LANDING=owner still passes. The harness counts as present only when the shim is executable and
+// mainline: then it prints `harness: install the harness runtime: harness install` and exits 1 (the
+// reference-transaction stub exits with the shim's code); HARNESS_LANDING=owner still passes. The shim's
+// exit 127 means only that the node it bakes is gone (runtime/install/shim.mjs; git-hook turns a hook's own
+// 127 into 1), and a stub treats it as a missing runtime: the same pass, or the same refusal on the
+// mainline. pre-push still reads the refs then: the shim exits before node reads stdin.
+// The harness counts as present only when the shim is executable and
 // the runtime it execs, <HARNESS_HOME>/runtime/current/runtime/harness.mjs, is a file. The mainline is baked
 // in as MAINLINE='<name>' when the stub is written (from .agents/harness.json); with the harness missing,
 // or on reference-transaction's fast path, the name that harness.json holds now counts as the mainline
@@ -29,6 +41,13 @@ const PRESENT = `[ -x "$h" ] && [ -f ${RUNTIME_FILE} ]`;
 // j: the mainline .agents/harness.json holds now (a string, or an array's first element), read with no node
 const NOW_MAINLINE = String.raw`j=''; t=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f "$t/.agents/harness.json" ] && j=$(tr -d '\n' <"$t/.agents/harness.json" | sed -n 's/.*"mainline": *\[* *"\([^"]*\)".*/\1/p')`;
 const IS_MAINLINE_REF = '"refs/heads/$MAINLINE"|"refs/heads/$j"';
+// no .agents/harness.json in the working tree (git runs these hooks at its root), in HEAD or in the baked
+// mainline's ref: no harness here
+const NO_HARNESS = '[ -f .agents/harness.json ] || git cat-file -e HEAD:.agents/harness.json 2>/dev/null || git cat-file -e "refs/heads/$MAINLINE:.agents/harness.json" 2>/dev/null || exit 0';
+// the stub's own mainline for the runtime (DEC-58), set here on every shim run, never the caller's value
+const STUB_ENV = 'HARNESS_STUB_MAINLINE="$MAINLINE"';
+// run the shim; its 127 (the baked node is gone) falls through to the missing-runtime path
+const RUN_SHIM = (name) => `if ${PRESENT}; then ${STUB_ENV} "$h" git-hook ${name} "$@"; c=$?; [ "$c" = 127 ] || exit "$c"; fi`;
 
 function checkMainline(mainline) {
   if (typeof mainline !== 'string' || !MAINLINE_NAME.test(mainline)) {
@@ -58,13 +77,14 @@ export function stubText(name, { mainline } = {}) {
       SHIM,
       `if [ ! -x "$h" ] || [ ! -f ${RUNTIME_FILE} ]; then ${REFUSE}; exit 1; fi`,
       UNSET_NODE,
-      `printf '%b' "$l" | "$h" git-hook reference-transaction "$@"`,
+      `printf '%b' "$l" | ${STUB_ENV} "$h" git-hook reference-transaction "$@" || { c=$?; [ "$c" != 127 ] || ${REFUSE}; exit "$c"; }`,
     ];
   } else if (name === 'pre-push') {
     body = [
+      NO_HARNESS,
       UNSET_NODE,
       SHIM,
-      `if ${PRESENT}; then exec "$h" git-hook pre-push "$@"; fi`,
+      RUN_SHIM('pre-push'),
       NOW_MAINLINE,
       'r=0',
       `while read -r _ _ ref _; do case "$ref" in ${IS_MAINLINE_REF}) r=1 ;; esac; done`,
@@ -73,15 +93,15 @@ export function stubText(name, { mainline } = {}) {
     ];
   } else {
     body = [
+      NO_HARNESS,
       UNSET_NODE,
       SHIM,
-      `if ${PRESENT}; then exec "$h" git-hook ${name} "$@"; fi`,
+      RUN_SHIM(name),
       '[ "${HARNESS_LANDING-}" != owner ] || exit 0',
       NOW_MAINLINE,
       'b=$(git symbolic-ref --short -q HEAD) || exit 0',
       '[ "$b" = "$MAINLINE" ] || [ "$b" = "$j" ] || exit 0',
-      REFUSE,
-      'exit 1',
+      `${REFUSE}; exit 1`,
     ];
   }
   return `${[...header(name, mainline), ...body].join('\n')}\n`;

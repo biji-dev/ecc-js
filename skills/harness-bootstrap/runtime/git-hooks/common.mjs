@@ -1,7 +1,7 @@
 // What the four git hooks share (harness v14, slice S4, C4 and DEC-42). [M] mechanism (ships as-is).
 /**
  *   repoOf(cwd)                      the repository top, or null
- *   guardValues(runtimeDir, top)     the commit guard's values: its [B] defaults, rebound by .agents/harness.json
+ *   guardValues(runtimeDir, top, env) the commit guard's values: its [B] defaults, rebound by .agents/harness.json
  *   boundScript(text, values, dir)   templates/harness-guard.sh with its five binding lines set
  *   runGuard({...})                  runs that script as the named hook -> {code, stderr, signal}
  *   ruleOf(stderr)                   the rule word and message of the guard's REFUSE line
@@ -14,6 +14,13 @@
  * git runs here with the caller's environment as is: nothing here sets GIT_CONFIG_* or HARNESS_*.
  * The bindings come from the repository's .agents/harness.json only, never from HARNESS_BINDINGS or
  * HARNESS_BINDINGS_REF: a variable on a git command line must not rebind the guard.
+ * DEC-58: a branch is checked under the committed mainline's rules until it lands. guardValues reads the
+ * file, in order, from refs/heads/<the stub's baked mainline> (HARNESS_STUB_MAINLINE, which the stub sets
+ * itself on every shim run), else from HEAD, else from the working tree only when neither commit holds it
+ * (a first install). So an edit or a deletion of harness.json in the working tree, on a branch or in a merge
+ * never re-points the check of its own commit, merge or push; an edit committed on the mainline applies from
+ * the next commit on. HARNESS_STUB_MAINLINE is one name; one that is no branch name or starts with - is
+ * ignored (no ref is read with it), and HEAD is next.
  */
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -79,21 +86,41 @@ function isFile(p) {
   }
 }
 
+/** Does the commit ref names hold .agents/harness.json (git cat-file -e). */
+const holdsHarnessJson = (top, ref) => gitOk(top, ['cat-file', '-e', `${ref}:.agents/harness.json`]);
+
+/** The one mainline name the stub baked (HARNESS_STUB_MAINLINE), or null: unset, no branch name, or a leading -. */
+function stubMainline(env) {
+  const v = env && typeof env.HARNESS_STUB_MAINLINE === 'string' ? env.HARNESS_STUB_MAINLINE : '';
+  return MAINLINE_NAME.test(v) && !v.startsWith('-') ? v : null;
+}
+
 /**
- * The guard's values for the repository at top (null: none). -> {harness, text, values: {REGISTRY,
- * ID_PATTERN, SCOPE, MAINLINE}, records, home, project, loaded}. Throws when MAINLINE is no branch name
- * or a value holds a newline or NUL.
+ * The guard's values for the repository at top (null: none). -> {harness, source, text, values: {REGISTRY,
+ * ID_PATTERN, SCOPE, MAINLINE}, records, home, project, loaded}. source is where harness.json was read:
+ * 'mainline' (refs/heads/<env.HARNESS_STUB_MAINLINE>), 'head', 'worktree' (no commit holds it), or null (no
+ * harness). Throws when MAINLINE is no branch name or a value holds a newline or NUL.
  */
-export function guardValues(runtimeDir, top) {
+export function guardValues(runtimeDir, top, env = {}) {
   const text = fs.readFileSync(path.join(runtimeDir, 'templates', 'harness-guard.sh'), 'utf8');
   const defaults = Object.fromEntries(DEFAULT_NAMES.map((n) => [n, defaultOf(text, n)]));
-  const harness = Boolean(top) && isFile(path.join(top, HARNESS_JSON));
+  let source = null;
   let loaded = null;
-  let data = null;
-  if (harness) {
-    loaded = loadBindings({ cwd: top, file: '', ref: '' });
-    data = loaded.data;
+  if (top) {
+    const name = stubMainline(env);
+    if (name && holdsHarnessJson(top, `refs/heads/${name}`)) {
+      source = 'mainline';
+      loaded = loadBindings({ cwd: top, file: '', ref: `refs/heads/${name}` });
+    } else if (holdsHarnessJson(top, 'HEAD')) {
+      source = 'head';
+      loaded = loadBindings({ cwd: top, file: '', ref: 'HEAD' });
+    } else if (isFile(path.join(top, HARNESS_JSON))) {
+      source = 'worktree';
+      loaded = loadBindings({ cwd: top, file: '', ref: '' });
+    }
   }
+  const harness = source !== null;
+  const data = loaded ? loaded.data : null;
   const values = {};
   for (const name of DEFAULT_NAMES) {
     if (name === 'MAINLINE') {
@@ -114,6 +141,7 @@ export function guardValues(runtimeDir, top) {
   const str = (v) => (typeof v === 'string' && v ? v : null);
   return {
     harness,
+    source,
     text,
     values,
     records,

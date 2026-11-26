@@ -35,6 +35,7 @@ Such a command is listed here, is never a P1 and never starts a unit: its backst
 ## Git layer
 
 - A refused rename onto the mainline (git branch -M <mainline> from another branch): git's files backend deletes the old name first and the mainline second, so the guard refuses at the mainline's deletion (delete-mainline) after the old name is already gone. The mainline and origin are unchanged and no commit is lost: the old branch's tip is the last non-zero new value in .git/logs/HEAD, and git branch <name> <sha> restores it. The stub forwards only mainline transactions, so the first deletion never reaches the guard.
+- With the runtime missing (no runtime/current), the reference-transaction stub refuses every transaction with a mainline line, and that includes pack-refs' prune of a loose mainline ref (git gc runs it): the guard's five-condition prune test does not fit in the 12-line stub. Seen on git 2.54: `git pack-refs --all --prune` prints the install line, exits 128 and packs no ref; `git gc` prints `error: failed to run pack-refs`, exits 0 and runs the rest (the loose objects are packed). Every ref stays loose and resolves; harness install brings the runtime back, and the next gc packs the refs.
 
 ## Command guard
 

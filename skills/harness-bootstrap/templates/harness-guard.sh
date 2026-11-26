@@ -151,7 +151,8 @@ landing_check() {
 # no packed-refs.lock exists (a real deletion of a packed MAINLINE holds it while this hook runs), and the
 # loose ref's first line is MAINLINE now. A reftable repository never runs a prune transaction, and a
 # concurrent lock holder makes the prune refuse, which fails safe.
-# The owner's HARNESS_LANDING=owner, no registry and a bare repository with no working tree pass.
+# The owner's HARNESS_LANDING=owner and a bare repository with no working tree pass. With no registry a
+# deletion or a rewind still refuses; only the landing check is skipped.
 # The base is MAINLINE now, else (MAINLINE being created) the first remote MAINLINE tip; with
 # neither, or no review gate at the base (has_gate), it passes, as the commit path does. A remote
 # MAINLINE line in the same transaction (`git fetch origin main:main` moves both) is trusted too, and
@@ -198,7 +199,6 @@ case "${1:-}" in
       cd "$top" && git rev-parse --absolute-git-dir 2>/dev/null
     ) || refuse "$rt_outside"
     [ -n "$rt_gd" ] && [ "$rt_gd" = "$rt_top_gd" ] || refuse "$rt_outside"
-    [ -f "$reg" ] || exit 0
     rt_cur=$(git rev-parse -q --verify "refs/heads/$MAINLINE" 2>/dev/null)
     case "$rt_new" in
       *[!0]*) ;;
@@ -231,6 +231,7 @@ case "${1:-}" in
     if [ -n "$rt_cur" ] && ! git merge-base --is-ancestor "$rt_cur" "$rt_new" 2>/dev/null; then
       refuse "mainline-rewind: this move of $MAINLINE from $(printf '%.12s' "$rt_cur") to $(printf '%.12s' "$rt_new") drops commits $MAINLINE holds (a reset, amend, rebase or a move to another line of history). $MAINLINE did not move. Ask the owner to move it."
     fi
+    [ -f "$reg" ] || exit 0
     rt_base=$rt_cur
     if [ -z "$rt_base" ]; then
       rt_base=$(git for-each-ref --count=1 --format='%(objectname)' "refs/remotes/*/$MAINLINE" 2>/dev/null)

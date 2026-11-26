@@ -189,9 +189,22 @@ test('the bindings: REGISTRY is set, SCOPE and MAINLINE are the expected ones, a
   }
 });
 
-test('no registry, or row 0 alone: every branch commits', () => {
+test('no registry, or row 0 alone: every branch commits; with no registry a rewind or a deletion of the mainline is still refused', () => {
   const d = repo();
   assert.equal(commit(d, 'free').moved, true, 'no registry');
+  // only the landing check needs the registry: mainline-rewind and delete-mainline run without one
+  const before = head(d);
+  const back = git(d, 'reset', '-q', '--hard', 'HEAD~1');
+  assert.notEqual(back.status, 0, `a rewind of ${MAINLINE} with no registry went through: ${back.stderr}`);
+  assert.match(back.stderr, /: REFUSE - mainline-rewind: /);
+  assert.equal(head(d), before, `${MAINLINE} moved`);
+  setup(d, ['reset', '-q', '--hard']);
+  setup(d, ['switch', '-q', '-c', 'other']);
+  const del = git(d, 'branch', '-D', MAINLINE);
+  assert.notEqual(del.status, 0, `${MAINLINE} was deleted with no registry: ${del.stderr}`);
+  assert.match(del.stderr, /: REFUSE - delete-mainline: /);
+  assert.equal(git(d, 'rev-parse', '-q', '--verify', `refs/heads/${MAINLINE}`).stdout.trim(), before, `${MAINLINE} changed`);
+  setup(d, ['switch', '-q', MAINLINE]);
   registry(d, []);
   for (const branch of [MAINLINE, OWNER]) {
     git(d, 'switch', '-q', '-C', branch);

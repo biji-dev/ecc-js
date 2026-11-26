@@ -12,7 +12,10 @@
  * The protected branches (DEC-43(1)) are the command guard's MAINLINE binding (bindings.command-guard.MAINLINE,
  * else the mainline field), always with the mainline; a value that is not a list of branch names is the
  * mainline alone. HARNESS_LANDING=owner skips a to e. Then .githooks/pre-push.local with the same args and
- * stdin. With no repository or no harness.json it passes. Each refusal appends a deny line to the guard log;
+ * stdin. The bindings come from the committed mainline first (DEC-58, guardValues with the stub's
+ * HARNESS_STUB_MAINLINE): refs/heads/<mainline>, else HEAD, else the working tree when no commit holds
+ * harness.json, so a checkout that deleted it still pushes nothing to the mainline unchecked. With no
+ * repository, or harness.json in none of the three, it passes. Each refusal appends a deny line to the guard log;
  * the remote is named as given with any URL userinfo removed.
  */
 import { appendGuardLog } from '../guard/log.mjs';
@@ -101,7 +104,7 @@ export async function run({ args = [], stdin = Buffer.alloc(0), ctx, env = proce
   const cwd = process.cwd();
   const top = repoOf(cwd);
   if (!top) return 0;
-  const g = guardValues(ctx.runtimeDir, top);
+  const g = guardValues(ctx.runtimeDir, top, env);
   if (!g.harness) return 0;
   const R = redactRemote(args[0]);
 

@@ -311,7 +311,7 @@ test('writeStubs: .local files and other files survive', async () => {
 
 test('pre-commit with the shim: runs `git-hook pre-commit`, returns its code, no NODE_ variable reaches it', async () => {
   for (const name of ['pre-commit', 'pre-merge-commit']) {
-    const ctx = await stubRepo(`shim-${name}`);
+    const ctx = await stubRepo(`shim-${name}`, { harnessJson: '{"mainline":"trunk"}' });
     const record = fakeShim(ctx.harnessHome);
     const r = await stub(ctx, name, ['x'], { extra: { FAKE_RC: '7', NODE_OPTIONS: '--max-old-space-size=64', NODE_EXTRA: '1' } });
     assert.strictEqual(r.status, 7, r.stderr);
@@ -322,7 +322,7 @@ test('pre-commit with the shim: runs `git-hook pre-commit`, returns its code, no
 });
 
 test('pre-commit with HARNESS_HOME unset: the shim at $HOME/.agents/harness/bin/harness', async () => {
-  const ctx = await stubRepo('home-shim');
+  const ctx = await stubRepo('home-shim', { harnessJson: '{"mainline":"trunk"}' });
   const record = fakeShim(path.join(ctx.home, '.agents', 'harness'));
   const r = await stub(ctx, 'pre-commit', [], { extra: { HARNESS_HOME: undefined, FAKE_RC: '3' } });
   assert.strictEqual(r.status, 3, r.stderr);
@@ -330,12 +330,12 @@ test('pre-commit with HARNESS_HOME unset: the shim at $HOME/.agents/harness/bin/
 });
 
 test('pre-commit without the shim: 0 on a feature branch, 1 on the mainline, 0 there for the owner', async () => {
-  const feat = await stubRepo('noshim-feat', { branch: 'feature' });
+  const feat = await stubRepo('noshim-feat', { branch: 'feature', harnessJson: '{"mainline":"trunk"}' });
   let r = await stub(feat, 'pre-commit', []);
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(r.stderr, '');
 
-  const main = await stubRepo('noshim-main', { branch: 'trunk' });
+  const main = await stubRepo('noshim-main', { branch: 'trunk', harnessJson: '{"mainline":"trunk"}' });
   r = await stub(main, 'pre-commit', []);
   assert.strictEqual(r.status, 1);
   assert.strictEqual(r.stderr, `${MESSAGE}\n`);
@@ -347,14 +347,14 @@ test('pre-commit without the shim: 0 on a feature branch, 1 on the mainline, 0 t
 
 test('pre-commit with the shim but no runtime: 0 on a feature branch, 1 on the mainline, 0 there for the owner', async () => {
   const { writeShim } = await import(pathToFileURL(SHIM_MJS).href);
-  const feat = await stubRepo('noruntime-feat', { branch: 'feature' });
+  const feat = await stubRepo('noruntime-feat', { branch: 'feature', harnessJson: '{"mainline":"trunk"}' });
   writeShim({ harnessHome: feat.harnessHome, node: process.execPath });
   assert.ok(!fs.existsSync(path.join(feat.harnessHome, 'runtime')), 'no runtime installed');
   let r = await stub(feat, 'pre-commit', []);
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(r.stderr, '');
 
-  const main = await stubRepo('noruntime-main', { branch: 'trunk' });
+  const main = await stubRepo('noruntime-main', { branch: 'trunk', harnessJson: '{"mainline":"trunk"}' });
   writeShim({ harnessHome: main.harnessHome, node: process.execPath });
   r = await stub(main, 'pre-commit', []);
   assert.strictEqual(r.status, 1);
@@ -373,7 +373,7 @@ test('reference-transaction with the shim but no runtime: moving the mainline gi
 });
 
 test('pre-push without the shim: only a push to refs/heads/<mainline> gives 1', async () => {
-  const ctx = await stubRepo('push');
+  const ctx = await stubRepo('push', { harnessJson: '{"mainline":"trunk"}' });
   const line = (ref) => `refs/heads/x ${SHA} ${ref} ${ZERO}\n`;
   let r = await stub(ctx, 'pre-push', ['origin', 'u'], { input: line('refs/heads/trunk') });
   assert.strictEqual(r.status, 1);
@@ -389,7 +389,7 @@ test('pre-push without the shim: only a push to refs/heads/<mainline> gives 1', 
 });
 
 test('pre-push with the shim: stdin passes through to it', async () => {
-  const ctx = await stubRepo('push-shim');
+  const ctx = await stubRepo('push-shim', { harnessJson: '{"mainline":"trunk"}' });
   const record = fakeShim(ctx.harnessHome);
   const input = `refs/heads/x ${SHA} refs/heads/feature ${ZERO}\n`;
   const r = await stub(ctx, 'pre-push', ['origin', 'u'], { input });
@@ -487,6 +487,7 @@ test('real git: the stubs under core.hooksPath hand commits to the shim and leav
   await gitOk(top, ['add', 'a.txt'], env);
   await gitOk(top, ['commit', '-q', '-m', 'init'], env); // before the hooks
   await gitOk(top, ['checkout', '-q', '-b', 'feature'], env);
+  put(path.join(top, '.agents', 'harness.json'), '{"mainline":"main"}\n'); // a v14 repository
   await writeStubs({ top });
   await gitOk(top, ['config', 'core.hooksPath', '.githooks'], env);
   const record = fakeShim(harnessHome);
@@ -512,4 +513,142 @@ test('real git: the stubs under core.hooksPath hand commits to the shim and leav
   assert.notStrictEqual(m.status, 0, 'a commit on the mainline fails when the shim refuses');
   assert.strictEqual((await gitOk(top, ['rev-parse', 'HEAD'], env)).trim(), head);
   assert.ok(readRecord(record).includes('ARGV git-hook pre-commit\n'));
+});
+
+test('real git (A3): the node the shim bakes is gone: a feature commit and push pass with the shim line; a mainline commit, push and move refuse', async () => {
+  const { writeStubs } = await load();
+  const { writeShim } = await import(pathToFileURL(SHIM_MJS).href);
+  const top = tmpDir('gone-repo');
+  const home = tmpDir('gone-home');
+  const harnessHome = path.join(home, 'hh');
+  const env = baseEnv(home, harnessHome);
+  const node = path.join(tmpDir('gone-node'), 'node');
+  fs.symlinkSync(process.execPath, node);
+  writeShim({ harnessHome, node });
+  put(path.join(harnessHome, 'runtime', 'current', 'runtime', 'harness.mjs'), '// the gone node never runs it\n');
+  const origin = path.join(tmpDir('gone-origin'), 'origin.git');
+  await gitOk(path.dirname(origin), ['init', '-q', '--bare', '-b', 'main', origin], env);
+  await gitOk(top, ['init', '-q', '-b', 'main'], env);
+  put(path.join(top, '.agents', 'harness.json'), `${JSON.stringify({ schema: 1, mainline: 'main' }, null, 2)}\n`);
+  put(path.join(top, 'a.txt'), 'a\n');
+  await gitOk(top, ['add', '-A'], env);
+  await gitOk(top, ['commit', '-q', '-m', 'init'], env); // before the hooks
+  await gitOk(top, ['remote', 'add', 'origin', origin], env);
+  await gitOk(top, ['push', '-q', 'origin', 'main'], env);
+  await writeStubs({ top });
+  await gitOk(top, ['config', 'core.hooksPath', '.githooks'], env);
+  fs.rmSync(node);
+  const gone = `harness: the node this shim runs, ${node}, is gone: run harness install\n`;
+
+  await gitOk(top, ['checkout', '-q', '-b', 'feature'], env);
+  put(path.join(top, 'b.txt'), 'b\n');
+  await gitOk(top, ['add', 'b.txt'], env);
+  const c = await git(top, ['commit', '-q', '-m', 'feature work'], env);
+  assert.strictEqual(c.status, 0, c.stderr);
+  assert.ok(c.stderr.includes(gone), c.stderr);
+  const p = await git(top, ['push', '-q', 'origin', 'feature'], env);
+  assert.strictEqual(p.status, 0, p.stderr);
+  assert.ok(p.stderr.includes(gone), p.stderr);
+
+  const main = (await gitOk(top, ['rev-parse', 'main'], env)).trim();
+  const pm = await git(top, ['push', '-q', 'origin', 'feature:main'], env);
+  assert.strictEqual(pm.status, 1, pm.stderr);
+  assert.ok(pm.stderr.includes(`${MESSAGE}\n`), pm.stderr);
+  assert.strictEqual((await gitOk(origin, ['rev-parse', 'main'], env)).trim(), main, "origin's main did not move");
+
+  const u = await git(top, ['update-ref', 'refs/heads/main', 'feature'], env);
+  assert.notStrictEqual(u.status, 0, 'the mainline moved with the node gone');
+  assert.ok(u.stderr.includes(`${MESSAGE}\n`), u.stderr);
+  assert.strictEqual((await gitOk(top, ['rev-parse', 'main'], env)).trim(), main, 'main did not move');
+
+  await gitOk(top, ['checkout', '-q', 'main'], env);
+  put(path.join(top, 'c.txt'), 'c\n');
+  await gitOk(top, ['add', 'c.txt'], env);
+  const m = await git(top, ['commit', '-q', '-m', 'on main'], env);
+  assert.strictEqual(m.status, 1, m.stderr);
+  assert.ok(m.stderr.includes(`${gone}${MESSAGE}\n`), m.stderr);
+  assert.strictEqual((await gitOk(top, ['rev-parse', 'HEAD'], env)).trim(), main, 'main did not move');
+});
+
+test('real git (A5): with no .agents/harness.json the commit and push stubs exit 0 and never run the shim', async () => {
+  const { writeStubs } = await load();
+  const top = tmpDir('nohj-repo');
+  const home = tmpDir('nohj-home');
+  const harnessHome = path.join(home, 'hh');
+  const env = baseEnv(home, harnessHome);
+  await gitOk(top, ['init', '-q', '-b', 'main'], env);
+  put(path.join(top, 'a.txt'), 'a\n');
+  await gitOk(top, ['add', 'a.txt'], env);
+  await gitOk(top, ['commit', '-q', '-m', 'init'], env); // before the hooks
+  await writeStubs({ top });
+  await gitOk(top, ['config', 'core.hooksPath', '.githooks'], env);
+  const record = fakeShim(harnessHome);
+
+  put(path.join(top, 'b.txt'), 'b\n');
+  await gitOk(top, ['add', 'b.txt'], env);
+  const c = await git(top, ['commit', '-q', '-m', 'on main'], env);
+  assert.strictEqual(c.status, 0, c.stderr);
+  const rec = readRecord(record) || '';
+  assert.ok(!rec.includes('ARGV git-hook pre-commit'), `the pre-commit stub ran the shim:\n${rec}`);
+
+  fs.rmSync(record, { force: true });
+  const ctx = { top, env };
+  let r = await stub(ctx, 'pre-merge-commit', [], { extra: { FAKE_RC: '1' } });
+  assert.strictEqual(r.status, 0, r.stderr);
+  r = await stub(ctx, 'pre-push', ['origin', 'u'], { input: `refs/heads/main ${SHA} refs/heads/main ${ZERO}\n`, extra: { FAKE_RC: '1' } });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(readRecord(record), null, 'pre-merge-commit or pre-push ran the shim');
+});
+
+test('r1b: harness.json in HEAD but not in the working tree: pre-commit and pre-merge-commit run the shim; in neither they pass with no shim run', async () => {
+  const ctx = await stubRepo('r1b', { branch: 'trunk', harnessJson: '{"mainline":"trunk"}\n' });
+  await gitOk(ctx.top, ['add', '.agents/harness.json'], ctx.env);
+  await gitOk(ctx.top, ['commit', '-q', '-m', 'init'], ctx.env);
+  fs.rmSync(path.join(ctx.top, '.agents', 'harness.json'));
+  const record = fakeShim(ctx.harnessHome);
+  for (const name of ['pre-commit', 'pre-merge-commit']) {
+    const r = await stub(ctx, name, [], { extra: { FAKE_RC: '6' } });
+    assert.strictEqual(r.status, 6, `${name}: ${r.stderr}`);
+    assert.ok((readRecord(record) || '').startsWith(`ARGV git-hook ${name}\n`), `${name} did not run the shim: ${readRecord(record)}`);
+    fs.rmSync(record);
+  }
+  // in neither the working tree nor HEAD
+  await gitOk(ctx.top, ['rm', '-q', '--cached', '.agents/harness.json'], ctx.env);
+  await gitOk(ctx.top, ['commit', '-q', '-m', 'drop harness.json'], ctx.env);
+  for (const name of ['pre-commit', 'pre-merge-commit']) {
+    const r = await stub(ctx, name, [], { extra: { FAKE_RC: '6' } });
+    assert.strictEqual(r.status, 0, `${name}: ${r.stderr}`);
+    assert.strictEqual(readRecord(record), null, `${name} ran the shim`);
+  }
+});
+
+test('r1c (DEC-58): harness.json only in refs/heads/<baked mainline>: the stubs run the shim, which sees HARNESS_STUB_MAINLINE as the baked name even when the caller exported another', async () => {
+  const ctx = await stubRepo('r1c', { branch: 'trunk', harnessJson: '{"mainline":"trunk"}\n' });
+  await gitOk(ctx.top, ['add', '.agents/harness.json'], ctx.env);
+  await gitOk(ctx.top, ['commit', '-q', '-m', 'init'], ctx.env);
+  // a feature whose HEAD and working tree both lack the file; refs/heads/trunk still has it
+  await gitOk(ctx.top, ['switch', '-q', '-c', 'feature'], ctx.env);
+  await gitOk(ctx.top, ['rm', '-q', '.agents/harness.json'], ctx.env);
+  await gitOk(ctx.top, ['commit', '-q', '-m', 'drop harness.json'], ctx.env);
+  assert.ok(!fs.existsSync(path.join(ctx.top, '.agents', 'harness.json')), 'not in the working tree');
+  // a shim that records the HARNESS_STUB_MAINLINE it sees
+  const record = path.join(ctx.harnessHome, 'record');
+  put(path.join(ctx.harnessHome, 'runtime', 'current', 'runtime', 'harness.mjs'), '// never run\n');
+  put(path.join(ctx.harnessHome, 'bin', 'harness'), [
+    '#!/bin/sh',
+    `printf '%s %s\\n' "$2" "\${HARNESS_STUB_MAINLINE-unset}" >>'${record}'`,
+    'cat >/dev/null',
+    'exit 0',
+    '',
+  ].join('\n'), 0o755);
+  const extra = { HARNESS_STUB_MAINLINE: 'other' };
+  for (const name of ['pre-commit', 'pre-merge-commit']) {
+    const r = await stub(ctx, name, [], { extra });
+    assert.strictEqual(r.status, 0, `${name}: ${r.stderr}`);
+  }
+  let r = await stub(ctx, 'pre-push', ['origin', 'u'], { input: `refs/heads/feature ${SHA} refs/heads/feature ${ZERO}\n`, extra });
+  assert.strictEqual(r.status, 0, r.stderr);
+  r = await stub(ctx, 'reference-transaction', ['prepared'], { input: `${ZERO} ${SHA} refs/heads/trunk\n`, extra });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(readRecord(record), 'pre-commit trunk\npre-merge-commit trunk\npre-push trunk\nreference-transaction trunk\n');
 });

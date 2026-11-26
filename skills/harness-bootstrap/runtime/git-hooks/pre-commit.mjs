@@ -4,8 +4,10 @@
  * commits only on harness.json's home), the commit guard templates/harness-guard.sh bound from
  * harness.json and run from the runtime, then runPrecommit (runtime/testing/precommit.mjs) over the staged
  * paths, then .githooks/pre-commit.local. The first that refuses ends it, and each refusal appends a deny
- * line to the guard log. With no repository or no harness.json it passes. pre-merge-commit runs the same
- * steps but runPrecommit (commitHook).
+ * line to the guard log. The bindings come from the committed mainline first (DEC-58, guardValues with the
+ * stub's HARNESS_STUB_MAINLINE): refs/heads/<mainline>, else HEAD, else the working tree when no commit holds
+ * harness.json. With no repository, or harness.json in none of the three, it passes. pre-merge-commit runs
+ * the same steps but runPrecommit (commitHook).
  */
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -19,7 +21,7 @@ export async function commitHook(name, { args = [], stdin = Buffer.alloc(0), ctx
   const cwd = process.cwd();
   const top = repoOf(cwd);
   if (!top) return 0;
-  const g = guardValues(ctx.runtimeDir, top);
+  const g = guardValues(ctx.runtimeDir, top, env);
   if (!g.harness) return 0;
   const mainline = g.values.MAINLINE;
   const deny = (rule, reason) => appendGuardLog(ctx.home, {

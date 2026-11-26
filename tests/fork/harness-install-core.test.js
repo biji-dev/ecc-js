@@ -322,6 +322,27 @@ test('shim run: NODE_* unset (kept as HARNESS_CALLER_NODE_*), args passed, HARNE
   assert.ok(h1.stdout.includes(`RUNTIME:${runtime}`));
 });
 
+test('shim: the line before exec checks the baked node; with it gone the shim exits 127 with that line and runs nothing', async () => {
+  const base = tmp('install-core-shimgone-');
+  const harnessHome = path.join(base, 'hh');
+  const node = path.join(base, "node's dir", 'node');
+  write(node, '#!/bin/sh\necho ran\n', 0o755);
+  const q = shim.shQuote(node);
+  const lines = shim.shimText({ node, harnessHome }).split('\n');
+  const at = lines.findIndex(l => l.startsWith('exec '));
+  assert.strictEqual(lines[at - 1], `[ -x ${q} ] || { printf 'harness: the node this shim runs, %s, is gone: run harness install\\n' ${q} >&2; exit 127; }`);
+  const { path: p } = shim.writeShim({ harnessHome, node });
+  const env = { PATH: process.env.PATH, HOME: tmp('install-core-shimgone-home-') };
+  const ok = await run(p, ['status'], { cwd: base, env });
+  assert.strictEqual(ok.status, 0, ok.stderr);
+  assert.strictEqual(ok.stdout, 'ran\n');
+  fs.rmSync(node);
+  const r = await run(p, ['git-hook', 'pre-commit'], { cwd: base, env });
+  assert.strictEqual(r.status, 127, r.stderr);
+  assert.strictEqual(r.stderr, `harness: the node this shim runs, ${node}, is gone: run harness install\n`);
+  assert.strictEqual(r.stdout, '');
+});
+
 test('linkOnPath: created, ok on repeat, an old shim link replaced, kept-foreign for a regular file; onPath', () => {
   const home = tmp('install-core-link-');
   const hh = path.join(home, '.agents', 'harness');

@@ -18,9 +18,9 @@
 // pre-merge-commit and pre-push run .githooks/<name>.local when it is there (DEC-62): one stderr line,
 // `harness runtime missing: ran .githooks/<name>.local only; run harness install`, then the .local with the
 // same args and stdin, and its exit code; with no .local they pass with no line. The shim's exit 127 means
-// only that no node can run the runtime: the baked one is gone with none on PATH, or harness.mjs refused a
-// node older than install's (runtime/install/shim.mjs, DEC-63; git-hook turns a hook's own 127 into 1),
-// and a stub treats it as a missing runtime; any other shim exit is the stub's, and the runtime ran the
+// only that no node can run the runtime: no node on PATH or from the login shell, or harness.mjs refused a
+// node below v18 (runtime/install/shim.mjs, DEC-75; git-hook turns a hook's own 127 into 1), and a stub
+// treats it as a missing runtime; any other shim exit is the stub's, and the runtime ran the
 // .local itself, so a .local runs at most once. pre-push reads its refs once, byte-exact, and pipes them
 // to whichever runs, the shim or the .local.
 // The harness counts as present only when the shim is executable and

@@ -66,6 +66,13 @@ function plan(args) {
   const tools = ['claude', 'codex'].map((n) => dirOnPath(n, env.PATH)).filter(Boolean);
   const pathEnv = [...new Set([...tools, ...BASE_PATH, path.dirname(shim)])].join(':');
   const vars = [['PATH', pathEnv], ['HARNESS_HOME', harnessHome]];
+  // DEC-76: the shim's login-shell lookup of node reads the user's profile, never cron's /bin/sh; inline env only
+  let loginShell;
+  if (args.loginShell !== undefined) loginShell = args.loginShell;
+  else {
+    try { loginShell = os.userInfo().shell; } catch { loginShell = null; }
+  }
+  if (typeof loginShell === 'string' && loginShell !== '' && path.isAbsolute(loginShell)) vars.push(['SHELL', loginShell]);
   if (env.CLAUDE_CONFIG_DIR) vars.push(['CLAUDE_CONFIG_DIR', path.resolve(env.CLAUDE_CONFIG_DIR)]);
   if (env.CODEX_HOME) vars.push(['CODEX_HOME', path.resolve(env.CODEX_HOME)]);
   const agents = path.join(home, 'Library', 'LaunchAgents');

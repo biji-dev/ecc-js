@@ -96,6 +96,11 @@ export function checklist({ plan, top, snapshotDir, runtimeDir, accepted = [] } 
   for (const x of list(b.localLines)) {
     item(`localfix ${at(x.path, x.line)} (${x.why}): ${regionText(x.source)}; name ${at(x.path, x.line)} on the project page`);
   }
+  // DEC-78: never trimmed by migrate; the owner's session drops what restates a default or is unused
+  for (const w of list(b.sizeWarnings)) {
+    const big = list(b.largest).map(([n, k]) => `${n} ${k} lines`).join(', ');
+    item(`trim .agents/harness.json: ${w}${big ? `; largest: ${big}` : ''}`);
+  }
   for (const x of list(b.edited)) {
     item(`edited ${x.path}: its edit after install is gone with the copy; the old copy is ${old(x.path)}`);
   }

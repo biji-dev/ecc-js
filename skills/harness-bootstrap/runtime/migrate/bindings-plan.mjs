@@ -7,12 +7,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { ALIASES, bindingErrors, bindingFrom, revive, validateBindings } from '../lib/bindings.mjs';
+import { ALIASES, bindingErrors, bindingFrom, revive, sizeWarnings, validateBindings } from '../lib/bindings.mjs';
 import { countName, extractBindings, kindOf, maskedSha, nextSignificant } from './extract.mjs';
 import { lookup, matchMasked } from './history.mjs';
 import { fileEntries, moduleOf } from './manifest.mjs';
 
-const MAX_LINES = 150;
 const MAX_GUARD_LINES = 50;
 const DEFAULT_MAINLINE = 'main'; // the runtime's mainline when harness.json names none
 // C3's field order; any other field an existing harness.json holds follows, in its own order.
@@ -94,6 +93,24 @@ function largestItems(obj) {
   }
   items.sort((a, b) => b[1] - a[1] || byteOrder(a[0], b[0]));
   return items.slice(0, 3);
+}
+
+// A [B] declaration whose value is a function returning null and nothing else: `() => null`, `id => (null)`,
+// `(a, b) => { return null; }` or `function () { return null; }`, comments aside. No async or generator, no
+// default parameter, and nothing quoted: a string, a template or a regex in it is some other function.
+const IDENT = '[A-Za-z_$][\\w$]*';
+const PARAMS = `\\(\\s*(?:${IDENT}(?:\\s*,\\s*${IDENT})*\\s*,?\\s*)?\\)`;
+const NULL_FN = new RegExp(`^(?:export\\s+)?const\\s+(${IDENT})\\s*=\\s*(?:(?:${PARAMS}|${IDENT})\\s*=>\\s*(?:null|\\(\\s*null\\s*\\)|\\{\\s*return\\s+null\\s*;?\\s*\\})|function\\s*(?:${IDENT}\\s*)?${PARAMS}\\s*\\{\\s*return\\s+null\\s*;?\\s*\\})\\s*;?$`);
+export function nullFunction(source, name) {
+  const code = String(source ?? '').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/\/\/[^\n]*/g, ' ').trim();
+  if (/['"`/]/.test(code)) return false;
+  const m = NULL_FN.exec(code);
+  return Boolean(m) && m[1] === name;
+}
+
+/** Whether binding module.NAME to null in harness.json takes effect over v14's default `def` (its JSON form). */
+function takesNull(module, name, def) {
+  return bindingTaken({ schema: 1, bindings: { [module]: { [name]: null } } }, module, name, revive(jsonOf(def)), `bindings.${module}.${name}`);
 }
 
 /** The parts of a dotted field. `bindings.<module>.<NAME>` keeps a module name that holds a dot whole. */
@@ -319,7 +336,7 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
   const out = {
     harnessJson: null, carried: [], defaults: [], localFixes: [], unparsed: [], stray: [], conflicts: [],
     unknownTemplates: [], retired: [], retiredNames: [], edited: [], missing: [], keptExisting: [], blocked: [],
-    dropped: [], models: [], modelsRetired: [], handBound: [], unread: [], localLines: [],
+    dropped: [], models: [], modelsRetired: [], handBound: [], unread: [], localLines: [], sizeWarnings: [], largest: [],
   };
   const templateOf = new Map(); // module -> the template its runtime default is read from
   const observations = []; // one per value read: {module, name, value, path, line?, field?, cls, reason?, note?}
@@ -412,6 +429,17 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
         delete ext.functions[r.name];
         ext.unparsed.push(r);
       }
+      // A function whose whole body is null, for a NAME v14 reads through b() and binds to null, is that
+      // value. Another function for PHASE_OF goes to the page, below: the names the scanner found in its
+      // body (`declared in the same const as PHASE_OF`) that v14 does not read go with it.
+      const phaseFn = ext.unparsed.some((u) => u.name === 'PHASE_OF' && u.error === 'holds a function');
+      ext.unparsed = ext.unparsed.filter((u) => {
+        if (module === 'harness-due-core' && phaseFn && u.error === 'declared in the same const as PHASE_OF' && !reads(u.name)) return false;
+        if (u.rule !== 'strictB' || u.error !== 'holds a function' || typeof u.name !== 'string' || !has(now14.values, u.name)) return true;
+        if (!nullFunction(u.source, u.name) || !takesNull(module, u.name, now14.values[u.name])) return true;
+        ext.values[u.name] = null;
+        return false;
+      });
     }
     for (const u of ext.unparsed) {
       out.unparsed.push({ module, path, line: u.line, name: u.name, error: u.error, source: u.source, ...(u.refused ? { refused: true } : {}), ...(u.rule ? { rule: u.rule } : {}), read: reads(u.name) });
@@ -594,6 +622,13 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
         u.resolved = null;
         out.blocked.push(`bind ${key} by hand in .agents/harness.json: the install's code was ${regionText(u.source)} at ${place}; ${field} in .agents/harness.json does not take effect`);
       }
+    } else if (u.module === 'harness-due-core' && u.name === 'PHASE_OF' && u.error === 'holds a function') {
+      // v14 takes no function here: the project's rule is a local fix the page restates, never a blocker
+      u.resolved = 'page';
+      out.localLines.push({
+        module: u.module, path: u.path, line: u.line, source: u.source,
+        why: `PHASE_OF holds a function, which v14 does not take${u.rule ? ` (refused by ${u.rule})` : ''}: bind harness-due-core.PHASE_OF in .agents/harness.json as a RegExp {re, flags}, null, or {match: {re, flags}, phase: 'P-$1'}, or let v14's default stand`,
+      });
     } else {
       u.resolved = null;
       out.blocked.push(`bind ${key} by hand in .agents/harness.json: the install's code was ${regionText(u.source)} at ${place}`);
@@ -661,11 +696,9 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
   }
   out.harnessJson = ordered;
 
-  const total = prettyLines(ordered);
-  if (total > MAX_LINES) {
-    // never trimmed to fit: the page names what is large
-    out.blocked.push(`bindings-size ${total} lines; largest: ${largestItems(ordered).map(([n, k]) => `${n} ${k} lines`).join(', ')}`);
-  }
+  // DEC-78: over the line budget is a warning and a checklist item, never a blocker; nothing is trimmed to fit
+  out.sizeWarnings = sizeWarnings(ordered);
+  out.largest = out.sizeWarnings.length ? largestItems(ordered) : [];
   if (has(ordered, 'guard')) {
     const g = prettyLines(ordered.guard);
     if (g > MAX_GUARD_LINES) out.blocked.push(`harness.json guard is ${g} lines, over ${MAX_GUARD_LINES}`);

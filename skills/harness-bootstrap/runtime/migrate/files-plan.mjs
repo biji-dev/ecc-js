@@ -284,6 +284,45 @@ export function fullSuiteLines(text, fullCmds = []) {
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// The index just past the span that opens at i: `$(...)`, `${...}` or a backtick pair.
+function spanEndIn(text, i) {
+  if (text[i] === '`') {
+    const j = text.indexOf('`', i + 1);
+    return j < 0 ? text.length : j + 1;
+  }
+  const open = text[i + 1];
+  const close = open === '(' ? ')' : '}';
+  let depth = 0;
+  let k = i + 1;
+  while (k < text.length) {
+    const c = text[k];
+    if (c === "'") {
+      const q = text.indexOf("'", k + 1);
+      k = q < 0 ? text.length : q + 1;
+      continue;
+    }
+    if (c === '"') {
+      k += 1;
+      while (k < text.length && text[k] !== '"') k += text[k] === '\\' ? 2 : 1;
+      k += 1;
+      continue;
+    }
+    if (c === '\\') {
+      k += 2;
+      continue;
+    }
+    if (c === open) depth += 1;
+    else if (c === close) {
+      depth -= 1;
+      if (depth === 0) return k + 1;
+    }
+    k += 1;
+  }
+  return text.length;
+}
+
+const opensSpanIn = (text, i) => (text[i] === '$' && (text[i + 1] === '(' || text[i + 1] === '{')) || text[i] === '`';
+
 /**
  * The words of a simple command for invokedFiles: quotes removed, a `$(...)`, `${...}` or backtick span
  * kept whole and verbatim, and an unquoted `(` or `)` outside those a word of its own. An unquoted
@@ -300,43 +339,8 @@ function shellWords(text) {
     if (w !== null) out.push(w);
     w = null;
   };
-  // the index just past the span that opens at i: `$(...)`, `${...}` or a backtick pair
-  const spanEnd = (i) => {
-    if (text[i] === '`') {
-      const j = text.indexOf('`', i + 1);
-      return j < 0 ? text.length : j + 1;
-    }
-    const open = text[i + 1];
-    const close = open === '(' ? ')' : '}';
-    let depth = 0;
-    let k = i + 1;
-    while (k < text.length) {
-      const c = text[k];
-      if (c === "'") {
-        const q = text.indexOf("'", k + 1);
-        k = q < 0 ? text.length : q + 1;
-        continue;
-      }
-      if (c === '"') {
-        k += 1;
-        while (k < text.length && text[k] !== '"') k += text[k] === '\\' ? 2 : 1;
-        k += 1;
-        continue;
-      }
-      if (c === '\\') {
-        k += 2;
-        continue;
-      }
-      if (c === open) depth += 1;
-      else if (c === close) {
-        depth -= 1;
-        if (depth === 0) return k + 1;
-      }
-      k += 1;
-    }
-    return text.length;
-  };
-  const opensSpan = (i) => (text[i] === '$' && (text[i + 1] === '(' || text[i + 1] === '{')) || text[i] === '`';
+  const spanEnd = (i) => spanEndIn(text, i);
+  const opensSpan = (i) => opensSpanIn(text, i);
   let i = 0;
   while (i < text.length) {
     const c = text[i];
@@ -612,7 +616,80 @@ export function pathRefs(cmd, provided, top = null) {
 // plain $VAR or ${VAR} only, or a bare $VAR or ${VAR}; a command substitution never matches.
 const SHELL_VAR = String.raw`\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})`;
 const ENV_VALUE = String.raw`(?:[^\s'"\`$\\();&|<>]|'[^']*'|"(?:[^"\\\`$]|\\.|${SHELL_VAR})*"|${SHELL_VAR})*`;
-const NODE_SCRIPT_START = new RegExp(String.raw`^(\s*(?:(?:if|then|else|elif|do|while|until|!|\{)\s+|\(\s*)*(?:[A-Za-z_]\w*=${ENV_VALUE}\s+)*)node\s+((?:\.\/)?scripts\/([^/\s'"\`$;&|()<>]+)\.mjs)(?=$|[\s)<>])`);
+const COMMAND_PREFIX = String.raw`(\s*(?:(?:if|then|else|elif|do|while|until|!|\{)\s+|\(\s*)*(?:[A-Za-z_]\w*=${ENV_VALUE}\s+)*)`;
+const NODE_SCRIPT_START = new RegExp(String.raw`^${COMMAND_PREFIX}node\s+((?:\.\/)?scripts\/([^/\s'"\`$;&|()<>]+)\.mjs)(?=$|[\s)<>])`);
+const NODE_START = new RegExp(String.raw`^${COMMAND_PREFIX}(?=node\s)`);
+
+/**
+ * The words of a simple command with their offsets, [{start, end, plain}]: `plain` when the word has no
+ * quote, escape, `$` or backtick in it. An unquoted `(`, `)`, `<` or `>` ends a word and is a word of its own.
+ */
+function wordSpans(text) {
+  const out = [];
+  let i = 0;
+  while (i < text.length) {
+    if (/\s/.test(text[i])) {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    if ('()<>'.includes(text[i])) {
+      i += 1;
+      out.push({ start, end: i, plain: false });
+      continue;
+    }
+    let plain = true;
+    while (i < text.length && !/\s/.test(text[i]) && !'()<>'.includes(text[i])) {
+      const c = text[i];
+      if (c === "'") {
+        const j = text.indexOf("'", i + 1);
+        i = j < 0 ? text.length : j + 1;
+      } else if (c === '"') {
+        i += 1;
+        while (i < text.length && text[i] !== '"') i = opensSpanIn(text, i) ? spanEndIn(text, i) : i + (text[i] === '\\' ? 2 : 1);
+        i += 1;
+      } else if (c === '\\') {
+        i += 2;
+      } else if (opensSpanIn(text, i)) {
+        i = spanEndIn(text, i);
+      } else {
+        i += 1;
+        if (c !== '$') continue;
+      }
+      plain = false;
+    }
+    out.push({ start, end: Math.min(i, text.length), plain });
+  }
+  return out;
+}
+
+/**
+ * F (v14 dry run): `node scripts/<x>.mjs`, `<x>` one of `scripts`, as the command a node wrapper runs after
+ * its unquoted `--` word (`node scripts/gate-scope.mjs apps/web -- node scripts/run-counted.mjs ...`),
+ * wrapper after wrapper, in a simple command `text` that starts with `node <file>`. The wrapper runs the
+ * command through PATH, where `harness gates` puts `<HARNESS_HOME>/bin` first. The first command is
+ * NODE_SCRIPT_START's. -> [{start, end, from, x}], offsets into `text`.
+ */
+function wrappedScripts(text, scripts) {
+  const pre = NODE_START.exec(text);
+  if (!pre) return [];
+  const w = wordSpans(text).filter((s) => s.start >= pre[1].length);
+  const word = (k) => (w[k] && w[k].plain ? text.slice(w[k].start, w[k].end) : null);
+  const nodeFile = (k) => {
+    const t = word(k);
+    return t !== null && !t.startsWith('-') && /\.(?:mjs|cjs|js)$/.test(t);
+  };
+  const hits = [];
+  let k = 0;
+  while (word(k) === 'node' && nodeFile(k + 1)) {
+    const m = k > 0 ? /^(?:\.\/)?scripts\/([^/]+)\.mjs$/.exec(word(k + 1)) : null;
+    if (m && scripts.includes(m[1])) hits.push({ start: w[k].start, end: w[k + 1].end, from: `node ${word(k + 1)}`, x: m[1] });
+    let j = k + 2;
+    while (j < w.length && word(j) !== '--') j += 1;
+    k = j + 1;
+  }
+  return hits;
+}
 
 // DEC-38: a test file by its name
 export const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
@@ -832,7 +909,8 @@ export function dropLine(d) {
  * F-2 (DEC-33): the carried gates with each simple command that starts with `node scripts/<x>.mjs` or
  * `node ./scripts/<x>.mjs`, where that is a provided copy of a script the runtime ships
  * (`<runtimeDir>/templates/scripts/<x>.mjs`), rewritten to `harness run <x>` (F-16: never the same text as
- * an argument or inside quotes). Any other provided path a gate still names, the repository's absolute path
+ * an argument or inside quotes), and so is the command a node wrapper runs after its `--` (wrappedScripts).
+ * Any other provided path a gate still names, the repository's absolute path
  * `top` included, blocks: migrate deletes it.
  * DEC-37, DEC-41 (T7): first, a gate that runs only harness self-tests in the one plain form is dropped
  * whole; any other gate that names a self-test blocks (selfTests). DEC-38: the self-tests are `selfTestList`
@@ -868,8 +946,10 @@ export function planGates(gates, provided, runtimeDir, top = null, selfTestList 
     }
     const hits = [];
     for (const seg of simpleCommands(g.cmd)) {
-      const m = NODE_SCRIPT_START.exec(g.cmd.slice(seg.start, seg.end));
+      const text = g.cmd.slice(seg.start, seg.end);
+      const m = NODE_SCRIPT_START.exec(text);
       if (m && scripts.includes(m[3])) hits.push({ start: seg.start + m[1].length, end: seg.start + m[0].length, from: `node ${m[2]}`, x: m[3] });
+      for (const h of wrappedScripts(text, scripts)) hits.push({ ...h, start: seg.start + h.start, end: seg.start + h.end });
     }
     const seen = new Set();
     for (const h of hits) {

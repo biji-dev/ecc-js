@@ -50,6 +50,7 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
   const localfix = (what) => lines.push(`MIGRATE bindings LOCALFIX ${one(what)}`);
   for (const u of list(b.unparsed)) {
     if (u.name === null || u.name === undefined) continue; // a whole-file throw: its blocker says it
+    if (u.resolved === 'page') continue; // its localLines entry says it, with the fix
     const unread = u.resolved === 'unread' ? `; v14 does not read ${u.module}.${u.name}` : '';
     // DEC-73: a [B] reader's refusal names its rule (token, scanner, strictB)
     const rule = u.rule ? `; refused by ${u.rule}` : '';
@@ -57,6 +58,8 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
     if (u.resolved === 'existing') diff('bindings', `${u.key || `${u.module}.${u.name}`} unparsed at ${at(u.path, u.line)}, resolved by existing`);
   }
   for (const x of list(b.localLines)) localfix(`${x.path} line ${x.line} (${x.why})`);
+  // DEC-78: harness.json over its line budget is a warning, and a checklist item to trim it
+  for (const w of list(b.sizeWarnings)) lines.push(`MIGRATE bindings WARN ${one(w)}`);
   for (const x of list(b.unknownTemplates)) diff('bindings', `${x.path} unknown template ${x.template}: compared with the runtime default only`);
   for (const x of list(b.retired)) {
     const names = Object.keys(x.values || {});

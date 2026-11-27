@@ -138,6 +138,27 @@ const localDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.ge
     assert.strictEqual(c('unreadable-shell-input', 'x'), 'selfFail');
   });
 
+  await test('guard: every rule the v14 guards log is a known rule (git hooks, command guard, edit guard)', async () => {
+    const RUNTIME = path.join(ROOT, 'skills', 'harness-bootstrap', 'runtime');
+    const NAME = /(?:deny|refuse)\('([a-z-]+)'|return \['([a-z-]+)'|rule = '([a-z-]+)'|rule: '([a-z-]+)'|log\('(?:deny|ask|failopen)', '([a-z-]+)'/g;
+    const logged = new Set();
+    for (const dir of ['git-hooks', 'hooks']) {
+      for (const f of fs.readdirSync(path.join(RUNTIME, dir)).filter((n) => n.endsWith('.mjs'))) {
+        for (const m of fs.readFileSync(path.join(RUNTIME, dir, f), 'utf8').matchAll(NAME)) logged.add(m.slice(1).find(Boolean));
+      }
+    }
+    for (const n of ['home-host', 'precommit', 'scope', 'landing-check', 'outside-worktree', 'mainline-rewind', 'delete-mainline', 'push-mainline', 'force-push-mainline', 'protected-path', 'guard-error']) {
+      assert.ok(logged.has(n), `the source scan finds ${n}`);
+    }
+    const commandGuard = await import(pathToFileURL(path.join(ROOT, 'skills', 'harness-bootstrap', 'templates', 'command-guard.mjs')).href);
+    assert.ok(commandGuard.RULES.includes('remote-change'));
+    for (const rule of [...logged, ...commandGuard.RULES]) {
+      assert.notStrictEqual(guard.classifyRefusal({ rule, cmd: 'git push origin main' }), 'other', `${rule} is known`);
+    }
+    assert.strictEqual(guard.classifyRefusal({ rule: 'guard-error', cmd: 'x' }), 'selfFail');
+    assert.strictEqual(guard.classifyRefusal({ rule: 'remote-change', cmd: 'git remote set-url origin x' }), 'real');
+  });
+
   await test('guard log: a twin deny counts once, a git-host deny counts from the log, asks, falseAsk, a fail-open', () => {
     const main = session({ tools: [refused(10, 'push-mainline-held', 'git push origin main')] });
     const log = [

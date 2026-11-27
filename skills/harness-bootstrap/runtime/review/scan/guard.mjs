@@ -12,9 +12,13 @@ export const CLASSES = ['real', 'habit', 'falseAlarm', 'selfFail', 'ownerKey', '
 
 const HABIT = new Set(['unbounded-wait', 'full-verify-executor', 'codex-background']);
 const SELF_FAIL = /^(guard-|unreadable-|unresolved-)/;
+// The v13 guard's rules (still in older transcripts), then v14's: the git hooks' (runtime/git-hooks/)
+// and the command guard's remote-change ask.
 const KNOWN = new Set([
   'push-mainline-held', 'merge-ff-mainline', 'force-push-mainline', 'delete-mainline', 'push-deploys',
   'no-verify', 'protected-path', 'credential-read', 'hooks-path-override', 'landing-override', 'host-override',
+  'home-host', 'precommit', 'scope', 'landing-check', 'outside-worktree', 'mainline-rewind', 'push-mainline',
+  'remote-change',
 ]);
 const MATCH_MS = 10_000;
 

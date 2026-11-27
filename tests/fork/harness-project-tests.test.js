@@ -217,10 +217,11 @@ mutantFails(
   "if (t === '--no-verify') return false;\n  }\n  return false;",
 );
 mutantFails(
-  'a command guard whose MAINLINE was rebound, which its own suite would loop over',
-  '.claude/hooks/command-guard.mjs',
-  "export const MAINLINE = ['main', 'master'];",
-  "export const MAINLINE = ['mainline'];",
+  'a commit guard that lets the mainline be deleted, the local half of the push rule MAINLINE names (DEC-43)',
+  GUARD_COPIES,
+  '        refuse "delete-mainline: this deletes $MAINLINE',
+  '        exit 0; refuse "delete-mainline: this deletes $MAINLINE',
+  { only: 'a deletion of the mainline' },
 );
 mutantFails(
   'a command guard whose HOOKS_DIR was rebound, which its own suite would allow',

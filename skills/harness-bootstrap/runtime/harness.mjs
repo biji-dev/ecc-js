@@ -6,7 +6,7 @@
  * runs runtime/commands/<command>.mjs, whose `export async function run(argv, ctx)` resolves to the
  * exit code. ctx is {top, bindings, home, runtimeDir, host}:
  *   top         the nearest directory up from cwd holding .agents/harness.json, or null
- *   bindings    loadBindings(): {top, data, source, errors}
+ *   bindings    loadBindings(): {top, data, source, errors, unreadable}
  *   home        $HARNESS_HOME, else ~/.agents/harness
  *   runtimeDir  this copy's root, the directory holding runtime/, templates/ and SKILL.md
  *   host        host.json's `host` under home, or null

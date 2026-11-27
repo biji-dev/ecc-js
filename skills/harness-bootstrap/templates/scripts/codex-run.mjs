@@ -121,8 +121,9 @@ const LANDING_KINDS = ['review', 'adversarial', 'adversarial-frontier'];
 const LEDGER_DIR = b('codex-run', 'LEDGER_DIR', '.codex-runs');
 // Where an ok run's verdict is copied, inside the ledger dir.
 const VERDICTS_DIR = 'verdicts';
-// [B] The project's rule resolver: [script relative to the repo this wrapper lives in, flag].
-// Run as `node <script> <flag> <changed files...>`; it prints one rule-file path per line.
+// [B] The project's rule resolver: [script relative to the repository, flag]. The repository's own
+// copy runs when it has one, else the copy beside this wrapper (the runtime's, under harness v14), and
+// either way in the repository (--cwd): `node <script> <flag> <changed files...>`, one rule-file path a line.
 const RULES_FOR = b('codex-run', 'RULES_FOR', ['scripts/check-agent-docs.mjs', '--rules-for']);
 
 /** True for a regular file the current user can execute; any error reads as no. */
@@ -140,7 +141,8 @@ function isExecutable(file) {
 const CODEX = codexBinary(process.env, os.homedir(), isExecutable);
 const SESSIONS = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
 const SCRIPT_REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const RULES_RESOLVER = path.join(SCRIPT_REPO, RULES_FOR[0]);
+/** The rule resolver for a run in `cwd`: the repository's copy, else this wrapper's own; null when neither exists. */
+const rulesResolver = (cwd) => [path.join(cwd, RULES_FOR[0]), path.join(SCRIPT_REPO, RULES_FOR[0])].find((p) => fs.existsSync(p)) ?? null;
 
 const USAGE =
   'usage: node scripts/codex-run.mjs <kind> --prompt <file> --out <file> [options] | --status [--out <file>] (see the file header)';
@@ -288,8 +290,8 @@ function newestRolloutLimits(sinceMs, sessions = SESSIONS) {
 /** The rule files the resolver selects for these paths, as one prompt section ('' when none). */
 function rulesText(files, cwd) {
   if (files.length === 0) return '';
-  const out = execFileSync(process.execPath, [RULES_RESOLVER, RULES_FOR[1], ...files], {
-    cwd: SCRIPT_REPO,
+  const out = execFileSync(process.execPath, [rulesResolver(cwd), RULES_FOR[1], ...files], {
+    cwd,
     encoding: 'utf8',
   });
   const rules = out
@@ -546,9 +548,9 @@ async function main() {
     );
   if (!isReview && !a.prompt) usage('--prompt is required');
   // Never silently skip the rules the caller asked for.
-  if (a.rulesFor.length && !fs.existsSync(RULES_RESOLVER))
+  if (a.rulesFor.length && !rulesResolver(a.cwd))
     usage(
-      `--rules-for needs the rule resolver ${RULES_FOR[0]} (not found at ${RULES_RESOLVER}); install it or drop --rules-for`,
+      `--rules-for needs the rule resolver ${RULES_FOR[0]} (not found in ${a.cwd} nor in ${SCRIPT_REPO}); install it or drop --rules-for`,
     );
   if (isReview && a.images.length) usage('review takes no --image -- use `ui-review`');
   if (a.kind === 'ui-review' && !a.images.length)

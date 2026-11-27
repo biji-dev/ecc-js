@@ -22,7 +22,7 @@ read it:
 | Path | Holds |
 |---|---|
 | `.agents/harness.json` | the bindings: only the values that differ from the defaults, at most 150 lines |
-| `.githooks/pre-commit`, `pre-merge-commit`, `reference-transaction`, `pre-push` | four stubs that hand each hook to `harness git-hook <name>`, with `core.hooksPath` set to `.githooks`; a project's own hook is `<name>.local` beside its stub. Under husky `core.hooksPath` stays at `.husky/_`, and each `.husky/<name>` calls its stub first |
+| `.githooks/pre-commit`, `pre-merge-commit`, `reference-transaction`, `pre-push` | four stubs of at most 16 lines that hand each hook to `harness git-hook <name>`, with `core.hooksPath` set to `.githooks` (absolute); a project's own hook is `<name>.local` beside its stub. When the runtime or a node is missing, a commit, move or push of the mainline is refused, and `pre-commit`, `pre-merge-commit` and `pre-push` run only that `.local`. Under husky `core.hooksPath` stays at `.husky/_`, and each `.husky/<name>` calls its stub first |
 | `.agents/skills/task-runner/SKILL.md` | the project page, at most 80 lines: the plan or change documents, the id shape, the product rules and one pointer to the runtime's runner |
 | the pointer block in `AGENTS.md` | one block, `harness:begin pointer` to `harness:end pointer`, that sends every agent to the page and the runtime's runner; beside it only the `rules`, `policy`, `risk-map`, `merge` and `earned` blocks |
 
@@ -46,8 +46,10 @@ does the rest once:
 
 `[M]` **`harness migrate --check` is the test.** It passes when the page is at most 80
 lines and names the plan file, the ids and the product rules, `AGENTS.md` holds the
-pointer block, and no harness copy is left. `harness doctor` checks the host side:
-the runtime, the shim and its PATH link, the host file, the registry (schema 2, each
+pointer block, no harness copy is left, the stubs and `core.hooksPath` are current,
+and each value migrate refused is still bound or named on the page (`upgrade.md` ›
+Upgrading to v14). `harness doctor` checks the host side:
+the runtime, the shim and its PATH link, the node it finds (PATH, then the login shell; 18 or later), the host file, the registry (schema 2, each
 entry homed here), each agent host's wiring, Claude Code's `EnterWorktree` allow entry,
 Codex's agent files and a hook's no-op time outside a repository. Inside a harness
 repository homed here that the registry lacks it prints `DOCTOR WARN repo-unregistered
@@ -182,7 +184,8 @@ call it; never maintain the same sequence in three skill files.
   path). Never an environment variable the hook documentation does not list: an
   inline hook reading `$CLAUDE_FILE_PATHS` depends on something no release promises
   to set, and fails silently the day it stops.
-- **The command guard** — `templates/command-guard.mjs`, a `PreToolUse` hook on
+- **The command guard** — up to v13 (since v14 the runtime's eight-rule text guard,
+  `commit-guard.md` › The owner key), `templates/command-guard.mjs`, a `PreToolUse` hook on
   `Bash`, installed to `.claude/hooks/command-guard.mjs`. It parses the command
   (heredocs and quoted text removed, split on shell operators, wrappers such as
   `env`, `sudo`, `timeout`, `nice`, `xargs`, `command`, `exec`, `time` and `nohup`
@@ -242,10 +245,12 @@ call it; never maintain the same sequence in three skill files.
 - **The edit guard** — `templates/edit-guard.mjs`, a `PreToolUse` hook on `Edit`,
   `Write`, `MultiEdit` and `NotebookEdit`, installed to `.claude/hooks/edit-guard.mjs`.
   It reads the paths from stdin (`tool_input.file_path`, `notebook_path`) and refuses,
-  with exit 2, an edit of a `[B]` `PROTECTED` path: env files that hold secrets
-  (`.env`, `.envrc`, `*.env` and their suffixed forms such as `.env.local`) and
-  installed packages, while a committed template such as `.env.example` or
-  `.env.production.sample` stays editable. It tests the
+  with exit 2, an edit of a path its `PATTERNS` match: the `[B]` `BUILT_IN` patterns,
+  env files that hold secrets (`.env`, `.envrc`, `*.env` and their suffixed forms
+  such as `.env.local`) and installed packages, always, plus each entry of a
+  `PROTECTED` binding, which can only add (since v14, where binding `BUILT_IN` does
+  nothing; up to v13 `PROTECTED` was the whole list). A committed template such as
+  `.env.example` or `.env.production.sample` stays editable. It tests the
   path as written and the path the write lands on, through symlinks, and matches
   without case (macOS and Windows volumes ignore it): `.ENV`, or `deps/` linked to
   `node_modules/`, is refused too. It replaces

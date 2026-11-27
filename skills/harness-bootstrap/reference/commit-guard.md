@@ -301,9 +301,10 @@ the other family's rows count: the host comes from its own variables, and
 `HARNESS_HOST` only where none is set. Where neither names a host, no row counts,
 so an environment stripped of them fails closed. A
 machine without `node` is refused. An install without the committed script is not
-checked. The command guard also refuses a git line that names a host variable other
-than to read it (`host-override`), and a fast-forward merge onto the mainline
-(`merge-ff-mainline`), which the hook would refuse later and less cleanly.
+checked. The command guard also refuses a git line that sets or clears a host
+variable (`host-override`). Since v14 it has no `merge-ff-mainline` rule: a
+fast-forward onto the mainline meets the landing check in the ref hook, and `pre-push`
+sends the remote mainline only merges and record-only commits.
 > Origin, the v10 study: an edit to critical code after its last review reached the
 > mainline unread, and guards had been bypassed in five installs where the rule
 > lived only in prose.
@@ -320,14 +321,19 @@ policy). **Ask in chat first, then raise the dialog while the owner is there:**
 3. On the owner's yes it runs `HARNESS_LANDING=owner git merge --no-ff <branch>`
    itself, alone, as one line, one merge at a time. The command guard turns the line
    into a permission prompt (`ask`) that shows the landing verdict, so each dialog
-   appears while the owner is looking, and the owner approves with one key.
+   appears while the owner is looking, and the owner approves with one key. Since v14
+   that verdict is step 1's run: the prompt itself reads `Owner key: <reason> Approve
+   to run it as the owner.` and runs no landing check of its own.
 
-It never prints a command for the owner to type. A deploying push (`Push deploys:
-yes`) asks the same way. In `bypassPermissions` or `dontAsk` mode, and on Codex,
-ZCode and Kimi, there is no dialog: the guard refuses both, and the owner's yes is
-the owner typing `! <the command>`, the one line the session then gives. Any other
-line that sets `HARNESS_LANDING` is refused (`landing-override`), naming the
-one-line form: the agent never sets it another way.
+It never prints a command for the owner to type. Since v14 two hits ask this way:
+the owner form, `HARNESS_LANDING=owner git [-C <dir>] merge|commit|push …`, also in a
+chain or a pipe, and a remote URL change (`remote-change`); no rule asks for a
+deploying push (`Push deploys: yes`), which stays the owner's Ops step. In
+`bypassPermissions` or `dontAsk` mode, and on Codex, ZCode and Kimi, there is no
+dialog: the guard refuses both, and the owner's yes is the owner typing `! <the
+command>`, the one line the session then gives. Any other line that sets, reads into
+or clears `HARNESS_LANDING` is refused (`landing-override`), ending `Fix what the
+landing check reports, or ask the owner.`: the agent never sets it another way.
 > Origin: 30 owner-typed landing merges in 3 days, 96% approved as proposed, none
 > changed. The v12 study: dialogs raised while the owner was away froze controllers
 > for about 1,800 minutes.
@@ -335,11 +341,13 @@ one-line form: the agent never sets it another way.
 `[M]` **Its limits.** A remote-tracking mainline ref moved by hand is trusted, and
 so is a `HARNESS_LANDING` or a host variable set in an earlier call of a shell that
 persists, or by a file or input the line runs (a script, `source`, a heredoc fed to
-a shell, a git alias, a scheduler), which the command guard never reads, and so is a
-node planted outside the repository and the temporary
-directories and put first on `PATH`. The hook runs a working-tree copy of the
-guard, so a branch that edits `.githooks/` can run its own copy at its own merge: `GUARDS` sends
-that diff to the owner, and nothing in the hook can enforce it. A moved clone runs no
+a shell, a git alias, a scheduler), which the command guard never reads, and so is
+any node put first on `PATH`: since v14 no rule reads `PATH`, and the shim runs the
+first `node` there. The stubs are working-tree files, so a branch that edits
+`.githooks/` can run its own stub at its own merge: `GUARDS` sends that diff to the
+owner, and nothing in the hook can enforce it. Since v14 the guard behind the stubs is
+the runtime's, bound from the `.agents/harness.json` the mainline commits, so a branch
+that edits the bindings is still checked under the mainline's. A moved clone runs no
 hook until the install line runs again. A review row written before v10 has
 no `baseTree` and does not count. An edit undone before the reviewer exits is not
 seen (`treeMoved` compares the tree before and after the run). A review whose tree

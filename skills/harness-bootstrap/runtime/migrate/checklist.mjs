@@ -5,6 +5,7 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OWN_AGENTS } from '../install/copy.mjs';
 import { oneLine as one, regionText } from './bindings-plan.mjs';
+import { lineList } from './files-plan.mjs';
 
 export const PAGE = '.agents/skills/task-runner/SKILL.md';
 export const PROCESS = '.agents/skills/task-runner/process.md';
@@ -80,6 +81,11 @@ export function checklist({ plan, top, snapshotDir, runtimeDir, accepted = [] } 
     for (const g of list(h.guardCalls)) {
       item(`${h.path}:${g.line} runs ${g.cmd}, a harness file migrate deleted: drop the line; the stubs run the guard now`);
     }
+  }
+  // K: a kept doc or lint config that names a deleted harness file by its path (one that runs it blocked apply)
+  for (const x of list(plan && plan.files && plan.files.mentions)) {
+    const paths = list(x.paths);
+    item(`${x.file}:${lineList(list(x.lines))} names ${paths.join(', ')}, ${paths.length === 1 ? 'a harness file' : 'harness files'} migrate deleted: point it at the runtime (harness gates, harness run <x>) or drop it`);
   }
 
   for (const x of list(b.localFixes)) {

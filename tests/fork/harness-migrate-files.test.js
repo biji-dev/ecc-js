@@ -78,7 +78,8 @@ function git(cwd, args) {
 }
 
 // DEC-39: every block names the fix the install's own session applies
-const IMPORT_FIX = ': rewrite it on the runtime (harness run <script> or a harness command) or delete it, then run harness migrate again (T7)';
+const IMPORT_FIX = ': copy it to scripts/lib/<name>.mjs, a path the manifest does not list, and point the import there, or delete the import, then run harness migrate again (T7)';
+const MENTION_FIX = 'rewrite it on the runtime (harness gates / harness run <x>; a CI job needs the runtime installed, or runs the product commands itself) or delete it';
 
 const GATES = [
   { name: 'lint', mode: 'always', cmd: 'bun run lint' },
@@ -241,6 +242,7 @@ test('planFiles: the exact plan of a fixture install, and nothing written', asyn
     selfTests: [],
     unread: [],
     readLimit: 64 * 1024 * 1024,
+    mentions: [],
     husky: null,
     blocked: [],
   });
@@ -272,7 +274,7 @@ test('planFiles (DEC-38, DEC-41): a kept file that imports a copy migrate delete
   put(top, 'scripts/lib/run-counted-project.test.mjs', lines("import { x } from './run-counted-core.mjs';"));
   put(top, 'scripts/lib/retro-project.test.mjs', lines("const { y } = require('./retro-core');"));
   put(top, 'scripts/lib/helper.test.mjs', lines("import './run-counted-project.test.mjs';"));
-  // a listed test of nothing deleted stays (a self-test for the gates all the same)
+  // a listed test of nothing deleted stays
   put(top, 'scripts/lib/gate-floors.test.mjs', lines("import { test } from 'node:test';", "import { f } from './gate-floors.mjs';"));
   put(top, 'scripts/lib/gate-floors.mjs', lines('export const f = 1;'));
   // anything else that imports a deleted copy blocks: a listed script, an unlisted test, product code
@@ -299,9 +301,8 @@ test('planFiles (DEC-38, DEC-41): a kept file that imports a copy migrate delete
   for (const d of plan.deletedTests) assert.ok(!plan.kept.includes(d.path), d.path);
   assert.ok(plan.kept.includes('scripts/lib/gate-floors.test.mjs'));
   assert.ok(plan.kept.includes('dist/bundle.js'));
-  assert.deepStrictEqual(plan.selfTests, [
-    'scripts/lib/gate-floors.test.mjs', 'scripts/lib/helper.test.mjs', 'scripts/lib/retro-project.test.mjs', 'scripts/lib/run-counted-project.test.mjs',
-  ]);
+  // O (DEC-84): no listed test here has a template; the two deleted with their copy are harness self-tests (T7)
+  assert.deepStrictEqual(plan.selfTests, ['scripts/lib/helper.test.mjs', 'scripts/lib/run-counted-project.test.mjs']);
   const r = formatPlan({ manifest, bindings: {}, files: plan });
   assert.ok(r.lines.includes(`MIGRATE files OK delete 4 keep ${plan.kept.length}`), r.lines.join('\n'));
   const dels = r.lines.filter((l) => l.startsWith('MIGRATE files DELETE '));
@@ -676,7 +677,8 @@ test('planFiles (DEC-41 round 3): a percent or backslash escape, a comment, a te
   put(top, 'src/kept-a.mjs', lines('export const k = 1;'));
   put(top, 'src/dyn-ok.mjs', lines('export const load = (n) => import(`./kept-${n}.mjs`);'));
   put(top, 'read-all.test.mjs', lines('export const read = (file) => readFileSync(fileURLToPath(new URL(`./${file}`, import.meta.url)));'));
-  // F-44: a new URL on another base is a computed path too, never a hit next to the module
+  // F-44: a new URL on another base is a computed path too, never an import hit next to the module; K, a text
+  // check, still blocks on its quoted path (fails closed)
   put(top, 'other-base.test.mjs', lines("const helper = new URL('./scripts/lib/core.mjs', new URL('../src/', import.meta.url));"));
   const plan = planFiles({ top, manifest, history: null });
   const certain = (f, p) => `kept ${f} imports ${p}, a harness file migrate deletes${IMPORT_FIX}`;
@@ -687,6 +689,7 @@ test('planFiles (DEC-41 round 3): a percent or backslash escape, a comment, a te
     may('escape.mjs', './scripts/lib/\\u0063ore.mjs', 'scripts/lib/core.mjs'),
     certain('line-comment.mjs', 'scripts/lib/core.mjs'),
     certain('meta.mjs', 'scripts/lib/core.mjs'),
+    `kept other-base.test.mjs:1 runs or reads scripts/lib/core.mjs, a harness file migrate deletes: ${MENTION_FIX}`,
     may('percent.mjs', './scripts/lib/unit%20step-core.mjs', 'scripts/lib/unit step-core.mjs'),
     certain('resolve.cjs', 'scripts/lib/core.cjs'),
     certain('spawn.test.mjs', 'scripts/lib/core.mjs'),
@@ -897,4 +900,159 @@ test('planFiles: an own hook at a stub path whose .local exists blocks (F-1)', a
   // without the .local the same hook moves
   fs.rmSync(path.join(top, '.githooks/pre-commit.local'));
   assert.deepStrictEqual(planFiles({ top, manifest, history: null }).blocked, []);
+});
+
+// ---- K (DEC-84): a kept file that names a deleted copy by its path; O (DEC-84): which listed tests are self-tests
+
+
+test('planFiles K (DEC-84): a kept file that runs or reads a deleted copy by path blocks; a doc, a lint config or a bare base name is a checklist item', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const { checklist } = await load('checklist.mjs');
+  const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
+  const top = tmpDir('mentions');
+  git(top, ['init', '-q', '-b', 'main']);
+  const manifest = {
+    schema: 1,
+    skillVersion: 13,
+    entries: [
+      { path: 'scripts/run-counted.mjs', kind: 'generated', template: 'templates/scripts/run-counted.mjs' },
+      { path: 'scripts/lib/run-counted-core.mjs', kind: 'generated', template: 'templates/scripts/lib/run-counted-core.mjs' },
+      { path: 'scripts/run-gates.sh', kind: 'generated', template: 'templates/run-gates.sh' },
+    ],
+  };
+  put(top, '.agents/harness-manifest.json', manifest);
+  put(top, 'scripts/run-counted.mjs', lines('export {};'));
+  put(top, 'scripts/lib/run-counted-core.mjs', lines('export const x = 1;'));
+  put(top, 'scripts/run-gates.sh', lines('#!/bin/sh', 'exit 0'), 0o755);
+  // blocks: a CI job, a package script, a Makefile, a string path, a spawn argument array, path.join segments
+  put(top, '.github/workflows/ci.yml', lines(
+    'jobs:',
+    '  test:',
+    '    steps:',
+    '      # scripts/run-gates.sh runs on the developer machine',
+    '      - run: node scripts/run-counted.mjs --kind node --min 3 -- node --test',
+    '      - run: bash "$GITHUB_WORKSPACE"/scripts/run-gates.sh',
+  ));
+  put(top, 'package.json', { name: 'qzx', scripts: { gates: 'bash ./scripts/run-gates.sh' } });
+  put(top, 'Makefile', lines('gates:', '\tbash scripts/run-gates.sh'));
+  put(top, 'tests/paths.test.ts', lines("const core = 'scripts/lib/run-counted-core.mjs';", '// scripts/run-counted.mjs is the old runner'));
+  put(top, 'tests/spawn.test.js', lines("spawnSync('node', ['scripts/run-counted.mjs', '--kind', 'node']);"));
+  put(top, 'tests/join.test.js', lines(
+    "const a = path.join(ROOT, 'scripts', 'lib', 'run-counted-core.mjs');",
+    "fs.accessSync(path.join(ROOT, 'scripts', 'run-counted.mjs'));",
+    "const name = 'run-counted.mjs'; // a bare base name, where the path already blocks: no mention",
+  ));
+  put(top, 'tests/name.test.js', lines("const name = 'run-counted.mjs';"));
+  // checklist items: a doc, a lint config
+  put(top, 'README.md', lines('# qzx', '', 'Run scripts/run-gates.sh before a push.'));
+  put(top, 'eslint.config.js', lines("export default [{ ignores: ['scripts/run-counted.mjs'] }];"));
+  // nothing: another file with the same name, a longer name, a comment line
+  put(top, 'tools/backup.sh', lines('cp scripts/run-gates.sh.bak /tmp/qzx', 'ls my-scripts/run-gates.sh', '# scripts/run-counted.mjs'));
+  git(top, ['add', '-A']);
+  const plan = planFiles({ top, manifest, history: null, runtimeDir: SKILL });
+  const k = plan.blocked.filter((b) => b.includes(' runs or reads '));
+  assert.deepStrictEqual(k, [
+    `kept .github/workflows/ci.yml:5 runs or reads scripts/run-counted.mjs, a harness file migrate deletes: ${MENTION_FIX}`,
+    `kept .github/workflows/ci.yml:6 runs or reads scripts/run-gates.sh, a harness file migrate deletes: ${MENTION_FIX}`,
+    `kept Makefile:2 runs or reads scripts/run-gates.sh, a harness file migrate deletes: ${MENTION_FIX}`,
+    `kept package.json:4 runs or reads scripts/run-gates.sh, a harness file migrate deletes: ${MENTION_FIX}`,
+    `kept tests/join.test.js:1 runs or reads scripts/lib/run-counted-core.mjs, a harness file migrate deletes: ${MENTION_FIX}`,
+    `kept tests/join.test.js:2 runs or reads scripts/run-counted.mjs, a harness file migrate deletes: ${MENTION_FIX}`,
+    `kept tests/paths.test.ts:1 runs or reads scripts/lib/run-counted-core.mjs, a harness file migrate deletes: ${MENTION_FIX}`,
+    `kept tests/spawn.test.js:1 runs or reads scripts/run-counted.mjs, a harness file migrate deletes: ${MENTION_FIX}`,
+  ]);
+  assert.deepStrictEqual(plan.mentions, [
+    { file: 'README.md', lines: [3], paths: ['scripts/run-gates.sh'] },
+    { file: 'eslint.config.js', lines: [1], paths: ['scripts/run-counted.mjs'] },
+    { file: 'tests/name.test.js', lines: [1], paths: ['scripts/run-counted.mjs'] },
+  ]);
+  const ls = checklist({ plan: { bindings: {}, files: plan }, top, snapshotDir: '/snap', runtimeDir: SKILL });
+  assert.ok(ls.includes('MIGRATE checklist README.md:3 names scripts/run-gates.sh, a harness file migrate deleted: point it at the runtime (harness gates, harness run <x>) or drop it'), ls.join('\n'));
+  // the same files with nothing deleted: nothing blocks, nothing is named
+  const none = planFiles({ top, manifest: { schema: 1, entries: [] }, history: null, runtimeDir: SKILL });
+  assert.deepStrictEqual([none.blocked, none.mentions], [[], []]);
+});
+
+test('planFiles O (DEC-84): a self-test is a listed test with a template the runtime holds; a reviewed test stays a product gate', async () => {
+  const { planFiles, planGates } = await load('files-plan.mjs');
+  const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
+  const top = tmpDir('self-tests');
+  git(top, ['init', '-q', '-b', 'main']);
+  const manifest = {
+    schema: 1,
+    skillVersion: 13,
+    entries: [
+      { path: 'scripts/lib/admission-core.test.mjs', kind: 'generated', template: 'templates/scripts/lib/admission-core.test.mjs' },
+      { path: 'scripts/lib/retired.test.mjs', kind: 'generated', template: 'templates/scripts/lib/qzx-retired.test.mjs' },
+      { path: 'scripts/lib/project.test.mjs', kind: 'reviewed' },
+    ],
+  };
+  put(top, '.agents/harness-manifest.json', manifest);
+  for (const p of ['scripts/lib/admission-core.test.mjs', 'scripts/lib/retired.test.mjs', 'scripts/lib/project.test.mjs']) put(top, p, lines("import { test } from 'node:test';"));
+  git(top, ['add', '-A']);
+  const plan = planFiles({ top, manifest, history: null, runtimeDir: SKILL });
+  assert.deepStrictEqual(plan.selfTests, ['scripts/lib/admission-core.test.mjs']);
+  assert.ok(plan.kept.includes('scripts/lib/project.test.mjs'));
+  const gates = [
+    { name: 'self', mode: 'full', cmd: 'node --test scripts/lib/admission-core.test.mjs' },
+    { name: 'product', mode: 'full', cmd: 'node --test scripts/lib/project.test.mjs' },
+  ];
+  const g = planGates(gates, plan.provided, SKILL, top, plan.selfTests, plan.deletedTests.map((d) => d.path));
+  assert.deepStrictEqual(g.drops, [{ gate: 'self', part: null, files: 1, tests: null }]);
+  assert.deepStrictEqual([g.gates, g.blocked, g.fails], [[gates[1]], [], []]);
+  // a glob over both blocks with the move-the-product-files text
+  const glob = planGates([{ name: 'glob', mode: 'full', cmd: 'node --test scripts/lib/*.test.mjs' }], plan.provided, SKILL, top, plan.selfTests, []);
+  assert.strictEqual(glob.blocked.length, 1, glob.blocked.join('\n'));
+  assert.match(glob.blocked[0], /^gate glob runs harness self-tests and test files the manifest does not list through one glob scripts\/lib\/\*\.test\.mjs \(.*scripts\/lib\/project\.test\.mjs.*\): move those to a product gate/);
+});
+
+test('planFiles K, S (DEC-85): a relative path is read against its file; a reviewed kept file is read; an import names the fix for a CLI or a library', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
+  const top = tmpDir('mentions-85');
+  git(top, ['init', '-q', '-b', 'main']);
+  const manifest = {
+    schema: 1,
+    skillVersion: 13,
+    entries: [
+      { path: 'scripts/run-counted.mjs', kind: 'generated', template: 'templates/scripts/run-counted.mjs' },
+      { path: 'scripts/lib/admission-core.mjs', kind: 'generated', template: 'templates/scripts/lib/admission-core.mjs' },
+      { path: 'scripts/lib/admission.mjs', kind: 'generated', template: 'templates/scripts/lib/admission.mjs' },
+      { path: 'scripts/run-gates.sh', kind: 'generated', template: 'templates/run-gates.sh' },
+      { path: 'scripts/lib/run-gates.test.mjs', kind: 'reviewed' },
+      { path: 'tools/rules.sh', block: 'rules', kind: 'reviewed' },
+    ],
+  };
+  put(top, '.agents/harness-manifest.json', manifest);
+  put(top, 'scripts/run-counted.mjs', lines('export {};'));
+  put(top, 'scripts/lib/admission-core.mjs', lines('export const x = 1;'));
+  put(top, 'scripts/lib/admission.mjs', lines('export {};'));
+  put(top, 'scripts/run-gates.sh', lines('#!/bin/sh', 'exit 0'), 0o755);
+  // a spawn from another directory; a read through its own directory (only the file's directory reaches it)
+  put(top, 'app/scripts/x.mjs', lines("spawnSync(process.execPath, ['../scripts/run-counted.mjs', '--kind', 'node']);"));
+  put(top, 'scripts/tools/y.mjs', lines("const text = fs.readFileSync(path.join(HERE, '../lib/admission-core.mjs'), 'utf8');"));
+  // a test the manifest lists as reviewed reads a copy by path and copies the runner
+  put(top, 'scripts/lib/run-gates.test.mjs', lines(
+    "import { test } from 'node:test';",
+    "fs.accessSync(path.join(ROOT, 'scripts', 'run-counted.mjs'));",
+    "fs.copyFileSync('scripts/run-gates.sh', path.join(tmp, 'run-gates.sh'));",
+  ));
+  // a file migrate rewrites a block of is not read
+  put(top, 'tools/rules.sh', lines('bash scripts/run-gates.sh'));
+  // S: a CLI copy is run (a library CLI by its harness run name); a library copy is copied under a name the manifest does not list
+  put(top, 'src/adm.mjs', lines("import '../scripts/lib/admission.mjs';"));
+  put(top, 'src/cli.mjs', lines("import '../scripts/run-counted.mjs';"));
+  put(top, 'src/lib.mjs', lines("import { x } from '../scripts/lib/admission-core.mjs';"));
+  git(top, ['add', '-A']);
+  const plan = planFiles({ top, manifest, history: null, runtimeDir: SKILL });
+  assert.deepStrictEqual(plan.blocked, [
+    `kept app/scripts/x.mjs:1 runs or reads scripts/run-counted.mjs, a harness file migrate deletes: ${MENTION_FIX}`,
+    `kept scripts/lib/run-gates.test.mjs:2 runs or reads scripts/run-counted.mjs, a harness file migrate deletes: ${MENTION_FIX}`,
+    `kept scripts/lib/run-gates.test.mjs:3 runs or reads scripts/run-gates.sh, a harness file migrate deletes: ${MENTION_FIX}`,
+    `kept scripts/tools/y.mjs:1 runs or reads scripts/lib/admission-core.mjs, a harness file migrate deletes: ${MENTION_FIX}`,
+    'kept src/adm.mjs imports scripts/lib/admission.mjs, a harness file migrate deletes: run it as harness run admission in place of the import, or delete the import, then run harness migrate again (T7)',
+    'kept src/cli.mjs imports scripts/run-counted.mjs, a harness file migrate deletes: run it as harness run run-counted in place of the import, or delete the import, then run harness migrate again (T7)',
+    `kept src/lib.mjs imports scripts/lib/admission-core.mjs, a harness file migrate deletes${IMPORT_FIX}`,
+  ]);
+  assert.deepStrictEqual(plan.mentions, []);
 });

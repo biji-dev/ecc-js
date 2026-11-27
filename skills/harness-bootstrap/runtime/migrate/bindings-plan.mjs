@@ -37,6 +37,51 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const boundName = (kind, name) => (kind === 'sh' && /^[a-z_][a-z0-9_]*$/.test(name) ? name.toUpperCase() : name);
 // v14 reads models from host.json; harness.json `models` holds only a repository's own choices.
 const MODELS_TEMPLATE = 'templates/harness-models.json';
+// N (DEC-84): the runner's template, read for a runner the manifest keeps at its own path too
+const RUNNER_TEMPLATE = 'templates/run-gates.sh';
+const firstLineOf = (error) => String((error && error.message) || error).split('\n')[0];
+
+/**
+ * T (DEC-85): whether a copy with nothing to carry was edited after install: its text differs from the manifest's
+ * sha256, or, for a copy written verbatim (a test, or no [B] in it), from its template's (templateSha256, the
+ * generation date as YYYY-MM-DD), whatever the manifest's sha256 says (an install that re-recorded it).
+ */
+function editedCopy(entry, text, isTest) {
+  if (typeof entry.sha256 === 'string' && sha256(text) !== entry.sha256) return true;
+  if (typeof entry.templateSha256 !== 'string' || !(isTest || !text.includes('[B]'))) return false;
+  const lf = String(text).replace(/\r\n/g, '\n');
+  return ![text, lf, lf.replace(/\bgenerated \d{4}-\d{2}-\d{2}\b/g, 'generated YYYY-MM-DD')].some((t) => sha256(t) === entry.templateSha256);
+}
+
+/** The gate lines a runner registers: uncommented `gate` and `gate_counted` lines between the harness:gates markers. */
+function registeredGates(text) {
+  let inBlock = false;
+  let n = 0;
+  for (const line of String(text).replace(/\r\n?/g, '\n').split('\n')) {
+    if (/^\s*#\s*>>>\s*harness:gates/.test(line)) inBlock = true;
+    else if (/^\s*#\s*<<<\s*harness:gates/.test(line)) inBlock = false;
+    else if (inBlock && /^\s*gate(?:_counted)?\s/.test(line)) n += 1;
+  }
+  return n;
+}
+
+/**
+ * N (DEC-84): the shell files the manifest lists with no template (kept: a reviewed runner at its own path,
+ * `.agents/skills/verify/run-gates.sh`) that hold the gates block or set one of the runner's [B] names
+ * (`names`), as entries read against the runner's template: [{path, template, keptRunner: true}].
+ */
+function keptRunners(m, top, names) {
+  const entries = m && Array.isArray(m.entries) ? m.entries : [];
+  const out = [];
+  for (const e of entries) {
+    if (!e || typeof e.path !== 'string' || typeof e.template === 'string' || (e.block !== undefined && e.block !== null) || !/\.sh$/.test(e.path)) continue;
+    const text = readText(join(top, e.path));
+    if (text === null) continue;
+    const sets = text.includes('[B]') && names.some((n) => new RegExp(`^\\s*${n}=`, 'm').test(text));
+    if (/^\s*#\s*>>>\s*harness:gates/m.test(text) || sets) out.push({ path: e.path, template: RUNNER_TEMPLATE, keptRunner: true });
+  }
+  return out.sort((a, b) => byteOrder(a.path, b.path));
+}
 
 // A line break or a control character that would split or hide one report line (TAB stays).
 // eslint-disable-next-line no-control-regex -- the class exists to match control characters (DEC-47: one physical line)
@@ -138,12 +183,16 @@ function loaderReads(module, name, field) {
   return field === undefined || field === null || field === `bindings.${module}.${name}` || Boolean(alias && field === alias.field);
 }
 
+// L (DEC-83): the modules a shell template reads through `harness bindings --sh` (toShell), never bindingFrom
+const SHELL_MODULES = new Set(['run-gates', 'unit-stack']);
+
 /**
  * B-2 (fx4a2 r2): whether the repository's binding of module.NAME in `data` (a harness.json object) takes
  * effect. At a field the loader reads (`bindings.<module>.<NAME>` or the alias field): a value is there and
  * bindingFrom(data, module, NAME, fallback) adds no line to bindingErrors(), so it returns the repository's
  * value rather than the fallback. At a field it never reads (top-level `models`, `gates`): a value is there
- * and validateBindings(data) names no problem at that field. data null: false.
+ * and validateBindings(data) names no problem at that field. data null: false. L: a SHELL_MODULES NAME bound
+ * to a number or a boolean where the default is a string is taken.
  */
 export function bindingTaken(data, module, name, fallback, field) {
   if (!isObject(data)) return false;
@@ -153,8 +202,14 @@ export function bindingTaken(data, module, name, fallback, field) {
   }
   const own = data.bindings && data.bindings[module];
   const alias = ALIASES[`${module}:${name}`] || ALIASES[name];
-  const bound = (Boolean(own) && Object.prototype.hasOwnProperty.call(own, name)) || Boolean(alias && getPath(data, alias.field.split('.')) !== undefined);
+  const isOwn = Boolean(own) && Object.prototype.hasOwnProperty.call(own, name);
+  const bound = isOwn || Boolean(alias && getPath(data, alias.field.split('.')) !== undefined);
   if (!bound) return false;
+  // L (DEC-83): a shell template's NAME reaches it through toShell, which prints a number or a boolean as its text
+  if (SHELL_MODULES.has(module) && typeof fallback === 'string') {
+    const v = isOwn ? own[name] : getPath(data, alias.field.split('.'));
+    if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean') return true;
+  }
   const before = bindingErrors().length;
   bindingFrom(data, module, name, fallback);
   return bindingErrors().length === before;
@@ -349,7 +404,12 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     return runtimeCache.get(template);
   };
 
-  for (const entry of fileEntries(m)) {
+  // N (DEC-84): with no template entry for the runner, a runner the manifest keeps at its own path is read as it
+  const entriesRead = fileEntries(m);
+  const runnerNames = existsSync(join(runtimeDir, RUNNER_TEMPLATE)) ? Object.keys(runtimeOf(RUNNER_TEMPLATE, 'sh', 'run-gates')?.values ?? {}) : [];
+  const runners = entriesRead.some((e) => e.template === RUNNER_TEMPLATE) ? [] : keptRunners(m, top, runnerNames);
+  out.gatesRegistered = [];
+  for (const entry of [...entriesRead, ...runners]) {
     const { path, template } = entry;
     const kind = kindOf(template);
     const text = readText(join(top, path));
@@ -390,17 +450,30 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     if (!kind || isTest || (!knownPath && !text.includes('[B]'))) {
       // json, md, a test, or a script whose template never held [B]: nothing to carry; an edit is lost on delete
       if (kind && !existsSync(join(runtimeDir, template))) out.retired.push({ path, template, values: {} });
-      else if (typeof entry.sha256 === 'string' && sha256(text) !== entry.sha256) out.edited.push({ path, template });
+      else if (editedCopy(entry, text, isTest)) out.edited.push({ path, template });
       continue;
     }
     const module = moduleOf(template);
     if (!templateOf.has(module)) templateOf.set(module, { template, kind });
+    if (template === RUNNER_TEMPLATE) {
+      const n = registeredGates(text);
+      if (n > 0) out.gatesRegistered.push({ path, count: n });
+    }
+    // R (DEC-85): the NAMEs v14 reads here, so a [B] comment above helper code is read at its binding
+    const rt14 = existsSync(join(runtimeDir, template)) ? runtimeOf(template, kind, module) : null;
+    const known = rt14 ? new Set([...Object.keys(rt14.values), ...Object.keys(rt14.functions)]) : null;
+    const keep = new Set(Object.values((history && history.templates && history.templates[template]) || {})
+      .flatMap((v) => [...Object.keys((v && v.defaults) || {}), ...Object.keys((v && v.functions) || {})]));
     let ext;
     try {
-      ext = extractBindings(text, { kind, module });
+      ext = extractBindings(text, { kind, module, known, keep });
     } catch (error) {
-      out.unparsed.push({ module, path, line: null, name: null, error: String(error && error.message) });
+      if (entry.keptRunner) out.blocked.push(`bind gates by hand in .agents/harness.json: ${path}, the runner the manifest keeps, holds run-gates [B] migrate cannot read: ${firstLineOf(error)}`);
+      else out.unparsed.push({ module, path, line: null, name: null, error: String(error && error.message) });
       continue;
+    }
+    if (entry.keptRunner && ext.gates === null && registeredGates(text) > 0) {
+      out.blocked.push(`bind gates by hand in .agents/harness.json: ${path}, the runner the manifest keeps, registers gates outside a block migrate reads`);
     }
     const lines = text.split('\n');
 
@@ -417,7 +490,7 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
       }
     }
 
-    const now14 = existsSync(join(runtimeDir, template)) ? runtimeOf(template, kind, module) : null;
+    const now14 = rt14;
     // DEC-67: `read`, whether v14's runtime reads module.NAME; a file whose template is gone reads nothing
     const reads = (name) => now14 !== null && (has(now14.values, name) || has(now14.functions, name) || (name === 'gates' && now14.gates !== null));
     if (now14) {
@@ -473,7 +546,8 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
       observations.push(obs);
     }
 
-    if (at && maskedSha(text, kind) !== at.maskedSha) out.localFixes.push({ path, template });
+    // a kept runner stays as it is: its text outside [B] is the owner's, never a local fix of a deleted copy
+    if (at && !entry.keptRunner && maskedSha(text, kind) !== at.maskedSha) out.localFixes.push({ path, template });
     for (const line of ext.stray) out.stray.push({ path, line });
   }
 
@@ -695,6 +769,12 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     ordered.bindings = b;
   }
   out.harnessJson = ordered;
+  // N (DEC-84): an install whose runner registered gates is never READY with none carried
+  const registered = out.gatesRegistered.reduce((n, r) => n + r.count, 0);
+  const named = out.blocked.some((b) => b.startsWith('bind gates by hand') || b.startsWith('bind run-gates.gates by hand'));
+  if (registered > 0 && !named && !(Array.isArray(ordered.gates) && ordered.gates.length)) {
+    out.blocked.push(`bind gates by hand in .agents/harness.json: ${out.gatesRegistered.map((r) => r.path).join(', ')} registered ${registered} gate${registered === 1 ? '' : 's'}, and migrate carried none`);
+  }
 
   // DEC-78: over the line budget is a warning and a checklist item, never a blocker; nothing is trimmed to fit
   out.sizeWarnings = sizeWarnings(ordered);

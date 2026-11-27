@@ -569,11 +569,11 @@ test('apply: a carried gate that runs a provided runtime script is written as ha
   const { applyMigration } = await load('apply.mjs');
   const { top, home, plan } = await buildRepo('gate-rewrite');
   assert.ok(plan.files.provided.includes('scripts/run-counted.mjs'));
-  const gate = { name: 'test', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind bun -- bun test', counted: '^COUNTED bun [1-9][0-9]* passed' };
+  const gate = { name: 'test', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind bun --min 1 -- bun test', counted: '^COUNTED bun [1-9][0-9]* passed' };
   const withGate = { ...plan, bindings: { ...plan.bindings, harnessJson: { ...plan.bindings.harnessJson, gates: [gate] } } };
   const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan: withGate, now: NOW, writeStubs: fakeStubs, runtimeDir: SKILL });
   assert.strictEqual(r.code, 0, r.lines.join('\n'));
-  assert.deepStrictEqual(JSON.parse(read(top, '.agents/harness.json')).gates, [{ ...gate, cmd: 'harness run run-counted --kind bun -- bun test' }]);
+  assert.deepStrictEqual(JSON.parse(read(top, '.agents/harness.json')).gates, [{ ...gate, cmd: 'harness run run-counted --kind bun --min 1 -- bun test' }]);
   assert.ok(r.lines.includes('MIGRATE gates REWRITE test node scripts/run-counted.mjs -> harness run run-counted'), r.lines.join('\n'));
   assert.strictEqual(exists(top, 'scripts/run-counted.mjs'), false);
 });

@@ -113,6 +113,8 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
 
   const blockers = [
     ...list(b.blocked).map((why) => ['bindings', why]),
+    // M, P (DEC-83, DEC-84): a gate line the runtime would fail on every run
+    ...list(b.gateFails).map((why) => ['gates', why]),
     ...(f ? list(f.blocked).map((why) => ['files', why]) : []),
   ];
   for (const [step, why] of blockers) lines.push(`MIGRATE ${step} FAIL ${one(why)}`);

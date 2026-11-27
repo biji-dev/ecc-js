@@ -201,12 +201,12 @@ test('JS: a value strictB refuses goes to unparsed, a statement with no name to 
   ].join('\n');
   const x = extractBindings(text, { kind: 'js' });
   assert.deepStrictEqual(x.values, { AFTER: 2 });
-  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.refused]), [['FROM_IMPORT', 2, true], ['LOOP', 3, true], ['inner', 5, true]]);
+  // Q (DEC-85): `inner`, a const in the function's body, is no binding (it was refused by name under DEC-71)
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.refused]), [['FROM_IMPORT', 2, true], ['LOOP', 3, true]]);
   assert.strictEqual(x.unparsed[0].error, 'holds a function');
   assert.strictEqual(x.unparsed[1].error, 'holds a function');
-  assert.strictEqual(x.unparsed[2].error, 'joined to a function statement');
   assert.deepStrictEqual(x.lines, [{ line: 4, source: text.split('\n').slice(3, 7).join('\n'), why: 'not a const declaration' }],
-    'a function in a block is one entry; its inner const is refused by name (DEC-71)');
+    'a function in a block is one entry');
   assert.deepStrictEqual(x.stray, [11, 13, 14]);
 });
 
@@ -312,13 +312,15 @@ test('DEC-71: two consts after a function on one line: the swallowed one is refu
   assert.strictEqual(x.lines.length, 1);
 });
 
-test('DEC-71: a const inside a function body is refused by its NAME; the value after the function is unchanged', async () => {
+test('Q (DEC-85, was DEC-71): a const inside a function body is no binding; one inside an if block is still refused by its NAME', async () => {
   const { extractBindings } = await load('extract.mjs');
   const text = block('function helper() {', '  const CRITICAL = [/x/];', '  return CRITICAL;', '}', 'export const OTHER = 1;');
   const x = extractBindings(text, { kind: 'js', module: 'review-gate-core' });
   assert.deepStrictEqual(x.values, { OTHER: 1 });
-  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['CRITICAL', 3, FN, true]]);
+  assert.deepStrictEqual(x.unparsed, []);
   assert.deepStrictEqual(x.lines.map((l) => l.line), [2]);
+  const inIf = extractBindings(block('if (a) {', '  const CRITICAL = [/x/];', '}'), { kind: 'js', module: 'review-gate-core' });
+  assert.deepStrictEqual(inIf.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['CRITICAL', 3, STMT, true]]);
 });
 
 test('DEC-71: every declarator of a const is named, split or swallowed, across a comma at a line end, once per file', async () => {
@@ -358,7 +360,6 @@ test('C: a regex after && in a helper, a function PHASE_OF with a template, a CR
     const x = extractBindings(block(...decl), { kind: 'js', module });
     return [x.values, x.unparsed.map((u) => [u.name, u.line, u.error, u.rule])];
   };
-  const fn = 'joined to a function statement';
   assert.deepStrictEqual(of('harness-due-core',
     'function rowId(line) {',
     '  const m = line && /^\\|\\s*`?(T-[A-Z0-9]+-[0-9]+[A-Za-z]?)`?\\s*\\|/i.exec(line);',
@@ -366,12 +367,12 @@ test('C: a regex after && in a helper, a function PHASE_OF with a template, a CR
     '}',
     'export const CADENCE = 7;',
     "export const STATE_DIR = 'docs/state';",
-  ), [{ CADENCE: 7, STATE_DIR: 'docs/state' }, [['m', 3, fn, 'scanner']]]);
+  ), [{ CADENCE: 7, STATE_DIR: 'docs/state' }, []]); // Q (DEC-85): `m` is in the function's body
   assert.deepStrictEqual(of('harness-due-core',
     'export const PHASE_OF = (id) => { const m = /^T(\\d+)\\.\\d{2}$/.exec(id); return m ? `P-${m[1]}` : null; };',
     'export const OWED_DAYS = 3;',
     'export const DIGEST_LINES = 40;',
-  ), [{ OWED_DAYS: 3, DIGEST_LINES: 40 }, [['PHASE_OF', 2, 'holds a function', 'strictB'], ['m', 2, 'declared in the same const as PHASE_OF', 'scanner']]]);
+  ), [{ OWED_DAYS: 3, DIGEST_LINES: 40 }, [['PHASE_OF', 2, 'holds a function', 'strictB']]]); // Q (DEC-85): `m` is in the arrow's body
   assert.deepStrictEqual(of('review-gate-core',
     "export const ADVISORY = ['a', 'b'].join('|');",
     'export const CRITICAL = [',
@@ -784,4 +785,49 @@ test('matchMasked: the entries of a template whose masked text has the given sha
   assert.notStrictEqual(install, text);
   assert.ok(matchMasked(history, 'templates/context-budget.mjs', maskedSha(install, 'js')).includes(sha256(text)),
     'an install with its own binding and date matches its template by the masked text');
+});
+
+test('extractBindings Q (DEC-85): a const inside a function or arrow body of a [B] entry is no binding; a further top-level declarator still is', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const body = [
+    '// [B] rules',
+    "export const EXTRA_RULES = [{ name: 'x', test: ({ argv }) => { const at = argv.indexOf('-f'); return at > 0; }, reason: 'y' }];",
+    '',
+  ].join('\n');
+  const q = extractBindings(body, { kind: 'js', module: 'command-guard' });
+  assert.deepStrictEqual(q.unparsed.map((u) => [u.name, u.error, u.rule]), [['EXTRA_RULES', 'holds a function', 'strictB']]);
+  const joined = ['// [B] a', 'export const A = 1, B = [(x) => { const C = 2; return C + x; }], D = f();', ''].join('\n');
+  const j = extractBindings(joined, { kind: 'js', module: 'm' });
+  assert.deepStrictEqual(j.unparsed.map((u) => [u.name, u.error, u.rule]), [
+    ['A', 'holds a function', 'strictB'],
+    ['B', 'declared in the same const as A', 'scanner'],
+    ['D', 'declared in the same const as A', 'scanner'],
+  ]);
+});
+
+test('extractBindings R (DEC-85): a [B] comment above helper code is read at the declaration of a NAME in `known`, unless its first declaration is in `keep`', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const text = [
+    '// header',
+    '',
+    '// [B] Project rules',
+    "const H = new Set(['x']);",
+    'function h(a) { return H.has(a[0]); }',
+    "export const EXTRA_RULES = [{ name: 'r', test: ({ argv }) => h(argv), reason: 'x' }];",
+    '',
+  ].join('\n');
+  const known = new Set(['EXTRA_RULES']);
+  const before = extractBindings(text, { kind: 'js', module: 'command-guard' });
+  assert.deepStrictEqual(before.unparsed.map((u) => u.name), ['H'], 'without known: the helper is read as the binding');
+  const r = extractBindings(text, { kind: 'js', module: 'command-guard', known });
+  assert.deepStrictEqual(r.regions, [{ start: 5, end: 5, form: 'comment', marker: 2 }]);
+  assert.deepStrictEqual(r.unparsed.map((u) => [u.name, u.line, u.error]), [['EXTRA_RULES', 6, 'holds a function']]);
+  assert.deepStrictEqual(r.stray, []);
+  // a binding some version declared (retired in v14) keeps its marker
+  const kept = extractBindings(text, { kind: 'js', module: 'command-guard', known, keep: new Set(['H']) });
+  assert.deepStrictEqual(kept.unparsed.map((u) => u.name), ['H']);
+  // the search stops at the next marker: a NAME under its own marker is that marker's
+  const two = text.replace('export const EXTRA_RULES', '// [B] more\nexport const EXTRA_RULES');
+  const t = extractBindings(two, { kind: 'js', module: 'command-guard', known });
+  assert.deepStrictEqual(t.regions.map((x) => [x.start, x.form, x.marker]), [[2, 'comment', undefined], [5, 'comment', undefined]]);
 });

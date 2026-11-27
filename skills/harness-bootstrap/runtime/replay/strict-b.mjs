@@ -279,7 +279,7 @@ function punctuator(src, i) {
  * A2: the tokens of a region's text, [{ t, v, start, end, nl }] (t: str, tpl, num, id, re, p), ending
  * with { t: 'err', why, start, nl } at a lexical error.
  */
-function tokenize(src) {
+export function tokenize(src) {
   const toks = [];
   let nl = false;
   for (let i = 0; i < src.length;) {

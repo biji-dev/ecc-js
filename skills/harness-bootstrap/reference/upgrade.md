@@ -886,6 +886,20 @@ worktree takes the migration when it merges <mainline>`.
   expression: `MIGRATE bindings LOCALFIX <file> line <n> (<why>)`. Both reach the
   checklist, and `--check` fails until the project page names each one. A file whose
   regions cannot be read at all blocks: `unparsed <module> at <file>[:<line>]: <why>`.
+- **A function value.** strictB refuses every function, with two exceptions. A
+  function whose whole body is `null` (`() => null`, `function () { return null; }`)
+  carries as `null` when v14 reads that NAME and a `null` binding takes effect there.
+  A `harness-due-core.PHASE_OF` function never blocks: it is a page line, `MIGRATE
+  bindings LOCALFIX <file> line <n> (PHASE_OF holds a function, which v14 does not
+  take …)`. Its fix is to bind `harness-due-core.PHASE_OF` as a RegExp `{re, flags}`
+  (the first group is the phase), `null` (no phases) or `{match: {re, flags}, phase:
+  'P-$1'}`, or to let v14's default stand.
+- **The size budget.** Migrate never trims `.agents/harness.json`. A file over 150
+  lines pretty-printed is `MIGRATE bindings WARN <n> lines, over the 150-line budget:
+  drop values that restate a default or that the project no longer uses`, plus a
+  checklist item, `trim .agents/harness.json: … ; largest: <name> <k> lines, …`. It
+  never blocks. Over 1000 lines, or a guard part over 50, is a validation error and
+  blocks.
 - **A one-branch `command-guard.MAINLINE`** from v13 becomes the `mainline` field
   (`MIGRATE bindings OK carry command-guard.MAINLINE -> mainline`; one that another
   module's mainline outvotes stays `bindings.command-guard.MAINLINE`), so v14's
@@ -902,7 +916,13 @@ worktree takes the migration when it merges <mainline>`.
   `MIGRATE accept SKIP not in force (<why>)`.
 - **Gates.** A gate that runs `node scripts/<x>.mjs` for a script the runtime holds
   runs `harness run <x>`, any env prefix kept (`MIGRATE gates REWRITE <gate> <from> ->
-  <to>`). A gate whose whole command is `node --test` over the harness's self-tests
+  <to>`). So does one after a node wrapper's unquoted `--` (`node scripts/gate-scope.mjs
+  <dir> -- node scripts/run-counted.mjs …`), wrapper after wrapper. The wrapper then
+  finds `harness` on PATH, where `harness gates` puts `$HARNESS_HOME/bin` first. Run
+  outside `harness gates`, it needs `~/.local/bin` on PATH (`harness install` prints
+  `INSTALL path NOTE` when it is not), as does any gate that begins with `harness run`.
+  A script quoted, in `$(…)` or backticks, after an option, or after the `--` of a
+  command that is not node, still blocks. A gate whose whole command is `node --test` over the harness's self-tests
   (each test file the manifest lists), alone or after `node scripts/run-counted.mjs
   --kind node --min <n> --`, is dropped: `MIGRATE gates DROP <name> (harness self-test,
   T7): <k> test files, <N> tests` (`tests not counted` without a `--min`). A test of a

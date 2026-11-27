@@ -532,7 +532,7 @@ CODEOWNERS                never-auto paths as required review, where the platfor
   skills/task-runner      committed relative symlink to the project page
   rules/<area>.md         the project's path-scoped rules
 .agents/
-  harness.json            the bindings: only the values that differ from the defaults, at most 150 lines
+  harness.json            the bindings: only the values that differ from the defaults; 150 lines a budget, 1000 the cap
   skills/task-runner/SKILL.md     the project page, at most 80 lines
   harness/daily/          the daily note's copy; gitignored
   harness/migrate-accept.json   the replay accept file migrate --apply held in force, when it was given one

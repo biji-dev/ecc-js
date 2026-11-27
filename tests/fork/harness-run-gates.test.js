@@ -1036,6 +1036,27 @@ test('cache: RUN_GATES_KEY_EXTRA output joins the key, so changing it forces a r
   assert.strictEqual(count(c2), 2);
 });
 
+test('cache: a KEY_EXTRA that exits non-zero names no inputs, so its run neither reuses a record nor writes one', () => {
+  const { counter, repo } = counterRepo();
+  const extra = path.join(path.dirname(counter), 'extra');
+  fs.writeFileSync(extra, 'lock v1\n');
+  // the output before the failure is what an unchecked key would hash: the same on every run
+  const failing = { RUN_GATES_KEY_EXTRA: `cat ${extra}; exit 3` };
+  const first = run(repo, [], { cache: true, env: failing });
+  assert.ok(first.lines[0].startsWith('logs: '), first.lines[0]);
+  assert.match(first.stderr, /^run-gates: no cache this run: KEY_EXTRA exited 3$/m, first.stderr);
+  const again = run(repo, [], { cache: true, env: failing });
+  assert.ok(again.lines[0].startsWith('logs: '), 'a failed KEY_EXTRA was answered from a record: ' + again.lines[0]);
+  assert.strictEqual(count(counter), 2);
+  const records = path.join(repo, '.git', 'run-gates-cache', 'records');
+  assert.deepStrictEqual(fs.existsSync(records) ? fs.readdirSync(records).flatMap(v => fs.readdirSync(path.join(records, v))) : [], [], 'a failed KEY_EXTRA wrote a record');
+  // the same command when it succeeds caches as before
+  const ok = { RUN_GATES_KEY_EXTRA: `cat ${extra}` };
+  assert.ok(run(repo, [], { cache: true, env: ok }).lines[0].startsWith('logs: '));
+  assert.ok(REUSED_RX.test(run(repo, [], { cache: true, env: ok }).lines[0]), 'a KEY_EXTRA that succeeds reuses');
+  assert.strictEqual(count(counter), 3);
+});
+
 test('cache: NODE_OPTIONS joins the key (unset equals empty, hashed, never stored), so changing it forces a run', () => {
   const { counter, repo } = counterRepo();
   const runWith = value => {

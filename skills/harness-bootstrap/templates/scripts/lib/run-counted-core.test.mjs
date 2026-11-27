@@ -1171,6 +1171,12 @@ test('the wrapper: nothing ran is a FAIL — a filter that matched nothing, a su
   const missing = wrap(['--kind', 'bun', '--min', '1', '--', path.join(d, 'no-such-runner')]);
   assert.equal(missing.status, 1);
   assert.match(missing.stdout, /^run-counted: FAIL the command did not start: /m);
+  // a path through a file: spawn throws ENOTDIR at once instead of emitting 'error'
+  fs.writeFileSync(path.join(d, 'a-file'), '');
+  const through = wrap(['--kind', 'vitest', '--min', '1', '--', path.join(d, 'a-file', 'runner')]);
+  assert.equal(through.status, 1);
+  assert.match(through.stdout, /^run-counted: FAIL the command did not start: spawn ENOTDIR$/m);
+  assert.doesNotMatch(through.stderr, /run-counted: Error/);
   // the child's output ended without a newline: COUNTED still starts a line
   const tail = wrap(['--kind', 'vitest', '--min', '1', '--', ...fakeRunner(d, '      Tests  1 passed (1)\nno newline')]);
   assert.match(tail.stdout, /^COUNTED vitest 1 passed \(min 1\)$/m);

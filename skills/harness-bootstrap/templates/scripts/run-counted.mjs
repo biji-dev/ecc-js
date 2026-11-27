@@ -86,7 +86,15 @@ function run(cmd, args) {
     let interrupted = null;
     let exited = null;
     let grace = null;
-    const child = spawn(cmd, args, { stdio: [GROUP ? 'ignore' : 'inherit', 'pipe', 'pipe'], detached: GROUP });
+    let child;
+    try {
+      child = spawn(cmd, args, { stdio: [GROUP ? 'ignore' : 'inherit', 'pipe', 'pipe'], detached: GROUP });
+    } catch (e) {
+      // node throws at once for some start errors (ENOTDIR: a path through a file) and emits the
+      // rest (ENOENT, EACCES) as 'error'; both are the verdict's "did not start". No handler is set yet.
+      resolve({ exitCode: null, signal: null, spawnError: e.message, stdout: '', stderr: '', interrupted: null });
+      return;
+    }
     const read = (code, signal) => ({ exitCode: code, signal, spawnError: null, stdout: Buffer.concat(out).toString(), stderr: Buffer.concat(err).toString() });
     const signalCommand = (sig) => {
       try {

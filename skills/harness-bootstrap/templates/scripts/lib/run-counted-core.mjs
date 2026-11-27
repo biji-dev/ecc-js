@@ -469,7 +469,7 @@ function skippedByText(summary) {
   return by.length ? `: ${by.map(([pkg, n]) => `${pkg} ${n}`).join(', ')}` : '';
 }
 
-/** A reason for each bad counter over its limit: 0 for every counter but skipped, whose limit is `maxSkipped`. */
+/** A reason for each bad counter over its limit (0 for every counter but skipped, whose limit is `maxSkipped`), and for a skipped vitest file under a limit of 0. */
 function counterReasons(summary, maxSkipped) {
   const reasons = [];
   for (const c of BAD_COUNTERS) {
@@ -479,6 +479,7 @@ function counterReasons(summary, maxSkipped) {
     const must = limit === 0 ? 'must be 0' : `must be ${limit} or fewer: --max-skipped`;
     reasons.push(`${n} ${c} (${must})${c === 'skipped' ? skippedByText(summary) : ''}`);
   }
+  if ((summary.filesSkipped ?? 0) > 0 && maxSkipped === 0) reasons.push(`${summary.filesSkipped} test file(s) skipped or todo on the Test Files line (must be 0: a skipped file adds nothing to Tests; --max-skipped allows skips)`);
   return reasons;
 }
 
@@ -511,7 +512,6 @@ export function verdict({ kind, min, maxSkipped = 0, exitCode, signal = null, sp
   else {
     for (const p of summary.problems ?? []) reasons.push(p);
     reasons.push(...counterReasons(summary, maxSkipped));
-    if ((summary.filesSkipped ?? 0) > 0 && maxSkipped === 0) reasons.push(`${summary.filesSkipped} test file(s) skipped or todo on the Test Files line (must be 0: a skipped file adds nothing to Tests; --max-skipped allows skips)`);
     for (const u of summary.unknown) reasons.push(`unknown counter in the summary: "${u}"`);
     for (const m of summary.markers ?? []) reasons.push(`skip, todo or expected-failure marker in the output: "${m}"`);
     if (summary.passed < min) reasons.push(`${summary.passed} passed, below --min ${min}`);

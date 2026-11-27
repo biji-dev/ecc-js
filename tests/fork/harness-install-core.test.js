@@ -245,10 +245,10 @@ test('setCurrent, currentVersion, listVersions, previousVersion across two insta
   assert.ok(fs.existsSync(path.join(moved, 'runtime', 'current', 'SKILL.md')));
 });
 
-test('shim text (DEC-75): no baked node or major, NODE_LOOKUP verbatim after the fast path, at most 25 lines, sh -n, shellcheck, NODE_* saved as HARNESS_CALLER_NODE_* then unset', async () => {
+test('shim text (DEC-75): no baked node or major, NODE_LOOKUP verbatim after the fast path, at most 30 lines, sh -n, shellcheck, NODE_* saved as HARNESS_CALLER_NODE_* then unset', async () => {
   const text = shim.shimText({ harnessHome: "/tmp/it's home" });
   const lines = text.split('\n');
-  assert.ok(lines.filter(Boolean).length <= 25, 'more than 25 lines');
+  assert.ok(lines.filter(Boolean).length <= 30, 'more than 30 lines');
   assert.ok(text.includes(String.raw`for v in $(env | sed -n 's/^\(NODE_[A-Za-z0-9_]*\)=.*/\1/p'); do eval "HARNESS_CALLER_$v=\"\${$v}\""; export "HARNESS_CALLER_$v"; unset "$v"; done`));
   assert.ok(text.includes(String.raw`HARNESS_HOME='/tmp/it'\''s home'`));
   assert.deepStrictEqual(lines.filter(l => l.startsWith('n=')), [], 'a baked n= line');
@@ -445,11 +445,11 @@ test('shim (DEC-75): a node on PATH runs with no stderr, and the login shell is 
 
 test('shim (DEC-75): no node on PATH, the login shell asked once on /dev/null finds one after two noise lines: it runs with no stderr', async () => {
   const m = markerHome('install-core-loginnode-');
-  const bare = noNodePath(['sh', 'env', 'sed']);
+  const bare = noNodePath(['sh', 'env', 'sed', 'mktemp', 'rm']);
   const none = await run('/bin/sh', ['-c', 'command -v node'], { env: shimEnv(m.home, m.harnessHome, { PATH: bare }) });
   assert.notStrictEqual(none.status, 0, `node is on the bare PATH: ${none.stdout}`);
   const sh = fakeShell(m.base, { lines: ['profile: hello', 'nvm: default', m.link] });
-  const env = shimEnv(m.home, m.harnessHome, { PATH: bare, SHELL: sh.path });
+  const env = shimEnv(m.home, m.harnessHome, { PATH: bare, SHELL: sh.path, TMPDIR: tmp('install-core-loginnode-tmpdir-') });
   const r = await run(m.shimPath, ['version', 'x'], { cwd: m.base, env, input: 'DATA\n' });
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(r.stdout, 'MARK version x\n');
@@ -460,26 +460,85 @@ test('shim (DEC-75): no node on PATH, the login shell asked once on /dev/null fi
 
 test('shim (DEC-75): no node on PATH and none the login shell gives counts: 127 with one line, and nothing runs', async () => {
   const m = markerHome('install-core-nonode-');
-  const bare = noNodePath(['sh', 'env', 'sed']);
+  const bare = noNodePath(['sh', 'env', 'sed', 'mktemp', 'rm']);
   const plain = path.join(m.base, 'plain', 'node');
   write(plain, '#!/bin/sh\necho ran\n', 0o644);
   const dir = path.join(m.base, 'dir', 'node');
   fs.mkdirSync(dir, { recursive: true });
+  // an executable node in the cwd the shim runs in: a relative answer must be refused, not found there
+  write(path.join(m.base, 'node'), '#!/bin/sh\necho ran\n', 0o755);
   const cases = [
     ['nothing', {}],
     ['a relative node', { lines: ['node'] }],
+    ['a relative ./node', { lines: ['./node'] }],
     ['a file that is not executable', { lines: [plain] }],
     ['a directory', { lines: [dir] }],
     ['exit 1, the path on a line that is not the last', { lines: [m.link, 'profile: bye'], rc: 1 }],
   ];
   for (const [name, spec] of cases) {
     const sh = fakeShell(tmp('install-core-nonode-shell-'), spec);
-    const env = shimEnv(m.home, m.harnessHome, { PATH: bare, SHELL: sh.path });
+    const tmpdir = tmp('install-core-nonode-tmpdir-');
+    const env = shimEnv(m.home, m.harnessHome, { PATH: bare, SHELL: sh.path, TMPDIR: tmpdir });
     const r = await run(m.shimPath, ['git-hook', 'pre-commit'], { cwd: m.base, env });
     assert.strictEqual(r.status, 127, `${name}: ${r.stderr}`);
     assert.strictEqual(r.stderr, `harness: no node on PATH or from the login shell ${sh.path}; install node 18 or later\n`, name);
-    assert.strictEqual(r.stdout, '', `${name}: harness.mjs ran`);
+    assert.strictEqual(r.stdout, '', `${name}: harness.mjs or the cwd's node ran`);
     assert.strictEqual(fs.readFileSync(sh.record, 'utf8'), ASKED, name);
+    assert.deepStrictEqual(fs.readdirSync(tmpdir), [], `${name}: the lookup's temp file was left in TMPDIR`);
+  }
+});
+
+test('shim (DEC-75, fx5 r2 B-2): PATH holding . and an executable ./node in the cwd: 127, or the node ran with an absolute $0, never a relative one (sh, and dash where present)', async () => {
+  const m = markerHome('install-core-dotpath-');
+  write(path.join(m.base, 'node'), '#!/bin/sh\nprintf \'RAN %s\\n\' "$0"\n', 0o755);
+  const PATH = ['.', noNodePath(['sh', 'env', 'sed', 'mktemp', 'rm'])].join(path.delimiter);
+  const shells = [['/bin/sh', '/bin/sh']];
+  const dash = which('dash', process.env.PATH);
+  if (dash) shells.push(['dash', dash]);
+  for (const [name, program] of shells) {
+    const sh = fakeShell(tmp('install-core-dotpath-shell-'));
+    const env = shimEnv(m.home, m.harnessHome, { PATH, SHELL: sh.path, TMPDIR: tmp('install-core-dotpath-tmpdir-') });
+    const r = await run(program, [m.shimPath, 'version'], { cwd: m.base, env });
+    if (r.status === 127) {
+      assert.strictEqual(r.stdout, '', `${name}: ${r.stdout}`);
+      assert.strictEqual(r.stderr, `harness: no node on PATH or from the login shell ${sh.path}; install node 18 or later\n`, name);
+      continue;
+    }
+    assert.strictEqual(r.status, 0, `${name}: ${r.stderr}`);
+    const ran = r.stdout.match(/^RAN (.*)\n$/);
+    assert.ok(ran, `${name}: ${r.stdout}`);
+    assert.ok(path.isAbsolute(ran[1]), `${name}: the cwd's node ran with a relative $0: ${r.stdout}`);
+  }
+});
+
+test('shim (DEC-75, fx5 r2 B-1): a login profile that leaves a background child on its stdout does not hold the lookup; the temp file is removed', async () => {
+  const m = markerHome('install-core-bgchild-');
+  const bare = noNodePath(['sh', 'env', 'sed', 'mktemp', 'rm']);
+  const dir = tmp('install-core-bgchild-shell-');
+  const pidFile = path.join(dir, 'sleep.pid');
+  const shell = path.join(dir, 'fake-login-shell');
+  write(shell, [
+    '#!/bin/sh',
+    '/bin/sleep 30 &',
+    `echo $! >${shim.shQuote(pidFile)}`,
+    `printf '%s\\n' ${shim.shQuote(m.link)}`,
+    '',
+  ].join('\n'), 0o755);
+  const tmpdir = tmp('install-core-bgchild-tmpdir-');
+  const env = shimEnv(m.home, m.harnessHome, { PATH: bare, SHELL: shell, TMPDIR: tmpdir });
+  try {
+    const t0 = Date.now();
+    const r = await run(m.shimPath, ['version', 'x'], { cwd: m.base, env, timeoutMs: 10000 });
+    const ms = Date.now() - t0;
+    assert.strictEqual(r.status, 0, `exit ${r.status} ${r.signal || ''} after ${ms} ms: ${r.stderr}`);
+    assert.strictEqual(r.stdout, 'MARK version x\n');
+    assert.strictEqual(r.stderr, '');
+    assert.ok(ms < 5000, `the shim took ${ms} ms`);
+    assert.deepStrictEqual(fs.readdirSync(tmpdir), [], "the lookup's temp file was left in TMPDIR");
+  } finally {
+    let pid = NaN;
+    try { pid = Number(fs.readFileSync(pidFile, 'utf8').trim()); } catch { /* the shell never ran */ }
+    if (pid > 0) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
   }
 });
 

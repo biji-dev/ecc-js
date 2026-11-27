@@ -19,18 +19,26 @@ function absolute(value, what) {
 /**
  * The node lookup (DEC-75), the same sh text in the shim and in doctor: it sets n (the node) and src (PATH or
  * login) and never exits. (a) the caller's `command -v node`; (b) only when that found none, the user's login
- * shell, asked once on /dev/null, `"${SHELL:-/bin/sh}" -lc 'command -v node'`, and the last line it prints;
- * (c) neither: n is empty. An answer counts only as an absolute path to an executable regular file. After the
- * login shell returns it uses only sh built-ins (the last line by parameter expansion).
+ * shell, asked once on /dev/null, `"${SHELL:-/bin/sh}" -lc 'command -v node'`, and the last non-empty line it
+ * prints when it exits 0 (no mktemp: no login lookup); (c) neither: n is empty. An answer counts only as an
+ * absolute path to an executable regular file. The login shell's stdout is a mktemp file, not a pipe, so a
+ * background process its profile starts holds a file and the lookup waits only for the login shell itself
+ * (fx5 r2 B-1). A profile that blocks in the foreground still blocks the lookup, as it blocks the user's own
+ * login shells, and doctor's 10 s timeout FAILs it. After the login shell returns it uses only sh built-ins
+ * and one rm.
  */
 export const NODE_LOOKUP = Object.freeze([
   "src='' n=''",
   'f=$(command -v node 2>/dev/null)',
   'case $f in /*) [ -f "$f" ] && [ -x "$f" ] && n=$f src=PATH ;; esac',
   'if [ -z "$src" ]; then',
-  "  nl=$(printf '\\n_') && nl=${nl%_}",
-  `  f=$("\${SHELL:-/bin/sh}" -lc 'command -v node' </dev/null 2>/dev/null) || f=''`,
-  '  f=${f##*"$nl"}',
+  "  f='' t=$(mktemp 2>/dev/null) || t=''",
+  '  if [ -n "$t" ]; then',
+  `    if "\${SHELL:-/bin/sh}" -lc 'command -v node' </dev/null 2>/dev/null >"$t"; then`,
+  '      while IFS= read -r l || [ -n "$l" ]; do [ -z "$l" ] || f=$l; done 2>/dev/null <"$t"',
+  '    fi',
+  '    rm -f "$t" 2>/dev/null',
+  '  fi',
   '  case $f in /*) [ -f "$f" ] && [ -x "$f" ] && n=$f src=login ;; esac',
   'fi',
 ]);

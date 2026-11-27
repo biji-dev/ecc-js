@@ -568,7 +568,7 @@ test('real git (A3): no node on PATH and none from the login shell: a feature co
   // no node on PATH, and a login shell that prints none: the shim's lookup (DEC-75) finds none, the 127 path
   const shell = path.join(tmpDir('gone-shell'), 'login-shell');
   put(shell, '#!/bin/sh\nexit 0\n', 0o755);
-  const env = baseEnv(home, harnessHome, { PATH: noNodePath(['sh', 'git', 'env', 'sed', 'tr', 'cat']), SHELL: shell });
+  const env = baseEnv(home, harnessHome, { PATH: noNodePath(['sh', 'git', 'env', 'sed', 'tr', 'cat', 'mktemp', 'rm']), SHELL: shell });
   const none = await run('/bin/sh', ['-c', 'command -v node'], { env });
   assert.notStrictEqual(none.status, 0, `node is on the test PATH: ${none.stdout}`);
   writeShim({ harnessHome });

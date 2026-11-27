@@ -1954,3 +1954,70 @@ test('planBindings T (DEC-85): a verbatim copy that differs from its template is
   const p = await plan(top);
   assert.deepStrictEqual(p.edited, [{ path: 'scripts/lib/run-counted-core.mjs', template: CORE }]);
 });
+
+test('planBindings N (DEC-85 review A-2): a runner gate line outside the harness:gates block blocks with its line; the none-left guard counts it', async () => {
+  const tplText = fs.readFileSync(path.join(SKILL, 'templates', 'run-gates.sh'), 'utf8');
+  const RUNNER = 'tools/verify/run-gates.sh';
+  const { planBindings } = await load('bindings-plan.mjs');
+  const { loadHistory } = await load('history.mjs');
+  const run = (body) => {
+    const top = tmpTop('n-out');
+    putIn(top, RUNNER, body);
+    return planBindings({ top, manifest: { schema: 1, entries: [{ path: RUNNER, kind: 'reviewed' }] }, history: loadHistory(), runtimeDir: SKILL, aliasOf, host: 'mac', project: 'shop' });
+  };
+  const outside = (lines) => `bind gates by hand in .agents/harness.json: ${RUNNER} registers gates outside the harness:gates block migrate reads (line ${lines})`;
+  // no block at all: the [B] value is carried, the gates are not, and the plan blocks once
+  const bare = run("#!/bin/bash\nGATE_JOBS=2 # [B]\ngate lint always 'npm run -s lint'\n  gate_counted test always '^ok' 'npm test'\n# gate off always 'true'\n");
+  assert.deepStrictEqual(bare.blocked, [outside('3, 4')]);
+  assert.deepStrictEqual(bare.gatesRegistered, [{ path: RUNNER, count: 2 }]);
+  assert.strictEqual(bare.harnessJson.gates, undefined);
+  // one gate in the block and one after it: the block's gate is carried, the other blocks
+  const inBlock = once(tplText, "# gate lint always 'npm run -s lint'", "gate lint always 'npm run -s lint'");
+  const mixedText = inBlock.replace(/^(# <<< harness:gates.*)$/m, "$1\ngate test always 'npm test'");
+  const at = mixedText.split('\n').indexOf("gate test always 'npm test'") + 1;
+  const mixed = run(mixedText);
+  assert.deepStrictEqual(mixed.harnessJson.gates, [{ name: 'lint', mode: 'always', cmd: 'npm run -s lint' }]);
+  assert.deepStrictEqual(mixed.blocked, [outside(String(at))]);
+  assert.deepStrictEqual(mixed.gatesRegistered, [{ path: RUNNER, count: 2 }]);
+  // the template itself registers no gate outside its block
+  assert.deepStrictEqual(run(inBlock).blocked, []);
+});
+
+test('planGates J (DEC-85 review B-1): a self-test named against a directory the gate moves to, or a literal path that is no file, still blocks; a product path does not', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const top = tmpTop('j-cd');
+  const self = ['scripts/lib/self.test.mjs', 'scripts/lib/two.test.mjs'];
+  for (const p of [...self, 'src/lib/self.test.mjs']) putIn(top, p);
+  const of = (cmd) => planGates([{ name: 'g', mode: 'full', cmd }], self, SKILL, top, self, []);
+  for (const [cmd, names] of [
+    ['cd scripts && node --test lib/self.test.mjs', 'lib/self.test.mjs'],
+    ['cd scripts && node --test lib/*.test.mjs', 'lib/*.test.mjs'],
+    ['cd ./scripts/ && node --test lib/two.test.mjs', 'lib/two.test.mjs'],
+    ['npx vitest run --dir scripts lib/self.test.mjs', 'lib/self.test.mjs'],
+    ['npx vitest run --dir=scripts lib/self.test.mjs', 'lib/self.test.mjs'],
+    ['pushd scripts; npx vitest run lib/self.test.mjs', 'lib/self.test.mjs'],
+  ]) {
+    assert.deepStrictEqual(of(cmd).blocked, [NOT_PLAIN('g', names)], cmd);
+  }
+  for (const cmd of ['node --test src/lib/self.test.mjs', 'cd src && node --test lib/self.test.mjs', 'npx vitest run --dir src lib/self.test.mjs', 'cd "$DIR" && node --test lib/other.test.mjs']) {
+    const g = of(cmd);
+    assert.deepStrictEqual([g.blocked, g.fails, g.gates.length], [[], [], 1], cmd);
+  }
+});
+
+test('planGates M (DEC-85 review B-5): a run-counted call with nothing after its -- fails with the runtime own message; a quoted command is not read as none', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const { parseArgs } = await import(pathToFileURL(path.join(SKILL, 'templates', 'scripts', 'lib', 'run-counted-core.mjs')).href);
+  let why = null;
+  try {
+    parseArgs(['--kind', 'node', '--min', '1', '--']);
+  } catch (error) {
+    why = error.message;
+  }
+  assert.ok(why, 'the runtime refuses an empty command');
+  const g = planGates([
+    { name: 'empty', mode: 'always', cmd: 'harness run run-counted --kind node --min 1 --' },
+    { name: 'quoted', mode: 'always', cmd: 'harness run run-counted --kind node --min 1 -- "$RUNNER"' },
+  ], [], SKILL, tmpTop('m-empty'));
+  assert.deepStrictEqual(g.fails, [`empty runs run-counted with options the runtime refuses: ${why}: change the gate's line in .agents/harness.json`]);
+});

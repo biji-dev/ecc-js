@@ -226,13 +226,52 @@ function shellEnd(lines, i, last = lines.length - 1) {
   return j;
 }
 
+// The indexes, in `lines`, of the lines from `from` up to `to` that hold a `const` at bracket depth 0 by strictB's
+// own lexer (never one in a comment, a string, a template or any body), or null when the lexer stops or the
+// brackets do not balance.
+const OPENS = new Set(['(', '[', '{']);
+const CLOSES = new Set([')', ']', '}']);
+function depthZeroConstLines(lines, from = 0, to = lines.length) {
+  const starts = [];
+  let off = 0;
+  for (let k = from; k < to; k += 1) {
+    starts.push(off);
+    off += lines[k].length + 1;
+  }
+  const out = new Set();
+  let depth = 0;
+  for (const t of tokenize(lines.slice(from, to).join('\n'))) {
+    if (t.t === 'err') return null;
+    if (t.t === 'p' && OPENS.has(t.v)) depth += 1;
+    else if (t.t === 'p' && CLOSES.has(t.v)) {
+      depth -= 1;
+      if (depth < 0) return null;
+    } else if (depth === 0 && t.t === 'id' && t.v === 'const') {
+      let lo = 0;
+      let hi = starts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (starts[mid] <= t.start) lo = mid;
+        else hi = mid - 1;
+      }
+      out.add(from + lo);
+    }
+  }
+  return depth === 0 ? out : null;
+}
+
 // R (DEC-85): the first declaration of a NAME in `known` after marker line `i` and before the next marker,
-// at the start of a line (a top-level const, not one in a body): {start, end} or null. A [B] comment above
-// helper code (`const H = ...; function h() {}`) and then the binding names that binding.
+// a const at the start of a line and at depth 0 by the lexer (never one in a comment, a template or a body):
+// {start, end} or null. A [B] comment above helper code (`const H = ...; function h() {}`) and then the
+// binding names that binding. When the lexer cannot read the span, null (extractBindings' outside check
+// then refuses the NAME).
 function knownAfter(lines, i, known) {
-  for (let m = i + 1; m < lines.length; m += 1) {
-    if (JS_MARKER_START.test(lines[m])) return null;
-    const d = /^(?:export\s+)?const\s/.test(lines[m]) ? parseDecl(lines, m) : null;
+  let stop = i + 1;
+  while (stop < lines.length && !JS_MARKER_START.test(lines[stop])) stop += 1;
+  const top = depthZeroConstLines(lines, i + 1, stop);
+  if (top === null) return null;
+  for (let m = i + 1; m < stop; m += 1) {
+    const d = top.has(m) && /^(?:export\s+)?const\s/.test(lines[m]) ? parseDecl(lines, m) : null;
     if (d && !d.error && known.has(d.name)) return { start: m, end: d.end };
   }
   return null;
@@ -756,6 +795,28 @@ export function extractBindings(text, { kind, module, known = null, keep = null 
   }
   const inRegion = (i) => regions.some((r) => (i >= r.start && i <= r.end) || r.marker === i);
   out.stray = markerLines(lines, kind, header).filter((i) => !inRegion(i)).map((i) => i + 1);
+  if (kind === 'js' && known instanceof Set && keep instanceof Set) outsideBindings(lines, inRegion, known, keep, out);
   out.tokens = tokenFacts(lines, kind, out, accepted);
   return out;
+}
+
+/**
+ * A-1 (DEC-85 review): a NAME v14 reads (`known`) that some version declared in [B] (`keep`), declared at
+ * depth 0 outside every region, is refused by its NAME: its value would otherwise go unread and v14's default
+ * take its place. A NAME already carried or refused is left. When the lexer cannot read the file, every line
+ * that starts a const counts (fails closed).
+ */
+function outsideBindings(lines, inRegion, known, keep, out) {
+  const seen = new Set([...Object.keys(out.values), ...out.unparsed.map((u) => u.name)]);
+  const top = depthZeroConstLines(lines);
+  for (let m = 0; m < lines.length; m += 1) {
+    if (inRegion(m) || !/^\s*(?:export\s+)?const\s/.test(lines[m]) || (top !== null && !top.has(m))) continue;
+    const d = parseDecl(lines, m);
+    const source = lines.slice(m, (d && Number.isInteger(d.end) ? d.end : m) + 1).join('\n');
+    for (const n of constNames(source)) {
+      if (!known.has(n.name) || !keep.has(n.name) || seen.has(n.name)) continue;
+      seen.add(n.name);
+      out.unparsed.push({ name: n.name, line: m + 1 + (source.slice(0, n.index).match(/\n/g) || []).length, source, error: 'declared outside a [B] block', refused: true, rule: 'scanner' });
+    }
+  }
 }

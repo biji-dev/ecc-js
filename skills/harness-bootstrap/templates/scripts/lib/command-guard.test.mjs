@@ -136,6 +136,13 @@ test('hooks-path-override: in a linked worktree only the main checkout\'s hooks 
     assert.equal(rule(`git -C ${W} config core.hooksPath ${v}`, { cwd: TMP, top: null }), null, `-C: ${v}`);
   }
   assert.equal(rule(`git config core.hooksPath ${T}/${h}`, { cwd: join(T, '.git'), top: null }), 'hooks-path-override', 'no work tree: no checkout to name');
+  // B-2: a git dir kept outside the checkout (init --separate-git-dir, a submodule): the main checkout is the top,
+  // and the common-dir form, which names the git dir's parent there, is refused with the absolute path named
+  const S = join(TMP, `sep-${repos}`), G = join(TMP, `sep-${repos}.git`);
+  assert.equal(run('git', ['init', '-q', '--separate-git-dir', G, S]).status, 0, 'init --separate-git-dir');
+  assert.equal(rule(`git config core.hooksPath ${S}/${h}`, { cwd: S, top: S }), null, 'separate git dir: the top passes');
+  assert.deepEqual(check(`git config core.hooksPath "${common}/${h}"`, { cwd: S, top: S }), { rule: 'hooks-path-override',
+    reason: `core.hooksPath may be set only to the main checkout's hooks directory, absolute and in the repository's own config: git config core.hooksPath "${realpathSync(S)}/${h}". Leave it alone otherwise.` });
 });
 
 test('landing-override: the owner form is an owner hit, also in a chain or a pipe', () => {

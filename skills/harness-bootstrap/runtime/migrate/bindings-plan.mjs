@@ -53,16 +53,24 @@ function editedCopy(entry, text, isTest) {
   return ![text, lf, lf.replace(/\bgenerated \d{4}-\d{2}-\d{2}\b/g, 'generated YYYY-MM-DD')].some((t) => sha256(t) === entry.templateSha256);
 }
 
-/** The gate lines a runner registers: uncommented `gate` and `gate_counted` lines between the harness:gates markers. */
+/**
+ * The gate lines a runner registers, uncommented `gate` and `gate_counted` lines: {inside, outside}, the count
+ * between the harness:gates markers and the 1-based lines of those outside them (A-2: migrate reads only the
+ * block; no runner template version has one outside it).
+ */
 function registeredGates(text) {
   let inBlock = false;
-  let n = 0;
-  for (const line of String(text).replace(/\r\n?/g, '\n').split('\n')) {
+  let inside = 0;
+  const outside = [];
+  String(text).replace(/\r\n?/g, '\n').split('\n').forEach((line, k) => {
     if (/^\s*#\s*>>>\s*harness:gates/.test(line)) inBlock = true;
     else if (/^\s*#\s*<<<\s*harness:gates/.test(line)) inBlock = false;
-    else if (inBlock && /^\s*gate(?:_counted)?\s/.test(line)) n += 1;
-  }
-  return n;
+    else if (/^\s*gate(?:_counted)?\s/.test(line)) {
+      if (inBlock) inside += 1;
+      else outside.push(k + 1);
+    }
+  });
+  return { inside, outside };
 }
 
 /**
@@ -457,7 +465,11 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     if (!templateOf.has(module)) templateOf.set(module, { template, kind });
     if (template === RUNNER_TEMPLATE) {
       const n = registeredGates(text);
-      if (n > 0) out.gatesRegistered.push({ path, count: n });
+      if (n.inside + n.outside.length > 0) out.gatesRegistered.push({ path, count: n.inside + n.outside.length });
+      if (n.outside.length) {
+        const shown = n.outside.slice(0, 5).join(', ') + (n.outside.length > 5 ? ` (+${n.outside.length - 5} more)` : '');
+        out.blocked.push(`bind gates by hand in .agents/harness.json: ${path} registers gates outside the harness:gates block migrate reads (line ${shown})`);
+      }
     }
     // R (DEC-85): the NAMEs v14 reads here, so a [B] comment above helper code is read at its binding
     const rt14 = existsSync(join(runtimeDir, template)) ? runtimeOf(template, kind, module) : null;
@@ -472,7 +484,7 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
       else out.unparsed.push({ module, path, line: null, name: null, error: String(error && error.message) });
       continue;
     }
-    if (entry.keptRunner && ext.gates === null && registeredGates(text) > 0) {
+    if (entry.keptRunner && ext.gates === null && registeredGates(text).inside > 0) {
       out.blocked.push(`bind gates by hand in .agents/harness.json: ${path}, the runner the manifest keeps, registers gates outside a block migrate reads`);
     }
     const lines = text.split('\n');

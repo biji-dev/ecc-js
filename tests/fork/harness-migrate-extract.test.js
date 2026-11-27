@@ -831,3 +831,26 @@ test('extractBindings R (DEC-85): a [B] comment above helper code is read at the
   const t = extractBindings(two, { kind: 'js', module: 'command-guard', known });
   assert.deepStrictEqual(t.regions.map((x) => [x.start, x.form, x.marker]), [[2, 'comment', undefined], [5, 'comment', undefined]]);
 });
+
+test('extractBindings R (DEC-85 review A-1): the declaration search reads tokens, so a NAME in a comment, a template or a nested body is no binding; one declared outside every [B] block is refused', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const known = new Set(['EXTRA_RULES', 'MAINLINE']);
+  const real = "export const EXTRA_RULES = [{ name: 'r', test: ({ argv }) => h(argv), reason: 'x' }];";
+  const shapes = {
+    blockComment: ['// head', '', '// [B] Project rules', "const H = new Set(['x']);", '/*', 'const EXTRA_RULES = [];', '*/', 'function h(a) { return H.has(a[0]); }', real, ''],
+    template: ['// head', '', '// [B] Project rules', 'const HELP = `', 'const EXTRA_RULES = [];', '`;', 'function h(a) { return a; }', real, ''],
+    nested: ['// head', '', '// [B] Project rules', 'const H = 1;', 'function h(a) {', 'const EXTRA_RULES = [];', 'return a;', '}', real, ''],
+  };
+  for (const [k, lines] of Object.entries(shapes)) {
+    const r = extractBindings(lines.join('\n'), { kind: 'js', module: 'command-guard', known, keep: new Set() });
+    assert.deepStrictEqual(r.unparsed.map((u) => [u.name, u.line, u.error]), [['EXTRA_RULES', lines.indexOf(real) + 1, 'holds a function']], k);
+  }
+  // a kept NAME declared at the top level outside every [B] block: refused, never carried or defaulted
+  const out = ['// head', "const MAINLINE = 'trunk';", 'function f() { const EXTRA_RULES = []; return EXTRA_RULES; }', ''].join('\n');
+  const o = extractBindings(out, { kind: 'js', module: 'command-guard', known, keep: new Set(['MAINLINE', 'EXTRA_RULES']) });
+  assert.deepStrictEqual(o.values, {});
+  assert.deepStrictEqual(o.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['MAINLINE', 2, 'declared outside a [B] block', true]]);
+  // a NAME no version kept is not read there
+  const free = extractBindings(out, { kind: 'js', module: 'command-guard', known, keep: new Set() });
+  assert.deepStrictEqual(free.unparsed, []);
+});

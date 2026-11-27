@@ -890,13 +890,24 @@ const LITERAL_NAME = (glob) => /[^./]/.test(glob.replace(/\[.[^\]]*\]|[*?{},]/g,
  * behind parts migrate cannot place (UNSEEN_PART: `$ROOT/`, `$(..)/`, `/abs/`, `../`) it names one by the
  * trailing parts it shows. A glob with no literal part (LITERAL_NAME: `*`, `$TMP/*`) names none. With `top`,
  * the word's longest literal leading part that is a symlink in the repository is read at its real path too
- * (F-37: `links/self.test.mjs` linking to a self-test names it).
+ * (F-37: `links/self.test.mjs` linking to a self-test names it). B-1: a word is read against every literal
+ * directory the command moves to or names as a base (`cd scripts &&`, `--dir scripts`) too, and with `top`, a
+ * literal path that is no repository file, read from the top or from any of those directories, names a self-test it
+ * is a whole-part suffix of (fails closed).
  */
+const BASE_WORDS = new Set(['cd', 'pushd', '--dir', '--root', '--cwd', '--prefix', '-C']);
 function selfTestNames(cmd, self, top = null) {
   const paths = [...self];
   const names = paths.map((p) => p.slice(p.lastIndexOf('/') + 1));
   const out = [];
-  for (const word of String(cmd).split(/[\s'"`;&|()<>=]+/)) {
+  const words = String(cmd).split(/[\s'"`;&|()<>=]+/);
+  const bases = [];
+  for (let k = 0; k + 1 < words.length; k += 1) {
+    if (!BASE_WORDS.has(words[k])) continue;
+    const d = words[k + 1].replace(/\/+$/, '').replace(/^(?:\.\/)+/, '');
+    if (d && !d.split('/').some((x) => UNSEEN_PART(x) || /[*?[{]/.test(x)) && !bases.includes(d)) bases.push(d);
+  }
+  for (const word of words) {
     if (!word || out.includes(word)) continue;
     let w = word.replace(/\/+$/, '');
     while (w.startsWith('./')) w = w.slice(2);
@@ -913,7 +924,9 @@ function selfTestNames(cmd, self, top = null) {
     while (k < parts.length - 1 && UNSEEN_PART(parts[k])) k += 1;
     const rest = parts.slice(k).join('/');
     if (!LITERAL_NAME(rest)) continue;
-    const forms = [rest];
+    const forms = [rest, ...(k === 0 ? bases.map((d) => posix.normalize(`${d}/${rest}`)).filter((f) => !f.startsWith('../')) : [])];
+    const literal = !/[*?[{]/.test(rest);
+    const suffix = k > 0 || (top !== null && literal && !forms.some((f) => existsSync(join(top, ...f.split('/')))));
     if (top !== null && k === 0) {
       const meta = parts.findIndex((x) => /[*?[{]/.test(x));
       for (let d = meta < 0 ? parts.length : meta; d >= 1; d -= 1) {
@@ -924,10 +937,11 @@ function selfTestNames(cmd, self, top = null) {
         break;
       }
     }
-    const hit = forms.some((f) => {
+    const hit = forms.some((f, n) => {
+      const tail = n === 0 && suffix;
       const src = globSource(f, true);
-      const re = src === null ? null : regexOf(k > 0 ? `(?:^|/)${src}$` : `^${src}$`);
-      return re ? paths.some((x) => re.test(x)) : paths.some((x) => x === f || (k > 0 && x.endsWith(`/${f}`)));
+      const re = src === null ? null : regexOf(tail ? `(?:^|/)${src}$` : `^${src}$`);
+      return re ? paths.some((x) => re.test(x)) : paths.some((x) => x === f || (tail && x.endsWith(`/${f}`)));
     });
     if (hit) out.push(word);
   }
@@ -1070,7 +1084,7 @@ function countedRefusals(cmd) {
       const opts = w.slice(i + 3, j).map((_, k) => word(i + 3 + k));
       const rest = w.slice(j + 1).map((_, k) => word(j + 1 + k)).filter((x) => x !== null);
       try {
-        countedArgs(j < w.length ? [...opts, '--', ...(rest.length ? rest : ['command'])] : opts);
+        countedArgs(j < w.length ? [...opts, '--', ...(rest.length || j + 1 >= w.length ? rest : ['command'])] : opts);
       } catch (e) {
         out.push(String(e && e.message));
       }
@@ -1414,8 +1428,16 @@ const CLI_COPY = /^scripts\/([^/]+)\.mjs$/;
 // the library CLIs harness run takes by name (runtime/commands/run.mjs LIB_CLIS), at their install paths
 const LIB_CLI_COPIES = { 'scripts/lib/admission.mjs': 'admission' };
 const cliName = (p) => (Object.hasOwn(LIB_CLI_COPIES, p) ? LIB_CLI_COPIES[p] : CLI_COPY.exec(p)?.[1] ?? null);
-function importFix(paths) {
-  if (paths.length && paths.every((p) => cliName(p) !== null)) {
+// B-3: a name harness run takes only when the runtime ships the script (runtime/commands/run.mjs); with no
+// runtime given, every CLI copy's name
+function runsAs(p, runtimeDir) {
+  const name = cliName(p);
+  if (name === null || !runtimeDir) return name !== null;
+  const st = lstatOf(join(runtimeDir, 'templates', ...p.split('/')));
+  return Boolean(st && st.isFile());
+}
+function importFix(paths, runtimeDir = null) {
+  if (paths.length && paths.every((p) => runsAs(p, runtimeDir))) {
     return `run it as ${paths.map((p) => `harness run ${cliName(p)}`).join(' or ')} in place of the import, or delete the import, then run harness migrate again (T7)`;
   }
   return 'copy it to scripts/lib/<name>.mjs, a path the manifest does not list, and point the import there, or delete the import, then run harness migrate again (T7)';
@@ -1430,7 +1452,7 @@ function importFix(paths) {
  * {deletedTests: [{path, copy}], blocks: [text], blockedFiles: Set of the files those blocks name, unread: [the
  * modules over `limit` bytes]}
  */
-function deadImports(top, kept, provided, listedTests, limit = MAX_MODULE_BYTES, listed = gitListed(top)) {
+function deadImports(top, kept, provided, listedTests, limit = MAX_MODULE_BYTES, listed = gitListed(top), runtimeDir = null) {
   let realTop = top;
   try { realTop = realpathSync.native(top); } catch { /* keep */ }
   const cache = new Map();
@@ -1486,13 +1508,13 @@ function deadImports(top, kept, provided, listedTests, limit = MAX_MODULE_BYTES,
     if (dead.has(f)) continue;
     const p = hit(f);
     if (p !== null) {
-      blocks.push(`kept ${f} imports ${p}, a harness file migrate deletes: ${importFix([p])}`);
+      blocks.push(`kept ${f} imports ${p}, a harness file migrate deletes: ${importFix([p], runtimeDir)}`);
       blockedFiles.add(f);
       continue;
     }
     for (const t of list) {
       const gone = sortPaths([...new Set([...t.may.filter((x) => dead.has(x)), ...[...dead].filter((x) => t.prefixes.some((p) => x.startsWith(p)))])]);
-      if (gone.length) blocks.push(`kept ${f} imports '${t.spec}', which may resolve to ${gone.join(' or ')}, ${gone.length === 1 ? 'a harness file' : 'harness files'} migrate deletes: ${importFix(gone)}`);
+      if (gone.length) blocks.push(`kept ${f} imports '${t.spec}', which may resolve to ${gone.join(' or ')}, ${gone.length === 1 ? 'a harness file' : 'harness files'} migrate deletes: ${importFix(gone, runtimeDir)}`);
       if (gone.length) blockedFiles.add(f);
     }
   }
@@ -1565,7 +1587,7 @@ function deadMentions({ top, kept, dead, skip, listed, limit }) {
     const raw = readText(join(top, f));
     if (raw === null) continue;
     const text = norm(raw);
-    const comment = HASH_COMMENTS.test(f) ? /^\s*#/ : SLASH_COMMENTS.test(f) ? /^\s*(?:\/\/|\/\*|\*)/ : null;
+    const comment = HASH_COMMENTS.test(f) ? /^\s*#/ : SLASH_COMMENTS.test(f) ? /^\s*(?:\/\/|\/\*(?![\s\S]*\*\/)|\*(?!\/))/ : null;
     let breaks = null;
     const lineAt = (index) => {
       if (breaks === null) {
@@ -1718,6 +1740,13 @@ export function mainHooksPath(top) {
 const FROM_TOP = /core\.hookspath\s+["']?\$\(git rev-parse --show-toplevel\)\/?([^"'\s;&|)]*)/i;
 const MAIN_ONLY = /--git-dir\b[\s\S]*--git-common-dir\b|--git-common-dir\b[\s\S]*--git-dir\b/;
 export const COMMON_FORM = '$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)';
+// B-2: COMMON_FORM names the main checkout only when the common directory is named .git (not a separate git dir
+// or a submodule's); true when git cannot say (the form the fix text has always named)
+function commonBesideGit(top) {
+  const r = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: top, env: gitEnv(), encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+  const common = r.status === 0 ? r.stdout.trim() : '';
+  return common === '' || basename(common) === '.git';
+}
 export const MAIN_GUARD = '[ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ] || exit 0';
 
 /**
@@ -1739,7 +1768,8 @@ export function packageHooksPathBlocks(top) {
     const m = typeof cmd === 'string' ? FROM_TOP.exec(cmd) : null;
     if (!m || MAIN_ONLY.test(cmd)) continue;
     const dir = m[1].replace(/\/+$/, '') || GITHOOKS;
-    out.push(`package.json script ${name} sets core.hooksPath from git rev-parse --show-toplevel, so run in a linked worktree it points every checkout's hooks at that worktree, and once the worktree is gone git runs no hook at all: write git config core.hooksPath "${COMMON_FORM}/${dir}", or begin the script with ${MAIN_GUARD}, then run harness migrate again`);
+    const fix = commonBesideGit(top) ? `write git config core.hooksPath "${COMMON_FORM}/${dir}", or begin the script with ${MAIN_GUARD}` : `begin the script with ${MAIN_GUARD}`;
+    out.push(`package.json script ${name} sets core.hooksPath from git rev-parse --show-toplevel, so run in a linked worktree it points every checkout's hooks at that worktree, and once the worktree is gone git runs no hook at all: ${fix}, then run harness migrate again`);
   }
   return out;
 }
@@ -2088,7 +2118,7 @@ export function planFiles({
   const notKept = new Set([...providedSet, MANIFEST_PATH, ZCODE_CONFIG]);
   const listed = gitListed(top);
   // DEC-38: a listed test of a deleted copy goes with it, a self-test or not
-  const dead = deadImports(top, all.filter((f) => !notKept.has(f)), provided, new Set(listedTests), moduleLimit, listed);
+  const dead = deadImports(top, all.filter((f) => !notKept.has(f)), provided, new Set(listedTests), moduleLimit, listed, runtimeDir);
   blocked.push(...dead.blocks);
   for (const d of dead.deletedTests) notKept.add(d.path);
   // a listed test deleted with its copy is gone after the apply too: a gate over it is a harness self-test (T7)

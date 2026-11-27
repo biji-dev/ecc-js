@@ -373,6 +373,13 @@ test('planFiles (DEC-81): a package.json script that sets core.hooksPath from --
   assert.deepStrictEqual(planFiles({ top, manifest, history: null }).blocked, []);
   put(top, 'package.json', '{ not json');
   assert.ok(!planFiles({ top, manifest, history: null }).blocked.some((b) => b.startsWith('package.json script')));
+  // B-2: with the git dir kept outside the checkout the common-dir form names that dir's parent, so only the guard is offered
+  const sep = tmpDir('pkg-hp-sep');
+  git(sep, ['init', '-q', '-b', 'main', '--separate-git-dir', path.join(tmpDir('pkg-hp-sep-git'), 'repo.git')]);
+  put(sep, 'package.json', `${JSON.stringify({ scripts: { prepare: 'git config core.hooksPath "$(git rev-parse --show-toplevel)/.githooks"' } }, null, 2)}\n`);
+  assert.deepStrictEqual(planFiles({ top: sep, manifest, history: null }).blocked, [
+    `package.json script prepare sets core.hooksPath from git rev-parse --show-toplevel, so run in a linked worktree it points every checkout's hooks at that worktree, and once the worktree is gone git runs no hook at all: begin the script with ${MAIN_GUARD}, then run harness migrate again`,
+  ]);
 });
 
 test('planFiles (DEC-39): core.hooksPath at the own .githooks, absolute or relative, is no block; outside the repository blocks naming the fix', async () => {
@@ -1055,4 +1062,34 @@ test('planFiles K, S (DEC-85): a relative path is read against its file; a revie
     `kept src/lib.mjs imports scripts/lib/admission-core.mjs, a harness file migrate deletes${IMPORT_FIX}`,
   ]);
   assert.deepStrictEqual(plan.mentions, []);
+});
+
+test('planFiles K, S (DEC-85 review B-3, B-4): code after a closed block comment is read; an import of a CLI copy the runtime no longer ships gets the library fix', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
+  const top = tmpDir('mentions-85-review');
+  git(top, ['init', '-q', '-b', 'main']);
+  const manifest = {
+    schema: 1,
+    skillVersion: 13,
+    entries: [
+      { path: 'scripts/run-counted.mjs', kind: 'generated', template: 'templates/scripts/run-counted.mjs' },
+      { path: 'scripts/qzx-retired.mjs', kind: 'generated', template: 'templates/scripts/qzx-retired.mjs' },
+    ],
+  };
+  put(top, '.agents/harness-manifest.json', manifest);
+  put(top, 'scripts/run-counted.mjs', lines('export {};'));
+  put(top, 'scripts/qzx-retired.mjs', lines('export {};'));
+  put(top, 'src/run.mjs', lines(
+    "/* the counted runner */ spawnSync(process.execPath, ['scripts/run-counted.mjs']);",
+    '/* see scripts/run-counted.mjs for the old form */',
+    ' * and scripts/run-counted.mjs in a doc comment',
+  ));
+  put(top, 'src/old.mjs', lines("import '../scripts/qzx-retired.mjs';"));
+  git(top, ['add', '-A']);
+  const plan = planFiles({ top, manifest, history: null, runtimeDir: SKILL });
+  assert.deepStrictEqual(plan.blocked, [
+    `kept src/old.mjs imports scripts/qzx-retired.mjs, a harness file migrate deletes${IMPORT_FIX}`,
+    `kept src/run.mjs:1 runs or reads scripts/run-counted.mjs, a harness file migrate deletes: ${MENTION_FIX}`,
+  ]);
 });

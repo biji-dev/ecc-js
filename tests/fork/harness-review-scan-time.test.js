@@ -156,6 +156,8 @@ const localDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.ge
       assert.notStrictEqual(guard.classifyRefusal({ rule, cmd: 'git push origin main' }), 'other', `${rule} is known`);
     }
     assert.strictEqual(guard.classifyRefusal({ rule: 'guard-error', cmd: 'x' }), 'selfFail');
+    // a red staged check is a test result, never a guard catch
+    assert.strictEqual(guard.classifyRefusal({ rule: 'precommit', reason: 'runPrecommit exited 1', cmd: 'git commit -m x' }), 'test');
     assert.strictEqual(guard.classifyRefusal({ rule: 'remote-change', cmd: 'git remote set-url origin x' }), 'real');
   });
 

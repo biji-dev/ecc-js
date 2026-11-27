@@ -212,13 +212,17 @@ function ownerForm(cmd) {
 /** `name` is in the command's text but only inside quoted text or a heredoc body. */
 const onlyQuoted = (cmd, name) => String(cmd ?? '').includes(name) && !unquoted(cmd).includes(name);
 
-/** The class of one refusal (never 'test': that one is the session's, see refusalCounts). */
+/**
+ * The class of one refusal. 'test' comes from the session (see refusalCounts), and from 'precommit': the
+ * project's staged check went red or did not start, a test result and not a guard catch.
+ */
 export function classifyRefusal({ rule, reason: _reason = '', cmd = '' } = {}) {
   const r = String(rule ?? '');
   const c = String(cmd ?? '');
   if (HABIT.has(r)) return 'habit';
   if (SELF_FAIL.test(r)) return 'selfFail';
   if (!KNOWN.has(r)) return 'other';
+  if (r === 'precommit') return 'test';
   if (r === 'landing-override') {
     if (ownerForm(c)) return 'ownerKey';
     return onlyQuoted(c, 'HARNESS_LANDING') ? 'falseAlarm' : 'real';

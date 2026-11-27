@@ -113,9 +113,21 @@ test('the shipped unit-record suite passes with the pinned test count', () => {
 // across cores: each suite builds its own fixtures from the core it tests.
 const INSTALL_BINDINGS = path.join(__dirname, 'fixtures', 'harness-install-bindings.json');
 
+/** A bound value as the loader builds it: every {re, flags} without g and y (DEC-51), and no flags key when none is left. */
+function stateless(v) {
+  if (Array.isArray(v)) return v.map(stateless);
+  if (!v || typeof v !== 'object') return v;
+  const keys = Object.keys(v);
+  if (typeof v.re === 'string' && keys.every((k) => k === 're' || k === 'flags')) {
+    const flags = String(v.flags ?? '').replace(/[gy]/g, '');
+    return flags ? { re: v.re, flags } : { re: v.re };
+  }
+  return Object.fromEntries(keys.map((k) => [k, stateless(v[k])]));
+}
+
 /** Each [module, NAME, value] a bindings object binds: its bindings[module], and FOLLOW_UPS through log.followUps. */
 function boundNames(data) {
-  const own = Object.entries(data.bindings ?? {}).flatMap(([m, names]) => Object.entries(names).map(([n, v]) => [m, n, v]));
+  const own = Object.entries(data.bindings ?? {}).flatMap(([m, names]) => Object.entries(names).map(([n, v]) => [m, n, stateless(v)]));
   const followUps = data.log?.followUps;
   return followUps === undefined ? own : [...own, ['retro-core', 'FOLLOW_UPS', followUps], ['harness-due-core', 'FOLLOW_UPS', followUps]];
 }
@@ -320,6 +332,29 @@ test('the SUMMARY_LINE rebound alone fails the [B] SUMMARY_LINE test', () => {
   const { res, out } = reboundRun(installOnly('SUMMARY_LINE'));
   assert.notStrictEqual(res.status, 0, 'the suite still passed');
   assert.match(out, /^not ok \d+ - \[B\] the core's SUMMARY_LINE matches SUMMARY_EXAMPLES/m);
+  // for the [B] reason, the assertion's own message: a throw inside lastSummary once passed this test
+  assert.match(out, /the core's SUMMARY_LINE does not match the test's SUMMARY_EXAMPLES line "SUMMARY 3 passed, 1 failed, 0 skipped"/);
+  assert.doesNotMatch(out, /non-global RegExp/);
+});
+
+test('lastSummary reads a bound SUMMARY_LINE the loader built without g (DEC-51): the carried gm install', () => {
+  const bound = JSON.parse(fs.readFileSync(INSTALL_BINDINGS, 'utf8')).bindings['unit-record-core'].SUMMARY_LINE;
+  assert.ok(String(bound.flags).includes('g'), 'the fixture no longer binds a global SUMMARY_LINE');
+  const dir = tmp('unit-record-gm-');
+  cleanup.push(dir);
+  const file = path.join(dir, 'harness.json');
+  fs.writeFileSync(file, JSON.stringify(installOnly('SUMMARY_LINE')));
+  const url = pathToFileURL(path.join(SCRIPTS, CORE_REL)).href;
+  const code = `import * as c from ${JSON.stringify(url)};
+const safe = (t) => { try { return c.lastSummary(t); } catch (e) { return 'THREW ' + e.message; } };
+const log = 'All 3 stages passed in 12s.\\nx\\nAll 4 stages passed in 9s.\\ny';
+console.log(JSON.stringify({ flags: c.SUMMARY_LINE.flags, last: [safe(log), safe(log)], none: safe('no summary\\n') }));`;
+  const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env: hermeticEnv(cleanup, { HARNESS_BINDINGS: file }) });
+  assert.strictEqual(res.status, 0, res.stderr);
+  const got = JSON.parse(res.stdout);
+  assert.strictEqual(got.flags, 'm', 'the bound SUMMARY_LINE kept g: this test no longer covers a non-global one');
+  assert.deepStrictEqual(got.last, ['All 4 stages passed in 9s.', 'All 4 stages passed in 9s.'], 'the last summary, twice');
+  assert.strictEqual(got.none, null);
 });
 
 test('the AUDITOR_SOURCE rebound alone fails the [B] AUDITOR_SOURCE test', () => {

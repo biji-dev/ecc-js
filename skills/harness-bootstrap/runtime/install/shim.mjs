@@ -17,12 +17,41 @@ function absolute(value, what) {
 }
 
 /**
+ * The node lookup (DEC-75), the same sh text in the shim and in doctor: it sets n (the node) and src (PATH or
+ * login) and never exits. (a) the caller's `command -v node`; (b) only when that found none, the user's login
+ * shell, asked once on /dev/null, `"${SHELL:-/bin/sh}" -lc 'command -v node'`, and the last non-empty line it
+ * prints when it exits 0 (no mktemp: no login lookup); (c) neither: n is empty. An answer counts only as an
+ * absolute path to an executable regular file. The login shell's stdout is a mktemp file, not a pipe, so a
+ * background process its profile starts holds a file and the lookup waits only for the login shell itself
+ * (fx5 r2 B-1). A profile that blocks in the foreground still blocks the lookup, as it blocks the user's own
+ * login shells, and doctor's 10 s timeout FAILs it. After the login shell returns it uses only sh built-ins
+ * and one rm.
+ */
+export const NODE_LOOKUP = Object.freeze([
+  "src='' n=''",
+  'f=$(command -v node 2>/dev/null)',
+  'case $f in /*) [ -f "$f" ] && [ -x "$f" ] && n=$f src=PATH ;; esac',
+  'if [ -z "$src" ]; then',
+  "  f='' t=$(mktemp 2>/dev/null) || t=''",
+  '  if [ -n "$t" ]; then',
+  `    if "\${SHELL:-/bin/sh}" -lc 'command -v node' </dev/null 2>/dev/null >"$t"; then`,
+  '      while IFS= read -r l || [ -n "$l" ]; do [ -z "$l" ] || f=$l; done 2>/dev/null <"$t"',
+  '    fi',
+  '    rm -f "$t" 2>/dev/null',
+  '  fi',
+  '  case $f in /*) [ -f "$f" ] && [ -x "$f" ] && n=$f src=login ;; esac',
+  'fi',
+]);
+
+/**
  * The shim text: move each NODE_<x> to HARNESS_CALLER_NODE_<x> and unset it (DEC-34: the harness's node never
  * sees the caller's NODE_*; a nested call finds none and leaves the outer HARNESS_CALLER_* alone), export
- * HARNESS_HOME and HARNESS_RUNTIME, the hook fast path, exec node.
+ * HARNESS_HOME and HARNESS_RUNTIME, the hook fast path, then NODE_LOOKUP and exec the node it found (DEC-75:
+ * no node path and no node major is baked). With none found the shim prints one line and exits 127, which
+ * means only that, and the git stubs then take their missing-runtime path. Other keys (an older caller's
+ * node) are ignored.
  */
-export function shimText({ node, harnessHome }) {
-  absolute(node, 'node');
+export function shimText({ harnessHome }) {
   absolute(harnessHome, 'harnessHome');
   // A quote inside the baked HARNESS_HOME is a literal character of the path, not shell syntax; shellcheck's
   // SC2089/SC2090 heuristic cannot tell, so the file says so only in that case.
@@ -42,14 +71,16 @@ export function shimText({ node, harnessHome }) {
     '    case $d in */*) d=${d%/*} ;; *) exit 0 ;; esac',
     '  done',
     'fi',
-    `exec ${shQuote(node)} "$HARNESS_RUNTIME/runtime/harness.mjs" "$@"`,
+    ...NODE_LOOKUP,
+    `[ -n "$n" ] || { printf 'harness: no node on PATH or from the login shell %s; install node 18 or later\\n' "\${SHELL:-/bin/sh}" >&2; exit 127; }`,
+    'exec "$n" "$HARNESS_RUNTIME/runtime/harness.mjs" "$@"',
     '',
   ].join('\n');
 }
 
 /** Write $harnessHome/bin/harness (0755, atomic); unchanged text is not rewritten. */
-export function writeShim({ harnessHome, node }) {
-  const text = shimText({ node, harnessHome });
+export function writeShim({ harnessHome }) {
+  const text = shimText({ harnessHome });
   const dir = path.join(harnessHome, 'bin');
   const p = path.join(dir, 'harness');
   let cur = null;

@@ -188,7 +188,7 @@ test('an untouched value is a default; an untouched install carries nothing', as
   assert.deepStrictEqual([reg.value, reg.reason], ['.claude/registry.md', 'install-time default']);
   assert.deepStrictEqual(p.carried, []);
   assert.deepStrictEqual(p.harnessJson, { schema: 1, project: 'shop', home: 'mac', runtime: 'current' });
-  for (const k of ['functions', 'localFixes', 'unparsed', 'stray', 'conflicts', 'unknownTemplates', 'retired', 'retiredNames', 'edited', 'missing', 'keptExisting', 'blocked']) {
+  for (const k of ['localFixes', 'unparsed', 'stray', 'conflicts', 'unknownTemplates', 'retired', 'retiredNames', 'edited', 'missing', 'keptExisting', 'blocked', 'handBound', 'unread', 'localLines']) {
     assert.deepStrictEqual(p[k], [], k);
   }
 });
@@ -220,48 +220,216 @@ test('a mechanism line edit is a local fix', async () => {
   assert.deepStrictEqual(p.blocked, []);
 });
 
-test('an unparsed value blocks; accept or existing resolves it', async () => {
+const SR = '.claude/hooks/session-resume.mjs';
+const REGISTRY_CWD = { 'templates/session-resume.mjs': (t) => once(t, "export const REGISTRY = '.claude/registry.md';", 'export const REGISTRY = process.cwd();') };
+// The line of `top`'s `rel` that starts with `start`: [1-based line, its text].
+const lineAt = (top, rel, start) => {
+  const ls = fs.readFileSync(path.join(top, rel), 'utf8').split('\n');
+  const i = ls.findIndex((l) => l.startsWith(start));
+  assert.ok(i >= 0, `${rel}: no line starts with ${start}`);
+  return [i + 1, ls[i]];
+};
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+
+test('an unparsed value v14 reads blocks; existing binds it by hand (DEC-65)', async () => {
   const tpl = templates();
   if (!tpl) return;
   const { formatPlan } = await load('report.mjs');
   const { readManifest } = await load('manifest.mjs');
-  const top = makeInstall(tpl, { edit: { 'templates/session-resume.mjs': (t) => once(t, "export const REGISTRY = '.claude/registry.md';", 'export const REGISTRY = process.cwd();') } });
+  const top = makeInstall(tpl, { edit: REGISTRY_CWD });
+  const [line, source] = lineAt(top, SR, 'export const REGISTRY = ');
   const p = await plan(top);
-  assert.deepStrictEqual(p.unparsed.map((u) => [u.module, u.name, u.path, u.resolved]), [['session-resume', 'REGISTRY', '.claude/hooks/session-resume.mjs', null]]);
+  assert.deepStrictEqual(p.unparsed.map((u) => [u.module, u.name, u.path, u.line, u.resolved, u.refused, u.read]), [['session-resume', 'REGISTRY', SR, line, null, true, true]]);
   assert.strictEqual(p.blocked.length, 1);
-  assert.match(p.blocked[0], /^unparsed session-resume\.REGISTRY at \.claude\/hooks\/session-resume\.mjs:\d+: /);
+  assert.match(p.blocked[0], /^bind session-resume\.REGISTRY by hand in \.agents\/harness\.json: the install's code was export const REGISTRY = process\.cwd\(\);/);
+  assert.match(p.blocked[0], new RegExp(`^bind session-resume\\.REGISTRY by hand in \\.agents/harness\\.json: the install's code was ${esc(source)} at \\.claude/hooks/session-resume\\.mjs:${line} \\(refused by strictB\\)$`));
+  const localfix = 'MIGRATE bindings LOCALFIX .claude/hooks/session-resume.mjs REGISTRY (not a literal value; refused by strictB)';
   const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
   assert.strictEqual(r.ready, false);
+  assert.ok(r.lines.includes(localfix), r.lines.join('\n'));
   assert.strictEqual(r.lines[r.lines.length - 2], `MIGRATE bindings FAIL ${p.blocked[0]}`);
   assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${p.blocked[0]}`);
 
-  const byAccept = await plan(top, { accept: ['session-resume.REGISTRY'] });
-  assert.deepStrictEqual(byAccept.blocked, []);
-  assert.strictEqual(byAccept.unparsed[0].resolved, 'accept');
   const byExisting = await plan(top, { existing: { registry: 'qzx/registry.md' } });
   assert.deepStrictEqual(byExisting.blocked, []);
   assert.strictEqual(byExisting.unparsed[0].resolved, 'existing');
   assert.strictEqual(byExisting.harnessJson.registry, 'qzx/registry.md');
+  assert.deepStrictEqual(byExisting.handBound, [{ module: 'session-resume', name: 'REGISTRY', field: 'registry', default: '.claude/registry.md', path: SR, line, why: 'not a literal value', source }]);
   const ok = formatPlan({ manifest: readManifest(top), bindings: byExisting, files: null });
-  assert.ok(ok.lines.includes(`MIGRATE bindings DIFF session-resume.REGISTRY unparsed at .claude/hooks/session-resume.mjs:${p.unparsed[0].line}, resolved by existing`), ok.lines.join('\n'));
+  assert.ok(ok.lines.includes(localfix), ok.lines.join('\n'));
+  assert.ok(ok.lines.includes(`MIGRATE bindings DIFF session-resume.REGISTRY unparsed at .claude/hooks/session-resume.mjs:${line}, resolved by existing`), ok.lines.join('\n'));
   assert.strictEqual(ok.lines[ok.lines.length - 1], 'MIGRATE READY');
 });
 
-test('a function binding with a changed body is listed in functions, never carried', async () => {
+test('a function binding v14 reads blocks unless existing binds it by hand (DEC-57, DEC-65)', async () => {
   const tpl = templates();
   if (!tpl) return;
   const { formatPlan } = await load('report.mjs');
-  const history = await historyWith(tpl, 'templates/session-resume.mjs', (e) => { e.functions.MAX_BYTES = sha256('() => 4000'); });
-  const asFunction = (body) => ({ 'templates/session-resume.mjs': (t) => once(t, 'export const MAX_BYTES = 4000;', `export const MAX_BYTES = ${body};`) });
-  const same = await plan(makeInstall(tpl, { edit: asFunction('() => 4000') }), { history });
-  assert.deepStrictEqual(same.functions, []);
-  assert.strictEqual(find(same.defaults, 'session-resume', 'MAX_BYTES').reason, 'install-time default');
-  const changed = await plan(makeInstall(tpl, { edit: asFunction('() => 987654') }), { history });
-  assert.deepStrictEqual(changed.functions.map((f) => [f.module, f.name, f.path]), [['session-resume', 'MAX_BYTES', '.claude/hooks/session-resume.mjs']]);
-  assert.strictEqual(find(changed.carried, 'session-resume', 'MAX_BYTES'), undefined);
-  assert.deepStrictEqual(changed.blocked, []);
-  const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: changed, files: null });
-  assert.ok(r.lines.includes('MIGRATE bindings DIFF session-resume.MAX_BYTES function'), r.lines.join('\n'));
+  const top = makeInstall(tpl, { edit: { 'templates/session-resume.mjs': (t) => once(t, 'export const MAX_BYTES = 4000;', 'export const MAX_BYTES = () => 987654;') } });
+  const [line, source] = lineAt(top, SR, 'export const MAX_BYTES = ');
+  const p = await plan(top);
+  assert.deepStrictEqual(p.unparsed.map((u) => [u.name, u.error, u.read, u.resolved]), [['MAX_BYTES', 'holds a function', true, null]]);
+  assert.deepStrictEqual(p.blocked, [`bind session-resume.MAX_BYTES by hand in .agents/harness.json: the install's code was ${source} at ${SR}:${line} (refused by strictB)`]);
+  assert.strictEqual(find(p.carried, 'session-resume', 'MAX_BYTES'), undefined);
+  assert.strictEqual(p.functions, undefined, 'no function list: no function binding comes out of extract');
+  const bound = await plan(top, { existing: { bindings: { 'session-resume': { MAX_BYTES: 987654 } } } });
+  assert.deepStrictEqual(bound.blocked, []);
+  assert.deepStrictEqual(bound.handBound, [{ module: 'session-resume', name: 'MAX_BYTES', field: 'bindings.session-resume.MAX_BYTES', default: 4000, path: SR, line, why: 'holds a function', source }]);
+  const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: bound, files: null });
+  assert.ok(r.lines.includes(`MIGRATE bindings LOCALFIX ${SR} MAX_BYTES (holds a function; refused by strictB)`), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => l.endsWith(' function')), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+
+  // command-guard's function rules, as an old install wrote them
+  const rules = [
+    'export const EXTRA_RULES = [',
+    '  {',
+    "    name: 'no-db-reset',",
+    "    test: ({ argv }) => basename(argv[0] || '') === 'npx' && argv.includes('db-reset'),",
+    "    reason: 'a database reset drops the shared dev data: ask the owner to run it',",
+    '  },',
+    '];',
+  ].join('\n');
+  const guard = makeInstall(tpl, { extra: [{ path: '.claude/hooks/command-guard.mjs', template: CMD_GUARD, edit: (t) => once(t, 'export const EXTRA_RULES = [];', rules) }] });
+  const [gl] = lineAt(guard, '.claude/hooks/command-guard.mjs', 'export const EXTRA_RULES = ');
+  const g = await plan(guard);
+  assert.deepStrictEqual(g.blocked, [`bind command-guard.EXTRA_RULES by hand in .agents/harness.json: the install's code was ${rules.replace(/\n/g, '\\n').slice(0, 160)}... at .claude/hooks/command-guard.mjs:${gl} (refused by strictB)`]);
+  const data = [{ name: 'no-db-reset', re: '(^|[\\s;&|])npx\\s+(\\S+\\s+)*db-reset(\\s|$)', reason: 'a database reset drops the shared dev data: ask the owner to run it' }];
+  const gb = await plan(guard, { existing: { schema: 1, bindings: { 'command-guard': { EXTRA_RULES: data } } } });
+  assert.deepStrictEqual(gb.blocked, []);
+  assert.deepStrictEqual(gb.handBound.map((h) => [h.module, h.name, h.field, h.line, h.why, h.source]), [['command-guard', 'EXTRA_RULES', 'bindings.command-guard.EXTRA_RULES', gl, 'holds a function', rules]]);
+  assert.deepStrictEqual(gb.harnessJson.bindings, { 'command-guard': { EXTRA_RULES: data } });
+});
+
+test('the rollout shape: an existing that holds only schema and bindings keeps every carried field (DEC-66)', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const others = {
+    'templates/harness-guard.sh': (t) => once(t, ID_DEFAULT, "ID_PATTERN='QZX-[0-9][0-9][0-9]'"),
+    'templates/scripts/lib/unit-step-core.mjs': (t) => once(t, "export const STEPS_DIR = 'docs/plans';", "export const STEPS_DIR = 'qzx/unit-steps';"),
+  };
+  const plain = await plan(makeInstall(tpl, { edit: others }));
+  assert.deepStrictEqual(plain.blocked, []);
+  const top = makeInstall(tpl, { edit: { ...others, ...REGISTRY_CWD } });
+  const p = await plan(top, { existing: { schema: 1, bindings: { 'session-resume': { REGISTRY: 'x/registry.md' } } } });
+  assert.deepStrictEqual(p.blocked, []);
+  assert.deepStrictEqual(p.harnessJson, { ...plain.harnessJson, bindings: { 'session-resume': { REGISTRY: 'x/registry.md' } } });
+  assert.deepStrictEqual(Object.keys(p.harnessJson).slice(0, 4), ['schema', 'project', 'home', 'runtime']);
+  assert.deepStrictEqual(p.handBound.map((h) => [h.module, h.name, h.field]), [['session-resume', 'REGISTRY', 'bindings.session-resume.REGISTRY']]);
+});
+
+test('a refused binding v14 does not read never blocks: unread, a LOCALFIX line and a checklist item (DEC-67)', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { checklist } = await load('checklist.mjs');
+  const top = makeInstall(tpl, { edit: { 'templates/session-resume.mjs': (t) => once(t, "export const MAIN = 'main';", "export const OLD_HELPER = process.cwd(); // [B] an old helper\nexport const MAIN = 'main';") } });
+  const [line, source] = lineAt(top, SR, 'export const OLD_HELPER = ');
+  const p = await plan(top);
+  assert.deepStrictEqual(p.blocked, []);
+  assert.deepStrictEqual(p.unparsed.map((u) => [u.name, u.read, u.resolved]), [['OLD_HELPER', false, 'unread']]);
+  assert.deepStrictEqual(p.unread, [{ module: 'session-resume', name: 'OLD_HELPER', path: SR, line, why: 'not a literal value', source }]);
+  const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: p, files: null });
+  assert.ok(r.lines.includes(`MIGRATE bindings LOCALFIX ${SR} OLD_HELPER (not a literal value; v14 does not read session-resume.OLD_HELPER; refused by strictB)`), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => l.includes('OLD_HELPER') && / (DIFF|FAIL) /.test(l)), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+  const ls = checklist({ plan: { bindings: p, files: {} }, top, snapshotDir: '/snap', runtimeDir: '/rt' });
+  assert.ok(ls.includes(`MIGRATE checklist unread session-resume.OLD_HELPER at ${SR}:${line} (not a literal value): v14 does not read it; re-create it as a project rule, or let v14 stand; name session-resume.OLD_HELPER on the project page`), ls.join('\n'));
+  assert.strictEqual(JSON.parse(JSON.stringify(p)).unread[0].source, source, 'the full source survives into the plan as JSON');
+});
+
+// The v12 session-resume line that starts with `start`, replaced whole by `to`.
+const srLine = (start, to) => ({ 'templates/session-resume.mjs': (t) => once(t, t.split('\n').find((l) => l.startsWith(start)), to) });
+const inBlock = (...decl) => ['// ---- [B] project bindings', ...decl, '// ---- end [B]'].join('\n');
+
+test('DEC-71: a REGISTRY joined to a helper function on its line blocks by its NAME; on its own line it is carried', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const joined = "function helper() { return 1 } export const REGISTRY = 'qzx/registry.md';";
+  const top = makeInstall(tpl, { edit: srLine('export const REGISTRY = ', inBlock(joined)) });
+  const [line, source] = lineAt(top, SR, 'function helper() ');
+  assert.strictEqual(source, joined);
+  const p = await plan(top);
+  assert.deepStrictEqual(p.blocked, [`bind session-resume.REGISTRY by hand in .agents/harness.json: the install's code was ${joined} at ${SR}:${line} (refused by scanner)`]);
+  assert.deepStrictEqual(p.localLines.map((l) => [l.line, l.source]), [[line, joined]], 'the nameless entry stays');
+  const bound = await plan(top, { existing: { registry: 'qzx/registry.md' } });
+  assert.deepStrictEqual(bound.blocked, []);
+  assert.deepStrictEqual(bound.handBound, [{ module: 'session-resume', name: 'REGISTRY', field: 'registry', default: '.claude/registry.md', path: SR, line, why: 'joined to a function statement', source: joined }]);
+
+  const own = await plan(makeInstall(tpl, { edit: srLine('export const REGISTRY = ', inBlock('function helper() {', '  return 1;', '}', "export const REGISTRY = 'qzx/registry.md';")) }));
+  assert.deepStrictEqual(own.blocked, []);
+  assert.deepStrictEqual(own.unparsed, []);
+  const reg = find(own.carried, 'session-resume', 'REGISTRY');
+  assert.deepStrictEqual([reg.value, reg.field], ['qzx/registry.md', 'registry']);
+});
+
+test('R1: a comment before b()\'s module argument still names that module, so the binding blocks (Codex B-1)', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { regionText } = await load('bindings-plan.mjs');
+  const existing = { schema: 1, bindings: { 'unit-step-core': { STEPS_DIR: 'docs/custom-units' } } };
+  for (const call of ["b(/* use the step directory */ 'unit-step-core', 'STEPS_DIR', 'docs/plans')", "b('unit-step-core', 'STEPS_DIR', 'docs/plans')"]) {
+    const top = makeInstall(tpl, { edit: { 'templates/session-resume.mjs': (t) => once(t, "export const STATE_DIR = 'docs/plans';", `export const STATE_DIR = ${call};`) } });
+    const [line, source] = lineAt(top, SR, 'export const STATE_DIR = ');
+    const p = await plan(top, { existing });
+    assert.deepStrictEqual(p.unparsed.map((u) => [u.name, u.error, u.read, u.resolved]), [['STATE_DIR', 'b() names module unit-step-core, not session-resume', true, null]], call);
+    assert.deepStrictEqual(p.blocked, [`bind session-resume.STATE_DIR by hand in .agents/harness.json: the install's code was ${regionText(source)} at ${SR}:${line} (refused by scanner)`], call);
+    assert.strictEqual(find(p.defaults, 'session-resume', 'STATE_DIR'), undefined, call);
+  }
+});
+
+test('R2: a lone CR, U+2028 or U+2029 in a refused source never reaches a report or checklist line raw (Codex B-2)', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { checklist } = await load('checklist.mjs');
+  const raw = /[\r\u2028\u2029]/;
+  for (const [sep, shown] of [['\r', '\\r'], ['\u2028', '\\u2028'], ['\u2029', '\\u2029']]) {
+    const decl = `export const REGISTRY = process.cwd(); /* owner note${sep}continued */`;
+    const top = makeInstall(tpl, { edit: srLine('export const REGISTRY = ', inBlock(decl)) });
+    const p = await plan(top);
+    assert.strictEqual(p.blocked.length, 1, JSON.stringify(p.blocked));
+    assert.ok(p.blocked[0].includes(`owner note${shown}continued`), p.blocked[0]);
+    assert.ok(!raw.test(p.blocked[0]), JSON.stringify(p.blocked[0]));
+    const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: p, files: null });
+    assert.deepStrictEqual(r.lines.filter((l) => raw.test(l)), [], shown);
+    assert.ok(r.lines.includes(`MIGRATE BLOCKED ${p.blocked[0]}`), r.lines.join('\n'));
+    const bound = await plan(top, { existing: { registry: 'qzx/registry.md' } });
+    assert.deepStrictEqual(bound.blocked, []);
+    for (const q of [p, bound]) {
+      const ls = checklist({ plan: { bindings: q, files: {} }, top, snapshotDir: '/snap', runtimeDir: '/rt' });
+      assert.deepStrictEqual(ls.filter((l) => raw.test(l)), [], shown);
+      assert.ok(ls.some((l) => l.includes(`owner note${shown}continued`)), ls.join('\n'));
+    }
+  }
+});
+
+test('R2: oneLine renders each line break and control character as an escape, TAB and the rest unchanged', async () => {
+  const { oneLine } = await load('bindings-plan.mjs');
+  assert.strictEqual(typeof oneLine, 'function');
+  for (const [from, to] of [
+    ['a\r\nb', 'a\\nb'], ['a\nb', 'a\\nb'], ['a\rb', 'a\\rb'], ['a\r\rb', 'a\\r\\rb'],
+    ['\u2028', '\\u2028'], ['\u2029', '\\u2029'], ['\u0085', '\\u0085'],
+    ['\u0000', '\\u0000'], ['\u0008', '\\u0008'], ['\u000b', '\\u000B'], ['\u000c', '\\u000C'], ['\u001b', '\\u001B'], ['\u001f', '\\u001F'], ['\u007f', '\\u007F'],
+    ['a\tb', 'a\tb'], ['\u00e9 \u{1F6AB} ~', '\u00e9 \u{1F6AB} ~'], [7, '7'],
+  ]) assert.strictEqual(oneLine(from), to, JSON.stringify(from));
+});
+
+test('R4: regionText cuts at 160 code units on whole pieces, never inside a surrogate pair or an escape', async () => {
+  const { oneLine, regionText } = await load('bindings-plan.mjs');
+  const x159 = 'x'.repeat(159);
+  const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+  const emoji = regionText(`${x159}\u{1F6AB}${'y'.repeat(39)}`);
+  assert.strictEqual(emoji, `${x159}...`);
+  assert.ok(!lone.test(emoji.slice(0, -3)));
+  const newline = regionText(`${x159}\n${'y'.repeat(40)}`);
+  assert.strictEqual(newline, `${x159}...`);
+  assert.ok(!/(^|[^\\])(\\\\)*\\$/.test(newline.slice(0, -3)), 'no lone backslash before ...');
+  const x160 = 'x'.repeat(160);
+  assert.strictEqual(regionText(x160), x160);
+  assert.strictEqual(regionText('a\nb\r\u2028'), oneLine('a\nb\r\u2028'));
+  assert.strictEqual(regionText(`${'x'.repeat(158)}\u{1F6AB}${'y'.repeat(40)}`), `${'x'.repeat(158)}\u{1F6AB}...`, 'a pair that fits is kept whole');
+  assert.strictEqual(regionText(`a\ud800${'y'.repeat(200)}`), `a\\uD800${'y'.repeat(153)}...`, 'a lone surrogate is an escape');
 });
 
 test('two copies of one template with different values are a conflict; equal copies give one item', async () => {
@@ -912,7 +1080,7 @@ test('formatPlan: files null, a 05b-shaped files plan, and no manifest', async (
     'MIGRATE files DIFF scripts/lib/qzx-core.mjs missing',
     'MIGRATE hooks DIFF commit-msg guard call at line 5: sh .githooks/harness-guard.sh',
     'MIGRATE files OK delete 3 keep 2',
-    'MIGRATE hooks OK commit-msg moves .githooks/commit-msg -> .githooks/commit-msg.local',
+    'MIGRATE hooks CARRY commit-msg .githooks/commit-msg -> .githooks/commit-msg.local',
     'MIGRATE hooks OK commit-msg full suite at line 20: bun test --bail',
     'MIGRATE hooks OK qzx-tool stays at .githooks/qzx-tool',
     'MIGRATE settings OK remove 2 keep 1',
@@ -1007,22 +1175,28 @@ test('models: a changed choice is carried, an old key is retired, a missing host
   assert.deepStrictEqual(Object.keys(p.harnessJson), ['schema', 'project', 'home', 'runtime', 'models']);
 });
 
-test('models: an unparsable file blocks with an unparsed line; accept resolves it', async () => {
+test('models: an unparsable file blocks; existing models resolve it', async () => {
   const tpl = templates();
   if (!tpl) return;
   const { formatPlan } = await load('report.mjs');
   const { readManifest } = await load('manifest.mjs');
   const top = modelsInstall(tpl, '{ not json\n');
   const p = await plan(top);
-  assert.deepStrictEqual(p.unparsed.map((u) => [u.path, u.resolved]), [['.agents/harness-models.json', null]]);
-  assert.strictEqual(p.blocked.length, 1);
-  assert.match(p.blocked[0], /^unparsed harness-models\.hosts at \.agents\/harness-models\.json: /);
+  assert.deepStrictEqual(p.unparsed.map((u) => [u.path, u.resolved, u.read]), [['.agents/harness-models.json', null, true]]);
+  assert.deepStrictEqual(p.blocked, ["bind harness-models.hosts by hand in .agents/harness.json: the install's code was { not json at .agents/harness-models.json"]);
   const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
   assert.ok(r.lines.includes(`MIGRATE bindings FAIL ${p.blocked[0]}`), r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => l.startsWith('MIGRATE bindings LOCALFIX .agents/harness-models.json hosts (')), r.lines.join('\n'));
   assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${p.blocked[0]}`);
-  assert.deepStrictEqual((await plan(top, { accept: ['harness-models.hosts'] })).blocked, []);
+  const main = { model: 'qzx-model', effort: 'high' };
+  const bound = await plan(top, { existing: { models: { claude: { main } } } });
+  assert.deepStrictEqual(bound.blocked, []);
+  assert.deepStrictEqual(bound.handBound.map((h) => [h.module, h.name, h.field, h.path, h.line]), [['harness-models', 'hosts', 'models', '.agents/harness-models.json', null]]);
+  assert.deepStrictEqual(bound.harnessJson.models, { claude: { main } });
   const noHosts = await plan(modelsInstall(tpl, '{"schema": 1}\n'));
-  assert.match(noHosts.blocked[0], /^unparsed harness-models\.hosts at \.agents\/harness-models\.json: no hosts object$/);
+  assert.deepStrictEqual(noHosts.blocked, ['bind harness-models.hosts by hand in .agents/harness.json: the install\'s code was {"schema": 1} at .agents/harness-models.json']);
+  const nr = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: noHosts, files: null });
+  assert.ok(nr.lines.includes('MIGRATE bindings LOCALFIX .agents/harness-models.json hosts (no hosts object)'), nr.lines.join('\n'));
 });
 
 test('unit-stack: a stack_* body is bound as UPPER_SNAKE and the loader takes it', async () => {
@@ -1079,4 +1253,349 @@ test('over budget: bindings-size names the largest items and nothing is trimmed'
   const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
   assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${want}`);
   assert.strictEqual(r.reason, want);
+});
+
+// ---- fx4a2 r2 (B-2, B-5): a hand binding counts only when it takes effect; every line is one line -------
+
+test('fx4a2 r2 (B-2): bindingTaken is true exactly when the binding takes effect', async () => {
+  const { bindingTaken } = await load('bindings-plan.mjs');
+  assert.strictEqual(typeof bindingTaken, 'function', 'bindings-plan.mjs exports bindingTaken');
+  const own = 'bindings.session-resume.REGISTRY';
+  const sr = (v) => ({ schema: 1, bindings: { 'session-resume': { REGISTRY: v } } });
+  const taken = (data, module, name, fallback, field) => bindingTaken(data, module, name, fallback, field);
+  assert.strictEqual(taken(sr('qzx/registry.md'), 'session-resume', 'REGISTRY', '.claude/registry.md', own), true, 'a bound string');
+  assert.strictEqual(taken(sr(null), 'session-resume', 'REGISTRY', '.claude/registry.md', own), false, 'null');
+  assert.strictEqual(taken(sr(7), 'session-resume', 'REGISTRY', '.claude/registry.md', own), false, 'a wrong kind');
+  assert.strictEqual(taken(sr({ re: '(' }), 'session-resume', 'REGISTRY', /x/, own), false, 'a non-guard {re} that does not compile');
+  assert.strictEqual(taken({ schema: 1, bindings: { 'edit-guard': { PROTECTED: 'x/' } } }, 'edit-guard', 'PROTECTED', [], 'bindings.edit-guard.PROTECTED'), false, 'a guard list that is not an array');
+  assert.strictEqual(taken({ schema: 1 }, 'session-resume', 'REGISTRY', '.claude/registry.md', own), false, 'nothing bound');
+  assert.strictEqual(taken({ schema: 1, bindings: { 'session-resume': {} } }, 'session-resume', 'REGISTRY', '.claude/registry.md', 'registry'), false, 'nothing bound, alias field');
+  assert.strictEqual(taken(null, 'session-resume', 'REGISTRY', '.claude/registry.md', own), false, 'no data');
+  // DEC-44: a guard list with one entry that does not compile takes effect; usableEntries drops the entry
+  assert.strictEqual(taken({ schema: 1, bindings: { 'edit-guard': { PROTECTED: [{ re: '(' }] } } }, 'edit-guard', 'PROTECTED', [], 'bindings.edit-guard.PROTECTED'), true, 'a guard list with a bad entry');
+  assert.strictEqual(taken({ schema: 1, registry: 'qzx/registry.md' }, 'session-resume', 'REGISTRY', '.claude/registry.md', 'registry'), true, 'an alias field');
+  assert.strictEqual(taken({ schema: 1, registry: 7 }, 'session-resume', 'REGISTRY', '.claude/registry.md', 'registry'), false, 'an alias field of a wrong kind');
+  assert.strictEqual(taken({ schema: 1, bindings: { 'run-gates': { QZX: 5 } } }, 'run-gates', 'QZX', null, 'bindings.run-gates.QZX'), true, 'a null fallback with a value bound');
+  assert.strictEqual(taken({ schema: 1, bindings: { 'run-gates': { QZX: 5 } } }, 'run-gates', 'QZX', undefined, 'bindings.run-gates.QZX'), true, 'an undefined fallback with a value bound');
+  // the fields bindingFrom never reads: present, and validateBindings names no problem there
+  const models = { claude: { main: { model: 'qzx-model', effort: 'high' } } };
+  assert.strictEqual(taken({ schema: 1, models }, 'harness-models', 'hosts', null, 'models'), true, 'a models object');
+  assert.strictEqual(taken({ schema: 1, models: null }, 'harness-models', 'hosts', null, 'models'), false, 'models null');
+  assert.strictEqual(taken({ schema: 1 }, 'harness-models', 'hosts', null, 'models'), false, 'no models');
+  const gate = { name: 'qzx', mode: 'always', cmd: 'qzx-check' };
+  assert.strictEqual(taken({ schema: 1, gates: [gate] }, 'run-gates', 'gates', null, 'gates'), true, 'a gates array');
+  assert.strictEqual(taken({ schema: 1, gates: null }, 'run-gates', 'gates', null, 'gates'), false, 'gates null');
+  assert.strictEqual(taken({ schema: 1, gates: [{ ...gate, mode: 'qzx' }] }, 'run-gates', 'gates', null, 'gates'), false, 'an invalid gate entry');
+  // a problem elsewhere in the file is not a problem at the field
+  assert.strictEqual(taken({ schema: 2, gates: [gate] }, 'run-gates', 'gates', null, 'gates'), true, 'a problem at another field');
+});
+
+test('fx4a2 r2 (B-2): a hand binding in existing that does not take effect blocks; one that does is handBound with v14\'s default', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { extractBindings } = await load('extract.mjs');
+  const v14 = extractBindings(fs.readFileSync(path.join(SKILL, 'templates', 'session-resume.mjs'), 'utf8'), { kind: 'js', module: 'session-resume' }).values.REGISTRY;
+  assert.strictEqual(typeof v14, 'string');
+  const top = makeInstall(tpl, { edit: REGISTRY_CWD });
+  const [line, source] = lineAt(top, SR, 'export const REGISTRY = ');
+  for (const bad of [null, 7]) {
+    const p = await plan(top, { existing: { schema: 1, bindings: { 'session-resume': { REGISTRY: bad } } } });
+    assert.deepStrictEqual(p.blocked, [`bind session-resume.REGISTRY by hand in .agents/harness.json: the install's code was ${source} at ${SR}:${line} (refused by strictB); bindings.session-resume.REGISTRY in .agents/harness.json does not take effect`], String(bad));
+    assert.ok(p.blocked[0].endsWith('does not take effect'));
+    assert.deepStrictEqual(p.handBound, [], String(bad));
+    assert.strictEqual(p.unparsed[0].resolved, null);
+  }
+  const alias = await plan(top, { existing: { schema: 1, registry: 7 } });
+  assert.deepStrictEqual(alias.blocked, [`bind session-resume.REGISTRY by hand in .agents/harness.json: the install's code was ${source} at ${SR}:${line} (refused by strictB); registry in .agents/harness.json does not take effect`]);
+  const good = await plan(top, { existing: { schema: 1, bindings: { 'session-resume': { REGISTRY: 'qzx/registry.md' } } } });
+  assert.deepStrictEqual(good.blocked, []);
+  assert.deepStrictEqual(good.handBound.map((h) => [h.module, h.name, h.field, h.default]), [['session-resume', 'REGISTRY', 'bindings.session-resume.REGISTRY', v14]]);
+  assert.strictEqual(good.unparsed[0].resolved, 'existing');
+});
+
+test('fx4a2 r2 (B-5): a gates DROP line escapes every line separator in a gate label', async () => {
+  const { formatPlan } = await load('report.mjs');
+  const { dropLine } = await load('files-plan.mjs');
+  const BS = String.fromCharCode(92);
+  const raw = new RegExp(`[${[0x0d, 0x0a, 0x2028, 0x2029, 0x85].map((c) => String.fromCharCode(c)).join('')}]`);
+  for (const [code, text] of [[0x2028, 'u2028'], [0x2029, 'u2029'], [0x85, 'u0085'], [0x0d, 'r'], [0x0a, 'n']]) {
+    const gate = `self${String.fromCharCode(code)}tests`;
+    const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: { gateDrops: [{ gate, part: null, files: 1, tests: 3 }] }, files: null });
+    const drop = r.lines.filter((l) => l.startsWith('MIGRATE gates DROP '));
+    assert.deepStrictEqual(drop, [`MIGRATE gates DROP self${BS}${text}tests (harness self-test, T7): 1 test file, 3 tests`], text);
+    assert.ok(!r.lines.some((l) => raw.test(l)), text);
+    assert.ok(!raw.test(dropLine({ gate: 'm', part: `node --test a${String.fromCharCode(code)}b.test.mjs`, files: null, tests: null })), text);
+  }
+});
+
+// ---- fx4a3 r3: the token rule (DEC-72, DEC-73) and the rule tag
+
+const SR_T = 'templates/session-resume.mjs';
+const HG = '.githooks/pre-commit';
+// t(N) with V: the matched v12 version's own count of N in history.json
+async function v12Count(tpl, template, name) {
+  const { loadHistory } = await load('history.mjs');
+  const e = loadHistory().templates[template][sha256(tpl[template])];
+  assert.ok(e && e.counts, `history.json holds counts for ${template} at ${COMMIT}`);
+  return e.counts[name] || 0;
+}
+const tokenOf = (p) => p.unparsed.filter((u) => u.rule === 'token').map((u) => [u.name, u.error]);
+const blockFor = (p, key) => p.blocked.filter((b) => b.startsWith(`bind ${key} by hand in .agents/harness.json: `));
+async function planLines(top, p) {
+  const { formatPlan } = await load('report.mjs');
+  const { readManifest } = await load('manifest.mjs');
+  return formatPlan({ manifest: readManifest(top), bindings: p, files: null }).lines;
+}
+
+test('DEC-72 (B-1): a REGISTRY behind a regex literal in a joined const is refused by the token rule and blocks', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const t = await v12Count(tpl, SR_T, 'REGISTRY');
+  assert.strictEqual(t, 2, 'the v12 REGISTRY line names REGISTRY twice');
+  const decl = "export const delimiter = /;/, REGISTRY = 'docs/custom-registry.md';";
+  const top = makeInstall(tpl, { edit: srLine('export const REGISTRY = ', inBlock(decl)) });
+  const [line] = lineAt(top, SR, 'export const delimiter = ');
+  const p = await plan(top);
+  const error = `named 1 times, the template ${t}, in no entry migrate reads`;
+  console.log(`    B-1 REGISTRY: ${error}`);
+  const reg = p.unparsed.find((u) => u.name === 'REGISTRY');
+  assert.deepStrictEqual([reg.line, reg.source, reg.error, reg.refused, reg.rule, reg.read, reg.resolved], [line, decl, error, true, 'token', true, null]);
+  assert.ok(reg.error.startsWith('named '));
+  assert.strictEqual(find(p.carried, 'session-resume', 'REGISTRY'), undefined);
+  assert.strictEqual(find(p.defaults, 'session-resume', 'REGISTRY'), undefined);
+  assert.deepStrictEqual(blockFor(p, 'session-resume.REGISTRY'), [`bind session-resume.REGISTRY by hand in .agents/harness.json: the install's code was ${decl} at ${SR}:${line} (refused by token)`]);
+  const ls = await planLines(top, p);
+  assert.ok(ls.includes(`MIGRATE bindings LOCALFIX ${SR} REGISTRY (${error}; refused by token)`), ls.join('\n'));
+  const bound = await plan(top, { existing: { registry: 'docs/custom-registry.md' } });
+  assert.deepStrictEqual(bound.blocked, []);
+  assert.deepStrictEqual(bound.handBound, [{ module: 'session-resume', name: 'REGISTRY', field: 'registry', default: '.claude/registry.md', path: SR, line, why: error, source: decl }]);
+});
+
+test('DEC-72 (B-2, destructuring): each shape that hides REGISTRY from the scanner is refused and blocks', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const t = await v12Count(tpl, SR_T, 'REGISTRY');
+  for (const decl of [
+    "function helper() {} export const /* owner note */ REGISTRY = 'docs/custom-registry.md';",
+    "function helper() {} export const REGISTRY /* c */ = 'docs/custom-registry.md';",
+    "export const marker = f(), /* c */ REGISTRY /* c */ = 'x';",
+    "export const { registry: REGISTRY } = { registry: 'docs/custom-registry.md' };",
+    "export const marker = 1, { registry: REGISTRY } = { registry: 'x' };",
+  ]) {
+    const top = makeInstall(tpl, { edit: srLine('export const REGISTRY = ', inBlock(decl)) });
+    const [line] = lineAt(top, SR, decl);
+    const p = await plan(top);
+    console.log(`    ${decl}: ${JSON.stringify(tokenOf(p))}`);
+    assert.deepStrictEqual(tokenOf(p), [['REGISTRY', `named 1 times, the template ${t}, in no entry migrate reads`]], decl);
+    assert.strictEqual(find(p.carried, 'session-resume', 'REGISTRY'), undefined, decl);
+    assert.deepStrictEqual(blockFor(p, 'session-resume.REGISTRY'), [`bind session-resume.REGISTRY by hand in .agents/harness.json: the install's code was ${decl} at ${SR}:${line} (refused by token)`], decl);
+  }
+});
+
+test('DEC-72 (B-4): a b() that reads another NAME refuses both NAMEs; both bound by hand are handBound', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const t = await v12Count(tpl, SR_T, 'REGISTRY');
+  const decl = "export const STATE_DIR = b('session-resume', 'REGISTRY', 'docs/plans');";
+  const top = makeInstall(tpl, { edit: srLine('export const STATE_DIR = ', decl) });
+  const [rl, rs] = lineAt(top, SR, 'export const REGISTRY = ');
+  const [sl] = lineAt(top, SR, 'export const STATE_DIR = ');
+  const p = await plan(top);
+  const regError = `named ${t + 1} times, the template ${t}`;
+  console.log(`    B-4: ${JSON.stringify(tokenOf(p))}`);
+  assert.deepStrictEqual(tokenOf(p), [['REGISTRY', regError], ['STATE_DIR', 'its value names session-resume.REGISTRY']]);
+  assert.deepStrictEqual(p.unparsed.map((u) => [u.name, u.line, u.rule]), [['REGISTRY', rl, 'token'], ['STATE_DIR', sl, 'token']]);
+  assert.deepStrictEqual(p.blocked, [
+    `bind session-resume.REGISTRY by hand in .agents/harness.json: the install's code was ${rs} at ${SR}:${rl} (refused by token)`,
+    `bind session-resume.STATE_DIR by hand in .agents/harness.json: the install's code was ${decl} at ${SR}:${sl} (refused by token)`,
+  ]);
+  const ls = await planLines(top, p);
+  assert.ok(ls.includes(`MIGRATE bindings LOCALFIX ${SR} REGISTRY (${regError}; refused by token)`), ls.join('\n'));
+  assert.ok(ls.includes(`MIGRATE bindings LOCALFIX ${SR} STATE_DIR (its value names session-resume.REGISTRY; refused by token)`), ls.join('\n'));
+  const bound = await plan(top, { existing: { schema: 1, bindings: { 'session-resume': { REGISTRY: 'docs/custom-registry.md', STATE_DIR: 'docs/custom-plans' } } } });
+  assert.deepStrictEqual(bound.blocked, []);
+  assert.deepStrictEqual(bound.handBound.map((h) => [h.name, h.field, h.line, h.why]), [
+    ['REGISTRY', 'bindings.session-resume.REGISTRY', rl, regError],
+    ['STATE_DIR', 'bindings.session-resume.STATE_DIR', sl, 'its value names session-resume.REGISTRY'],
+  ]);
+});
+
+test('DEC-72 rule 5: an identifier escape outside every accepted entry refuses the NAME it hides; one in a string value does not', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const BS = String.fromCharCode(92);
+  const decl = `export const ${BS}u0052EGISTRY = 'docs/custom-registry.md';`;
+  const top = makeInstall(tpl, { edit: srLine('export const REGISTRY = ', inBlock(decl)) });
+  const [line] = lineAt(top, SR, decl);
+  const p = await plan(top);
+  console.log(`    escape: ${JSON.stringify(tokenOf(p))}`);
+  assert.deepStrictEqual(tokenOf(p), [['REGISTRY', 'identifier escape']]);
+  const reg = p.unparsed.find((u) => u.name === 'REGISTRY');
+  assert.deepStrictEqual([reg.line, reg.source, reg.refused, reg.rule], [line, decl, true, 'token']);
+  assert.deepStrictEqual(blockFor(p, 'session-resume.REGISTRY'), [`bind session-resume.REGISTRY by hand in .agents/harness.json: the install's code was ${decl} at ${SR}:${line} (refused by token)`]);
+  const ls = await planLines(top, p);
+  assert.ok(ls.includes(`MIGRATE bindings LOCALFIX ${SR} REGISTRY (identifier escape; refused by token)`), ls.join('\n'));
+
+  const ctl = makeInstall(tpl, { edit: srLine('export const REGISTRY = ', inBlock(`export const REGISTRY = 'docs/caf${BS}u00e9-registry.md';`)) });
+  const c = await plan(ctl);
+  assert.deepStrictEqual([tokenOf(c), c.blocked], [[], []]);
+  assert.strictEqual(find(c.carried, 'session-resume', 'REGISTRY').value, `docs/caf${String.fromCharCode(0xe9)}-registry.md`);
+});
+
+test('DEC-72 (sh): an export line the sh reader leaves as a stray marker refuses ID_PATTERN by rule 2', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const decl = "export ID_PATTERN='QZX-[0-9]+'  # [B] the task-id shape";
+  const top = makeInstall(tpl, { edit: { 'templates/harness-guard.sh': (t) => once(t, t.split('\n').find((l) => l.startsWith('ID_PATTERN=')), decl) } });
+  const [line] = lineAt(top, HG, 'export ID_PATTERN=');
+  const p = await plan(top);
+  const t = await v12Count(tpl, 'templates/harness-guard.sh', 'ID_PATTERN');
+  console.log(`    sh ID_PATTERN: ${JSON.stringify(tokenOf(p))}`);
+  assert.deepStrictEqual(tokenOf(p), [['ID_PATTERN', `named 1 times, the template ${t}, in no entry migrate reads`]]);
+  assert.strictEqual(find(p.carried, 'harness-guard', 'ID_PATTERN'), undefined);
+  assert.deepStrictEqual(blockFor(p, 'harness-guard.ID_PATTERN'), [`bind harness-guard.ID_PATTERN by hand in .agents/harness.json: the install's code was ${decl} at ${HG}:${line} (refused by token)`]);
+});
+
+test('DEC-72, DEC-73 pins: an owner comment naming REGISTRY fails closed; with no V the baseline is the busiest version, at least 1', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { loadHistory } = await load('history.mjs');
+  const t = await v12Count(tpl, SR_T, 'REGISTRY');
+  const see = srLine('export const MAX_BYTES = ', inBlock('// see REGISTRY', 'export const MAX_BYTES = 4000;'));
+  const withV = await plan(makeInstall(tpl, { edit: see }));
+  assert.deepStrictEqual(tokenOf(withV), [['REGISTRY', `named ${t + 1} times, the template ${t}`]], 'rule 4a with V');
+  assert.strictEqual(blockFor(withV, 'session-resume.REGISTRY').length, 1);
+
+  // no V: a wrong templateSha256 and a mechanism edit, so neither the manifest nor the masked text finds a version
+  const noV = { templateSha: { [SR_T]: '0'.repeat(64) } };
+  const fix = (t0) => `${t0}// a local fix\n`;
+  const counts = Object.values(loadHistory().templates[SR_T]).map((e) => e.counts.REGISTRY || 0);
+  const tmax = Math.max(1, ...counts);
+  assert.ok(tmax >= 2, `the busiest version names REGISTRY ${tmax} times`);
+  const plain = await plan(makeInstall(tpl, { ...noV, edit: { [SR_T]: fix } }));
+  assert.deepStrictEqual([tokenOf(plain), plain.blocked], [[], []], 'named as often as the busiest version, and every other NAME once: nothing refused');
+  const more = await plan(makeInstall(tpl, { ...noV, edit: { [SR_T]: (t0) => fix(see[SR_T](t0)) } }));
+  console.log(`    no V, ${tmax + 1} mentions: ${JSON.stringify(tokenOf(more))}`);
+  assert.deepStrictEqual(tokenOf(more), [['REGISTRY', `named ${tmax + 1} times, the template ${tmax}`]]);
+  const h = JSON.parse(JSON.stringify(loadHistory()));
+  delete h.templates[SR_T];
+  const none = await plan(makeInstall(tpl, { ...noV, edit: { [SR_T]: fix } }), { history: h });
+  console.log(`    no history: ${JSON.stringify(tokenOf(none))}`);
+  assert.deepStrictEqual(tokenOf(none), [['REGISTRY', 'named 2 times, the template 1']]);
+});
+
+test('DEC-73: every [B] reader refusal names its rule in LOCALFIX and BLOCKED; harness-models lines carry no tag', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const fn = makeInstall(tpl, { edit: { [SR_T]: (t) => once(t, 'export const MAX_BYTES = 4000;', 'export const MAX_BYTES = () => 987654;') } });
+  const [fl, fsrc] = lineAt(fn, SR, 'export const MAX_BYTES = ');
+  const f = await plan(fn);
+  assert.deepStrictEqual(f.unparsed.map((u) => [u.name, u.rule]), [['MAX_BYTES', 'strictB']]);
+  assert.deepStrictEqual(f.blocked, [`bind session-resume.MAX_BYTES by hand in .agents/harness.json: the install's code was ${fsrc} at ${SR}:${fl} (refused by strictB)`]);
+  assert.ok((await planLines(fn, f)).includes(`MIGRATE bindings LOCALFIX ${SR} MAX_BYTES (holds a function; refused by strictB)`));
+
+  const joined = "function helper() { return 1 } export const REGISTRY = 'qzx/registry.md';";
+  const jt = makeInstall(tpl, { edit: srLine('export const REGISTRY = ', inBlock(joined)) });
+  const [jl] = lineAt(jt, SR, 'function helper() ');
+  const j = await plan(jt);
+  assert.deepStrictEqual(j.unparsed.map((u) => [u.name, u.rule]), [['REGISTRY', 'scanner']]);
+  assert.deepStrictEqual(j.blocked, [`bind session-resume.REGISTRY by hand in .agents/harness.json: the install's code was ${joined} at ${SR}:${jl} (refused by scanner)`]);
+  assert.ok((await planLines(jt, j)).includes(`MIGRATE bindings LOCALFIX ${SR} REGISTRY (joined to a function statement; refused by scanner)`));
+
+  const models = modelsInstall(tpl, '{ not json\n');
+  const m = await plan(models);
+  assert.deepStrictEqual(m.unparsed.map((u) => [u.path, 'rule' in u]), [['.agents/harness-models.json', false]]);
+  assert.deepStrictEqual(m.blocked, ["bind harness-models.hosts by hand in .agents/harness.json: the install's code was { not json at .agents/harness-models.json"]);
+  assert.ok(!(await planLines(models, m)).some((l) => l.includes('refused by')));
+
+  const decl = "export const delimiter = /;/, REGISTRY = 'docs/custom-registry.md';";
+  const top = makeInstall(tpl, { edit: srLine('export const REGISTRY = ', inBlock(decl)) });
+  const [line] = lineAt(top, SR, 'export const delimiter = ');
+  const nul = await plan(top, { existing: { schema: 1, registry: null } });
+  assert.deepStrictEqual(blockFor(nul, 'session-resume.REGISTRY'), [`bind session-resume.REGISTRY by hand in .agents/harness.json: the install's code was ${decl} at ${SR}:${line} (refused by token); registry in .agents/harness.json does not take effect`]);
+  assert.deepStrictEqual(nul.handBound, []);
+  const tokenLines = (await planLines(top, await plan(top))).filter((l) => l.startsWith('MIGRATE bindings LOCALFIX ') && l.includes('refused by token'));
+  assert.strictEqual(tokenLines.length, 1, 'a dry run counts its token refusals by LOCALFIX line');
+});
+
+test('DEC-74: with no V, v14\'s own b() self-argument goes uncounted; a nested self-reference still counts', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const v14 = fs.readFileSync(path.join(SKILL, SR_T), 'utf8');
+  const mainLine = v14.split('\n').find((l) => l.startsWith('export const MAIN = '));
+  assert.ok(mainLine.startsWith("export const MAIN = b('session-resume', 'MAIN', 'main');"), mainLine);
+  // v14's own text in a v12 install with a wrong templateSha256: no V, and every history version names MAIN once
+  const noV = (text) => makeInstall(tpl, { templateSha: { [SR_T]: '0'.repeat(64) }, edit: { [SR_T]: () => text } });
+  const { loadHistory } = await load('history.mjs');
+  assert.strictEqual(Math.max(1, ...Object.values(loadHistory().templates[SR_T]).map((e) => e.counts.MAIN || 0)), 1, 't(MAIN) = 1');
+
+  const plain = await plan(noV(v14));
+  assert.deepStrictEqual([tokenOf(plain), plain.blocked], [[], []], 'the plain v14 line carries MAIN');
+  assert.strictEqual(plain.unparsed.find((u) => u.name === 'MAIN'), undefined);
+
+  const nested = "export const MAIN = b('session-resume', 'MAIN', b('session-resume', 'MAIN', 'main'));";
+  const top = noV(v14.replace(mainLine, () => `${nested} // [B] the mainline branch`));
+  const [line] = lineAt(top, SR, 'export const MAIN = ');
+  const p = await plan(top);
+  const main = p.unparsed.find((u) => u.name === 'MAIN');
+  console.log(`    DEC-74 nested: ${JSON.stringify(main && [main.error, main.rule])}`);
+  assert.deepStrictEqual([main.error, main.rule, main.line, main.read], ['named 2 times, the template 1', 'token', line, true]);
+  assert.deepStrictEqual(blockFor(p, 'session-resume.MAIN'), [`bind session-resume.MAIN by hand in .agents/harness.json: the install's code was ${nested} // [B] the mainline branch at ${SR}:${line} (refused by token)`]);
+});
+
+test('DEC-74 (B-6, B-7): only the real b() call heading N\'s own value goes uncounted', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const v14 = fs.readFileSync(path.join(SKILL, SR_T), 'utf8');
+  const mainLine = v14.split('\n').find((l) => l.startsWith('export const MAIN = '));
+  const noV = (text) => makeInstall(tpl, { templateSha: { [SR_T]: '0'.repeat(64) }, edit: { [SR_T]: () => text } });
+  const { loadHistory } = await load('history.mjs');
+  assert.strictEqual(Math.max(1, ...Object.values(loadHistory().templates[SR_T]).map((e) => e.counts.MAIN || 0)), 1, 't(MAIN) = 1');
+  // each shape replaces v14's MAIN line with a trailing marker, or (block) inside a block region
+  const shape = async (decl, block = false) => {
+    const text = block ? `// ---- [B] mainline bindings\n${decl}\n// ---- end [B]` : `${decl} // [B] the mainline branch`;
+    const top = noV(v14.replace(mainLine, () => text));
+    const [line] = lineAt(top, SR, block ? "export const MAIN = 'main'; /*" : 'export const MAIN = ');
+    return { p: await plan(top), line };
+  };
+  // B-6: a later declaration, a comment or a string that holds the self-call is no exemption; the comment shape
+  // ends in no `;` before a trailing marker, so it sits in a block region
+  for (const [decl, region] of [
+    ["export const MAIN = 'main'; const LOCAL_MAIN = b('session-resume', 'MAIN', 'trunk');", false],
+    ["export const MAIN = 'main'; /* next release: b('session-resume', 'MAIN', 'trunk') */", true],
+    ["export const MAIN = \"b('session-resume', 'MAIN', 'trunk')\";", false],
+  ]) {
+    const { p, line } = await shape(decl, region);
+    const main = p.unparsed.find((u) => u.name === 'MAIN');
+    console.log(`    refused ${decl}: ${JSON.stringify(main && [main.error, main.rule])}`);
+    assert.deepStrictEqual(main && [main.error, main.rule, main.line], ['named 2 times, the template 1', 'token', line], decl);
+    const block = blockFor(p, 'session-resume.MAIN');
+    assert.strictEqual(block.length, 1, decl);
+    assert.ok(block[0].endsWith(' (refused by token)'), block[0]);
+  }
+  // B-7 and controls: whitespace and comments between the tokens, a multi-line call, a parenthesized call
+  for (const decl of [
+    "export const MAIN = b ('session-resume', 'MAIN', 'main');",
+    "export const MAIN = b(/* owner */ 'session-resume', /* owner */ 'MAIN' , 'main');",
+    "export const MAIN = b(\n  'session-resume',\n  'MAIN',\n  'main'\n);",
+    "export const MAIN = (b('session-resume', 'MAIN', 'main'));",
+  ]) {
+    const { p } = await shape(decl);
+    console.log(`    carried ${JSON.stringify(decl)}: ${JSON.stringify(tokenOf(p))}`);
+    assert.deepStrictEqual(tokenOf(p).filter(([n]) => n === 'MAIN'), [], decl);
+    assert.deepStrictEqual(p.blocked, [], decl);
+    assert.strictEqual(p.unparsed.find((u) => u.name === 'MAIN'), undefined, decl);
+  }
+});
+
+test('P3: formatPlan escapes a line break in a grant path, so a direct caller gets one physical line', async () => {
+  const { formatPlan } = await load('report.mjs');
+  const BS = String.fromCharCode(92);
+  const raw = new RegExp(`[${[0x0d, 0x0a, 0x2028, 0x2029, 0x85].map((c) => String.fromCharCode(c)).join('')}]`);
+  for (const [code, text] of [[0x0d, 'r'], [0x2028, 'u2028']]) {
+    const file = `docs/owner${String.fromCharCode(code)}.md`;
+    const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: {}, files: { grants: [{ file, line: 4, action: 'REWRITE' }] } });
+    assert.deepStrictEqual(r.lines.filter((l) => raw.test(l)), [], text);
+    assert.ok(r.lines.includes(`MIGRATE grants REWRITE docs/owner${BS}${text}.md:4`), r.lines.join('\n'));
+  }
 });

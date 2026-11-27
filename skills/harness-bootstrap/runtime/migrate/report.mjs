@@ -1,11 +1,11 @@
 // harness-bootstrap migrate: the dry-run report (C6). It turns the bindings plan (bindings-plan.mjs) and the
-// files plan (files-plan.mjs, null until built) into `MIGRATE <step> OK|DIFF|FAIL ...` lines, then
+// files plan (files-plan.mjs, null until built) into `MIGRATE <step> OK|DIFF|FAIL|CARRY|LOCALFIX ...` lines, then
 // `MIGRATE READY` or `MIGRATE BLOCKED <reason>`. Plain data in, plain data out: nothing here reads,
 // writes or spawns.
+import { oneLine as one } from './bindings-plan.mjs';
 import { dropLine } from './files-plan.mjs';
 
-// One line of text: a newline inside a value reads as \n.
-const one = (s) => String(s).replace(/\r?\n/g, '\\n');
+// One line of text is oneLine: a line break or control character inside a value reads as its escape.
 const json = (v) => one(JSON.stringify(v));
 const at = (path, line) => (line ? `${path}:${line}` : path);
 const list = (v) => (Array.isArray(v) ? v : []);
@@ -43,16 +43,23 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
     if (c.aliasSplit) diff('bindings', `${c.module}.${c.name} alias split: ${c.aliasSplit.field} takes ${json(c.aliasSplit.value)}, this value ${json(c.value)} goes to ${c.field}`);
   }
   for (const k of list(b.keptExisting)) diff('bindings', `${k.module}.${k.name} kept existing ${k.field} ${json(k.existing)}, the old install had ${json(k.value)}`);
-  for (const x of list(b.functions)) diff('bindings', `${x.module}.${x.name} function`);
   for (const x of list(b.conflicts)) {
     if (x.resolved) diff('bindings', `${x.module}.${x.name} conflict resolved by ${x.resolved}: ${x.values.map((v) => at(v.path, v.line)).join(', ')}`);
   }
+  // DEC-66, DEC-67: a refused [B] binding is a local fix, never a DIFF line and never a blocker here
+  const localfix = (what) => lines.push(`MIGRATE bindings LOCALFIX ${one(what)}`);
   for (const u of list(b.unparsed)) {
-    if (u.resolved) diff('bindings', `${u.key || `${u.module}.${u.name}`} unparsed at ${at(u.path, u.line)}, resolved by ${u.resolved}`);
+    if (u.name === null || u.name === undefined) continue; // a whole-file throw: its blocker says it
+    const unread = u.resolved === 'unread' ? `; v14 does not read ${u.module}.${u.name}` : '';
+    // DEC-73: a [B] reader's refusal names its rule (token, scanner, strictB)
+    const rule = u.rule ? `; refused by ${u.rule}` : '';
+    localfix(`${u.path} ${u.name} (${u.error}${unread}${rule})`);
+    if (u.resolved === 'existing') diff('bindings', `${u.key || `${u.module}.${u.name}`} unparsed at ${at(u.path, u.line)}, resolved by existing`);
   }
+  for (const x of list(b.localLines)) localfix(`${x.path} line ${x.line} (${x.why})`);
   for (const x of list(b.unknownTemplates)) diff('bindings', `${x.path} unknown template ${x.template}: compared with the runtime default only`);
   for (const x of list(b.retired)) {
-    const names = [...Object.keys(x.values || {}), ...list(x.functions)];
+    const names = Object.keys(x.values || {});
     diff('bindings', `${x.path} template ${x.template} retired, nothing carried${names.length ? `: ${names.join(', ')}` : ''}`);
   }
   for (const x of list(b.retiredNames)) diff('bindings', `${x.module}.${x.name} retired from ${x.template}, not carried: ${json(x.value)}`);
@@ -85,14 +92,15 @@ export function formatPlan({ manifest, bindings, files, harnessJson = null }) {
     for (const d of list(f.deletedTests)) lines.push(`MIGRATE files DELETE ${one(d.path)} (tests a deleted copy ${one(d.copy)})`);
     for (const h of list(f.ownHooks)) {
       const runs = h.stubCall ? `, runs ${h.stubCall.split(' ')[0]}` : '';
-      if (h.movesTo) lines.push(`MIGRATE hooks OK ${h.name} moves ${h.path} -> ${h.movesTo}`);
+      // DEC-53: a move to .githooks/<name>.local and a carry from the git dir's hooks alike (CARRY counts as OK)
+      if (h.movesTo) lines.push(`MIGRATE hooks CARRY ${h.name} ${h.path} -> ${h.movesTo}`);
       else if (h.replacesCopy) lines.push(`MIGRATE hooks OK ${h.name} replaces ${h.path} (a harness copy)${runs}`);
       else lines.push(`MIGRATE hooks OK ${h.name} ${h.create ? 'creates' : 'stays at'} ${h.path}${runs}`);
       for (const t of list(h.fullSuite)) lines.push(`MIGRATE hooks OK ${h.name} full suite at line ${t.line}: ${one(t.cmd)}`);
     }
     const s = f.settings || {};
     lines.push(`MIGRATE settings OK remove ${list(s.remove).length} keep ${list(s.keep).length}`);
-    for (const g of list(f.grants)) lines.push(`MIGRATE grants ${g.action === 'REWRITE' ? 'REWRITE' : 'KEEP'} ${g.file}:${g.line}`);
+    for (const g of list(f.grants)) lines.push(one(`MIGRATE grants ${g.action === 'REWRITE' ? 'REWRITE' : 'KEEP'} ${g.file}:${g.line}`));
     const gi = f.gitignore || {};
     lines.push(gi.hasDaily ? 'MIGRATE gitignore OK present' : 'MIGRATE gitignore OK add .agents/harness/daily/');
     // a files plan from before the upstream notes field has no line for it

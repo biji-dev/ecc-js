@@ -20,6 +20,9 @@ const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
 const RUNTIME = path.join(SKILL, 'runtime');
 const HARNESS = path.join(RUNTIME, 'harness.mjs');
 const load = (rel) => import(pathToFileURL(path.join(SKILL, rel)).href);
+// each apply check and the runtime command it runs; a command file still NOT BUILT here gives the not-built SKIP
+const CHECK_COMMANDS = [['replay', 'replay'], ['matrix', 'guard'], ['tests', 'tests']];
+const notBuilt = (command) => fs.readFileSync(path.join(RUNTIME, 'commands', `${command}.mjs`), 'utf8').includes('NOT BUILT');
 
 // git reads no user or system config, and finds no repository above a temp dir.
 const TMP = fs.realpathSync(os.tmpdir());
@@ -193,10 +196,13 @@ async function main() {
 
   console.log('\nharness migrate: the CLI');
 
-  await test('usage: no mode, two modes, an unknown flag, --accept with no value -> exit 2, usage on stderr', async () => {
+  await test('usage: no mode, two modes, an unknown flag, --accept with no value or given twice -> exit 2, usage on stderr', async () => {
     const H = await makeHome('usage', { host: false });
     const cwd = tmpDir('usage-cwd');
-    for (const args of [[], ['--json'], ['--dry-run', '--apply'], ['--check', '--dry-run', '--apply'], ['--dry-run', '--bogus'], ['--dry-run', '--accept'], ['--dry-run', 'extra']]) {
+    for (const args of [
+      [], ['--json'], ['--dry-run', '--apply'], ['--check', '--dry-run', '--apply'], ['--dry-run', '--bogus'], ['--dry-run', '--accept'], ['--dry-run', 'extra'],
+      ['--dry-run', '--accept', 'a.json', '--accept', 'b.json'], ['--dry-run', '--accept=a.json', '--accept', 'a.json'],
+    ]) {
       const r = await migrate(H, cwd, args);
       assert.strictEqual(r.status, 2, `${args.join(' ')}: exit ${r.status}\n${r.stdout}${r.stderr}`);
       assert.strictEqual(r.stdout, '', args.join(' '));
@@ -208,6 +214,87 @@ async function main() {
     assert.ok(help.stdout.startsWith('usage: harness migrate'), help.stdout);
     assert.deepStrictEqual(fs.readdirSync(cwd), []);
     assert.ok(!fs.existsSync(H.hh), 'a usage error wrote under HARNESS_HOME');
+  });
+
+  await test('--accept that is not a regular file (the old key form, a directory, a missing path) -> exit 2 in every mode, before anything runs', async () => {
+    const H = await makeHome('accept-nofile', { host: false });
+    const cwd = tmpDir('accept-nofile-cwd');
+    fs.mkdirSync(path.join(cwd, 'adir'));
+    for (const mode of ['--dry-run', '--apply', '--check']) {
+      for (const [args, value] of [
+        [['--accept', 'session-resume.REGISTRY'], 'session-resume.REGISTRY'],
+        [['--accept=adir'], 'adir'],
+        [['--accept', 'gone/accept.json'], 'gone/accept.json'],
+      ]) {
+        const r = await migrate(H, cwd, [mode, ...args]);
+        assert.strictEqual(r.status, 2, `${mode} ${args.join(' ')}: exit ${r.status}\n${r.stdout}${r.stderr}`);
+        assert.strictEqual(r.stdout, '', `${mode} ${args.join(' ')}`);
+        assert.strictEqual(r.stderr, `harness migrate: --accept ${value}: not a file\n`, `${mode} ${args.join(' ')}`);
+      }
+    }
+    assert.deepStrictEqual(fs.readdirSync(cwd), ['adir']);
+    assert.ok(!fs.existsSync(H.hh), 'an --accept error wrote under HARNESS_HOME');
+  });
+
+  await test('P3: an argv value with a line break reaches stderr as its escape: not a file, ambiguous, unknown flag -> exit 2 in every mode', async () => {
+    const H = await makeHome('argv-breaks', { host: false });
+    const cwd = tmpDir('argv-breaks-cwd');
+    const BS = String.fromCharCode(92);
+    const ch = (code) => String.fromCharCode(code);
+    const raw = [0x0d, 0x2028, 0x2029, 0x85].map(ch);
+    const usageLine = '\nusage: harness migrate --dry-run|--apply|--check [--json] [--accept <file>]\n';
+    for (const mode of ['--dry-run', '--apply', '--check']) {
+      const nofile = await migrate(H, cwd, [mode, '--accept', `absent${ch(0x0d)}file.json`]);
+      const ambiguous = await migrate(H, cwd, [mode, '--accept', `-absent${ch(0x2028)}file.json`]);
+      const unknown = await migrate(H, cwd, [mode, `--absent${ch(0x85)}flag`]);
+      for (const [what, r] of [['not a file', nofile], ['ambiguous', ambiguous], ['unknown', unknown]]) {
+        assert.strictEqual(r.status, 2, `${mode} ${what}: exit ${r.status}\n${r.stdout}${r.stderr}`);
+        assert.strictEqual(r.stdout, '', `${mode} ${what}`);
+        for (const l of r.stderr.split('\n')) assert.ok(!raw.some((c) => l.includes(c)), `${mode} ${what}: a raw break in ${JSON.stringify(l)}`);
+      }
+      assert.strictEqual(nofile.stderr, `harness migrate: --accept absent${BS}rfile.json: not a file\n`, mode);
+      assert.ok(ambiguous.stderr.split('\n')[0].includes(`-absent${BS}u2028file.json`), `${mode}: ${JSON.stringify(ambiguous.stderr)}`);
+      assert.ok(unknown.stderr.split('\n')[0].includes(`--absent${BS}u0085flag`), `${mode}: ${JSON.stringify(unknown.stderr)}`);
+      assert.ok(unknown.stderr.endsWith(usageLine), `${mode}: ${JSON.stringify(unknown.stderr)}`);
+    }
+    assert.deepStrictEqual(fs.readdirSync(cwd), []);
+    assert.ok(!fs.existsSync(H.hh), 'an argv error wrote under HARNESS_HOME');
+  });
+
+  await test('--accept <file> at --dry-run and --check: one more line before the last, MIGRATE accept SKIP replay runs only at --apply, the same exit', async () => {
+    const H6 = await makeHome('accept-dry');
+    const t = buildInstall('accept-dry');
+    const file = path.join(tmpDir('accept-dry-file'), 'accept.json');
+    put(path.dirname(file), 'accept.json', { schema: 1, release: 'v12', core: 'a'.repeat(64), diffs: [], why: 'reviewed' });
+    const skip = 'MIGRATE accept SKIP replay runs only at --apply';
+    for (const mode of ['--dry-run', '--check']) {
+      const plain = await migrate(H6, t, [mode]);
+      const withFile = await migrate(H6, t, [mode, '--accept', file]);
+      const want = linesOf(plain.stdout);
+      assert.strictEqual(withFile.status, plain.status, `${mode}: ${withFile.stdout}${withFile.stderr}`);
+      assert.deepStrictEqual(linesOf(withFile.stdout), [...want.slice(0, -1), skip, ...want.slice(-1)], mode);
+    }
+    // a blocked dry run too: the line goes before the BLOCKED line
+    const H7 = await makeHome('accept-dry-blocked');
+    const b = buildInstall('accept-dry-blocked', { steps: 'process.cwd()' });
+    const plain = await migrate(H7, b, ['--dry-run']);
+    const withFile = await migrate(H7, b, ['--dry-run', `--accept=${file}`]);
+    assert.deepStrictEqual([plain.status, withFile.status], [1, 1], withFile.stdout);
+    const want = linesOf(plain.stdout);
+    assert.deepStrictEqual(linesOf(withFile.stdout), [...want.slice(0, -1), skip, ...want.slice(-1)]);
+  });
+
+  await test('--accept=<file> relative to a subdirectory reaches the apply as an absolute path: replay reads it (not in force here), nothing copied', async () => {
+    const H8 = await makeHome('accept-abs');
+    const t = buildInstall('accept-abs');
+    put(t, 'sub/accept.json', { schema: 1, release: 'v12', core: 'a'.repeat(64), diffs: [], why: 'reviewed' });
+    const r = await run(process.execPath, [HARNESS, 'migrate', '--apply', '--accept=accept.json'], { cwd: path.join(t, 'sub'), env: cliEnv(H8.home, H8.hh) });
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    const out = linesOf(r.stdout);
+    assert.strictEqual(out[out.length - 1], 'MIGRATE READY', r.stdout);
+    // a relative path would reach replay (run at the repository top) as <top>/accept.json: unreadable
+    if (!notBuilt('replay')) assert.ok(out.includes('MIGRATE accept SKIP not in force (core differs from the accepted one)'), r.stdout);
+    assert.strictEqual(exists(t, '.agents/harness/migrate-accept.json'), false);
   });
 
   await test('outside a git repository: MIGRATE BLOCKED not inside a git repository, exit 1', async () => {
@@ -283,12 +370,13 @@ async function main() {
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     assert.ok(r.stdout.endsWith('}\n') && linesOf(r.stdout).length === 1, r.stdout);
     const obj = JSON.parse(r.stdout);
-    assert.deepStrictEqual(Object.keys(obj), ['mode', 'code', 'ready', 'lines', 'snapshotDir']);
+    assert.deepStrictEqual(Object.keys(obj), ['mode', 'code', 'ready', 'lines', 'snapshotDir', 'checks']);
+    assert.deepStrictEqual(obj.checks, []);
     assert.deepStrictEqual([obj.mode, obj.code, obj.ready, obj.snapshotDir], ['dry-run', 0, true, null]);
     assert.deepStrictEqual(obj.lines, dryLines);
   });
 
-  await test('--apply: exit 0, harness.json valid, manifest gone, real stubs, three SKIP checks, checklist, registered, READY', async () => {
+  await test('--apply: exit 0, harness.json valid, manifest gone, real stubs, three checks OK or SKIP, checklist, registered, READY', async () => {
     const r = await migrate(H, top, ['--apply']);
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
     const out = linesOf(r.stdout);
@@ -306,9 +394,12 @@ async function main() {
     assert.strictEqual(exists(top, 'scripts/build.sh'), true);
     for (const n of ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push']) assert.ok(exists(top, `.githooks/${n}`), n);
     assert.ok(allOk(stubsState({ top })), JSON.stringify(stubsState({ top })));
-    assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), '.githooks');
-    const skips = out.filter((l) => /^MIGRATE (replay|matrix|tests) .*SKIP not built in this runtime$/.test(l));
-    assert.deepStrictEqual(skips.map((l) => l.split(' ')[1]), ['replay', 'matrix', 'tests'], r.stdout);
+    assert.strictEqual(git(top, ['config', '--get', 'core.hooksPath']).trim(), path.join(fs.realpathSync(top), '.githooks'));
+    for (const [name, command] of CHECK_COMMANDS) {
+      const line = out.find((l) => l.startsWith(`MIGRATE ${name} `));
+      if (notBuilt(command)) assert.strictEqual(line, `MIGRATE ${name} SKIP not built in this runtime`, r.stdout);
+      else assert.match(line || '', new RegExp(`^MIGRATE ${name} (OK|SKIP) \\S`), r.stdout);
+    }
     assert.ok(out.some((l) => l.startsWith('MIGRATE checklist ')), r.stdout);
     const snap = out.find((l) => l.startsWith('MIGRATE snapshot OK '));
     assert.ok(snap && snap.startsWith(`MIGRATE snapshot OK ${path.join(H.hh, 'migrate', 'shop')}${path.sep}`), snap);
@@ -324,8 +415,32 @@ async function main() {
     assert.deepStrictEqual(walk(top), tree);
     assert.strictEqual(git(top, ['status', '--porcelain']), status);
     const j = await migrate(H, top, ['--apply', '--json']);
-    assert.deepStrictEqual(JSON.parse(j.stdout), { mode: 'apply', code: 0, ready: true, lines: ['MIGRATE register OK', 'MIGRATE READY nothing to do'], snapshotDir: null });
+    assert.deepStrictEqual(JSON.parse(j.stdout), { mode: 'apply', code: 0, ready: true, lines: ['MIGRATE register OK', 'MIGRATE READY nothing to do'], snapshotDir: null, checks: [] });
     assert.strictEqual(read(H.hh, 'repos.json'), repos);
+  });
+
+  await test('--apply --json: the checks carry each check child\'s whole output, in run order', async () => {
+    const HJ = await makeHome('json');
+    const topJ = buildInstall('json');
+    const r = await migrate(HJ, topJ, ['--apply', '--json']);
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    assert.ok(r.stdout.endsWith('}\n') && linesOf(r.stdout).length === 1, r.stdout);
+    const obj = JSON.parse(r.stdout);
+    assert.deepStrictEqual(Object.keys(obj), ['mode', 'code', 'ready', 'lines', 'snapshotDir', 'checks']);
+    assert.strictEqual(obj.code, 0);
+    assert.deepStrictEqual(obj.checks.map((c) => c.name), ['replay', 'matrix', 'tests'], r.stdout);
+    const commandOf = Object.fromEntries(CHECK_COMMANDS);
+    for (const c of obj.checks) {
+      assert.deepStrictEqual(Object.keys(c), ['name', 'status', 'code', 'signal', 'stopped', 'stdout', 'stderr']);
+      const line = obj.lines.find((l) => l.startsWith(`MIGRATE ${c.name} `));
+      assert.ok(line, `no MIGRATE ${c.name} line: ${r.stdout}`);
+      assert.strictEqual(c.status, line.split(' ')[2], line);
+      if (notBuilt(commandOf[c.name])) {
+        assert.strictEqual(c.code, 3, JSON.stringify(c));
+        assert.strictEqual(c.stdout, '', JSON.stringify(c));
+        assert.ok(c.stderr.includes('NOT BUILT'), JSON.stringify(c));
+      }
+    }
   });
 
   await test('DEC-36: a fresh install (harness.json, no old harness): --dry-run says ADD and writes nothing, --apply writes the stubs and registers; homed elsewhere SKIP; a schema 1 registry blocks', async () => {
@@ -388,23 +503,26 @@ async function main() {
     assert.ok(read(top, '.githooks/pre-commit').includes("MAINLINE='trunk'"));
   });
 
-  await test('an unparsed value blocks; --accept <key> from the FAIL line lets the dry run end READY', async () => {
+  await test('an unparsed value blocks; its binding in .agents/harness.json (DEC-65) lets the dry run end READY', async () => {
     const H2 = await makeHome('accept');
     const t = buildInstall('accept', { steps: 'process.cwd()' });
     const r = await migrate(H2, t, ['--dry-run']);
     assert.strictEqual(r.status, 1, r.stdout + r.stderr);
     const out = linesOf(r.stdout);
-    assert.match(out[out.length - 1], /^MIGRATE BLOCKED unparsed /);
-    const fail = out.find((l) => l.startsWith('MIGRATE bindings FAIL unparsed '));
+    assert.match(out[out.length - 1], /^MIGRATE BLOCKED bind unit-step-core\.STEPS_DIR by hand in \.agents\/harness\.json: the install's code was /);
+    const fail = out.find((l) => l.startsWith('MIGRATE bindings FAIL bind unit-step-core.STEPS_DIR by hand in '));
     assert.ok(fail, r.stdout);
     const key = fail.split(' ')[4];
     assert.strictEqual(key, 'unit-step-core.STEPS_DIR');
-    const ok = await migrate(H2, t, ['--dry-run', '--accept', `other.NAME,${key}`]);
+    // the key form is gone: --accept names a file now
+    const old = await migrate(H2, t, ['--dry-run', '--accept', key]);
+    assert.deepStrictEqual([old.status, old.stderr], [2, `harness migrate: --accept ${key}: not a file\n`], old.stdout);
+    put(t, '.agents/harness.json', { schema: 1, project: 'shop', home: 'mac', runtime: 'current', dirs: { steps: 'ledger/steps' } });
+    commit(t, 'bind STEPS_DIR');
+    const ok = await migrate(H2, t, ['--dry-run']);
     assert.strictEqual(ok.status, 0, ok.stdout + ok.stderr);
     assert.strictEqual(last(ok.stdout), 'MIGRATE READY');
-    assert.ok(linesOf(ok.stdout).some((l) => l.startsWith(`MIGRATE bindings DIFF ${key} unparsed at `) && l.endsWith('resolved by accept')), ok.stdout);
-    const eq = await migrate(H2, t, ['--dry-run', `--accept=${key}`]);
-    assert.strictEqual(eq.status, 0, eq.stdout + eq.stderr);
+    assert.ok(linesOf(ok.stdout).some((l) => l.startsWith(`MIGRATE bindings DIFF ${key} unparsed at `) && l.endsWith('resolved by existing')), ok.stdout);
   });
 
   await test('--apply with an uncommitted tracked change: BLOCKED, nothing written', async () => {
@@ -515,6 +633,41 @@ async function main() {
     const j = await migrate(H, top, ['--check', '--json']);
     const obj = JSON.parse(j.stdout);
     assert.deepStrictEqual([obj.mode, obj.code, obj.snapshotDir], ['check', j.status, null]);
+  });
+
+  await test('fx4a2 r3 (B-4) pin: paths holding CR and U+2028 print as escapes in every mode, plain and --json; no line holds a raw break', async () => {
+    const { loadHistory, grantsPresentIn } = await load('runtime/migrate/history.mjs');
+    const grant = grantsPresentIn(loadHistory(), 10, 13)[0].replace(/ \. /g, ` ${String.fromCharCode(0xb7)} `);
+    const ESC = String.fromCharCode(92);
+    const BREAKS = [0x0d, 0x2028, 0x2029, 0x85].map((c) => String.fromCharCode(c));
+    const escapes = [`${ESC}r`, `${ESC}u2028`];
+    // a merge block with a v12 standing grant (dry run and apply print its path), and a copy left out of the
+    // manifest (--check prints its path), each at a path holding CR and at one holding U+2028
+    const install = (tag) => {
+      const t = buildInstall(tag);
+      const m = JSON.parse(read(t, '.agents/harness-manifest.json'));
+      for (const c of [0x0d, 0x2028].map((x) => String.fromCharCode(x))) {
+        m.entries.push({ path: `docs/owner${c}.md`, block: 'merge', kind: 'reviewed' });
+        put(t, `docs/owner${c}.md`, lines('# notes', '', '<!-- harness:begin merge -->', grant, '<!-- harness:end merge -->'));
+        put(t, `scripts/left${c}.mjs`, lines('// harness-bootstrap copy (generated), not in the manifest', 'export const y = 1;'));
+      }
+      put(t, '.agents/harness-manifest.json', m);
+      commit(t, 'owner paths');
+      return t;
+    };
+    for (const json of [false, true]) {
+      const HP = await makeHome(json ? 'pin-json' : 'pin-plain');
+      const t = install(json ? 'pin-json' : 'pin-plain');
+      for (const mode of ['--dry-run', '--apply', '--check']) {
+        const r = await migrate(HP, t, json ? [mode, '--json'] : [mode]);
+        const what = `${mode}${json ? ' --json' : ''}`;
+        if (mode !== '--check') assert.strictEqual(r.status, 0, `${what}: ${r.stdout}${r.stderr}`);
+        const ls = json ? JSON.parse(r.stdout).lines : r.stdout.split('\n');
+        const raw = json ? [...BREAKS, String.fromCharCode(0x0a)] : BREAKS;
+        for (const l of ls) assert.ok(!raw.some((c) => l.includes(c)), `${what}: a raw break in ${JSON.stringify(l)}`);
+        assert.ok(ls.some((l) => escapes.some((e) => l.includes(e))), `${what}: no escaped path\n${ls.join('\n')}`);
+      }
+    }
   });
 
   console.log(`\nPassed: ${passed}`);

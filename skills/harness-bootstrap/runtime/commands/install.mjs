@@ -66,7 +66,6 @@ export async function run(argv, ctx) {
     skillDir,
     agentsDir: agentsDirOf(skillDir),
     hostFlag: values.host,
-    node: process.execPath,
     pluginVersion: pluginVersionOf(skillDir),
     sha: shaOf(skillDir),
     from: skillDir,

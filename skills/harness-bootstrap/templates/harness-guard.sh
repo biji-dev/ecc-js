@@ -10,7 +10,9 @@
 # Every commit and merge onto MAINLINE must also pass the landing check: the tree being committed
 # goes to the mainline's committed scripts/review-gate.mjs --landing, never a branch's copy, and
 # each critical path in it must be content a cross-family review read. It reads the result, not
-# branch names, so an auto-merge, a resolution or a squash is checked too; no node refuses.
+# branch names, so an auto-merge, a resolution or a squash is checked too; no node refuses. With no
+# committed gate at the base, a v14 repository (.agents/harness.json at the base) runs the host
+# runtime's gate, which reads the base commit's bindings; a copy (RUNTIME_DIR empty) passes as before.
 # Install the same file as .githooks/reference-transaction too (husky: .husky/reference-transaction
 # running it with "$@"): then every move of the MAINLINE ref, a fast-forward, reset, update-ref,
 # branch -f, fetch into it, pull or rebase, passes the same landing check before the ref moves.
@@ -25,6 +27,8 @@ ID_PATTERN='[A-Z][A-Z0-9]*(-[A-Z][A-Z0-9]*)*-[0-9]+[A-Za-z]?'  # [B] the task-id
 SCOPE="checkout"                           # [B] checkout = one lock per checkout (worktree), the default; repo = one lock for the whole clone
 MAINLINE="main"                            # [B] the branch lands merge into
 LABEL="harness guard"
+# The host runtime's directory: `harness git-hook` binds this line when it runs the guard; a copy keeps it empty.
+RUNTIME_DIR=""
 
 # every git read here and in the landing check sees the objects that land, not a replacement or a graft
 GIT_NO_REPLACE_OBJECTS=1
@@ -51,14 +55,24 @@ find_registry() {
   reg="$root/$REGISTRY"
 }
 
+# Does BASE have a review gate? A committed scripts/review-gate.mjs, or, when the host runtime runs
+# this guard (RUNTIME_DIR set), a v14 repository's .agents/harness.json. A copy reads the first only.
+has_gate() {
+  git cat-file -e "$1:scripts/review-gate.mjs" 2>/dev/null && return 0
+  [ -n "$RUNTIME_DIR" ] && git cat-file -e "$1:.agents/harness.json" 2>/dev/null
+}
+
 # The landing check: landing_check RESULT BASE WHAT [TIP...]. RESULT (a rev that peels to a tree)
 # goes to `review-gate.mjs --landing` with BASE, the mainline commit before it, as the base. The
 # copy that runs is BASE's, extracted from git into a temporary directory, never a working tree's:
 # during a merge the working tree holds the branch's copy, which could rebind what counts as
-# critical, and a ref can move while another branch is checked out. Each remote MAINLINE tip, and
+# critical, and a ref can move while another branch is checked out. With no committed gate at BASE
+# (a v14 repository, has_gate) the host runtime's gate runs in place and reads BASE's bindings from
+# --base. Each remote MAINLINE tip, and
 # each TIP the caller passes, is --trust (content the remote already holds; a remote-tracking ref
-# moved by hand is trusted too). Node runs with every NODE_* variable unset, so NODE_OPTIONS can load
-# no code before the gate, and it passes only on exit 0 with a `Landing: ... PASS — ` first line.
+# moved by hand is trusted too). Node runs with every NODE_* variable, HARNESS_BINDINGS and
+# HARNESS_BINDINGS_REF unset, so NODE_OPTIONS can load no code before the gate and no bindings file
+# beats the base's, and it passes only on exit 0 with a `Landing: ... PASS — ` first line.
 # No node refuses: a check that skips itself is no check. WHAT names the refusal: merge or move.
 land_dir=""
 land_clean() {
@@ -79,9 +93,16 @@ landing_check() {
   land_dir=$(mktemp -d 2>/dev/null) || land_refuse "the landing check could not make a temporary directory."
   trap 'land_clean' 0
   trap 'land_clean; exit 1' HUP INT TERM
-  if ! git archive --format=tar "$land_base" scripts/review-gate.mjs scripts/lib 2>"$land_dir/err" | tar -xf - -C "$land_dir" 2>/dev/null \
-    || [ ! -f "$land_dir/scripts/review-gate.mjs" ]; then
-    land_refuse "the landing check could not extract the mainline's committed scripts/review-gate.mjs: $(sed -n '1p' "$land_dir/err")."
+  if [ -z "$RUNTIME_DIR" ] || git cat-file -e "$land_base:scripts/review-gate.mjs" 2>/dev/null; then
+    if ! git archive --format=tar "$land_base" scripts/review-gate.mjs scripts/lib 2>"$land_dir/err" | tar -xf - -C "$land_dir" 2>/dev/null \
+      || [ ! -f "$land_dir/scripts/review-gate.mjs" ]; then
+      land_refuse "the landing check could not extract the mainline's committed scripts/review-gate.mjs: $(sed -n '1p' "$land_dir/err")."
+    fi
+    land_gate="$land_dir/scripts/review-gate.mjs"
+  else
+    land_gate="$RUNTIME_DIR/templates/scripts/review-gate.mjs"
+    [ -f "$land_gate" ] \
+      || land_refuse "the landing check found no review gate in the host runtime ($RUNTIME_DIR): run harness install."
   fi
   git for-each-ref --format='%(objectname)' "refs/remotes/*/$MAINLINE" >"$land_dir/tips" 2>/dev/null || :
   for c in "$@"; do printf '%s\n' "$c" >>"$land_dir/tips"; done
@@ -97,7 +118,8 @@ landing_check() {
   done <"$land_dir/tips"
   land_out=$(
     for v in $(env | sed -n 's/^\(NODE_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
-    cd "$top" && node "$land_dir/scripts/review-gate.mjs" "$@" 2>"$land_dir/err"
+    unset HARNESS_BINDINGS HARNESS_BINDINGS_REF
+    cd "$top" && node "$land_gate" "$@" 2>"$land_dir/err"
   )
   land_rc=$?
   land_msg=$(printf '%s\n' "$land_out" | sed -n '1p')
@@ -121,10 +143,18 @@ landing_check() {
 # state, and a transaction that holds no MAINLINE line, ends here with no git or node process. In
 # `prepared` a refusal aborts the update and the ref keeps its value, which still reads as the old
 # one; the stdin <old> is zeros for update-ref without an old value, so it is not used. Only reads
-# here: the command may hold the ref lock. A deletion, no move, a rewind to content MAINLINE held,
-# the owner's HARNESS_LANDING=owner, no registry and a bare repository with no working tree pass.
+# here: the command may hold the ref lock. MAINLINE is never rewound or deleted: a deletion (a rename
+# too) and any move to a commit that does not contain MAINLINE now (a reset, amend, rebase or another
+# line of history) refuse; no move passes; a creation and a fast-forward go to the landing check.
+# A deletion passes only as pack-refs' prune of the loose ref (git gc runs it), which keeps MAINLINE in
+# packed-refs: read in the common git dir, packed-refs holds exactly `<MAINLINE now> refs/heads/MAINLINE`,
+# no packed-refs.lock exists (a real deletion of a packed MAINLINE holds it while this hook runs), and the
+# loose ref's first line is MAINLINE now. A reftable repository never runs a prune transaction, and a
+# concurrent lock holder makes the prune refuse, which fails safe.
+# The owner's HARNESS_LANDING=owner and a bare repository with no working tree pass. With no registry a
+# deletion or a rewind still refuses; only the landing check is skipped.
 # The base is MAINLINE now, else (MAINLINE being created) the first remote MAINLINE tip; with
-# neither, or no committed review gate at the base, it passes, as the commit path does. A remote
+# neither, or no review gate at the base (has_gate), it passes, as the commit path does. A remote
 # MAINLINE line in the same transaction (`git fetch origin main:main` moves both) is trusted too, and
 # on git before 2.50, which moves the two in separate transactions, so is the new tip that FETCH_HEAD
 # names as a configured remote's MAINLINE. A
@@ -169,17 +199,45 @@ case "${1:-}" in
       cd "$top" && git rev-parse --absolute-git-dir 2>/dev/null
     ) || refuse "$rt_outside"
     [ -n "$rt_gd" ] && [ "$rt_gd" = "$rt_top_gd" ] || refuse "$rt_outside"
-    [ -f "$reg" ] || exit 0
-    case "$rt_new" in *[!0]*) ;; *) exit 0 ;; esac
     rt_cur=$(git rev-parse -q --verify "refs/heads/$MAINLINE" 2>/dev/null)
+    case "$rt_new" in
+      *[!0]*) ;;
+      *)
+        [ -n "$rt_cur" ] || exit 0
+        # a prune by pack-refs (gc runs it): the loose ref goes, packed-refs already holds it at the tip
+        rt_cd=$(git rev-parse --git-common-dir 2>/dev/null) || rt_cd=""
+        rt_common=""
+        if [ -n "$rt_cd" ]; then rt_common=$(cd "$rt_cd" 2>/dev/null && pwd -P); fi
+        if [ -n "$rt_common" ] && [ ! -e "$rt_common/packed-refs.lock" ] && [ ! -L "$rt_common/packed-refs.lock" ] \
+          && grep -Fqx -- "$rt_cur refs/heads/$MAINLINE" "$rt_common/packed-refs" 2>/dev/null \
+          && [ -f "$rt_common/refs/heads/$MAINLINE" ] \
+          && [ "$(sed -n '1p' "$rt_common/refs/heads/$MAINLINE" 2>/dev/null)" = "$rt_cur" ]; then
+          exit 0
+        fi
+        rt_hint=""
+        rt_tmp="$rt_common/logs/refs/.tmp-renamed-log"
+        if [ -n "$rt_common" ] && [ -f "$rt_tmp" ] && ! git rev-parse -q --verify HEAD >/dev/null 2>&1; then
+          rt_src=$(git symbolic-ref -q --short HEAD 2>/dev/null) || rt_src=""
+          rt_tip=$(tail -n 1 "$rt_tmp" 2>/dev/null | cut -d' ' -f2)
+          case "$rt_tip" in *[!0-9a-f]*|'') rt_tip="" ;; esac
+          if [ -n "$rt_src" ] && [ -n "$rt_tip" ]; then
+            rt_hint=" If this was git branch -m/-M onto $MAINLINE: git already removed $rt_src; git branch $rt_src $rt_tip restores it."
+          fi
+        fi
+        refuse "delete-mainline: this deletes $MAINLINE (at $(printf '%.12s' "$rt_cur")). $MAINLINE did not change. Only the owner deletes or renames $MAINLINE: ask the owner.$rt_hint"
+        ;;
+    esac
     [ "$rt_new" != "$rt_cur" ] || exit 0
-    if [ -n "$rt_cur" ] && git merge-base --is-ancestor "$rt_new" "$rt_cur" 2>/dev/null; then exit 0; fi
+    if [ -n "$rt_cur" ] && ! git merge-base --is-ancestor "$rt_cur" "$rt_new" 2>/dev/null; then
+      refuse "mainline-rewind: this move of $MAINLINE from $(printf '%.12s' "$rt_cur") to $(printf '%.12s' "$rt_new") drops commits $MAINLINE holds (a reset, amend, rebase or a move to another line of history). $MAINLINE did not move. Ask the owner to move it."
+    fi
+    [ -f "$reg" ] || exit 0
     rt_base=$rt_cur
     if [ -z "$rt_base" ]; then
       rt_base=$(git for-each-ref --count=1 --format='%(objectname)' "refs/remotes/*/$MAINLINE" 2>/dev/null)
     fi
     [ -n "$rt_base" ] || exit 0
-    git cat-file -e "$rt_base:scripts/review-gate.mjs" 2>/dev/null || exit 0
+    has_gate "$rt_base" || exit 0
     # git before 2.50 moves each fetched ref in its own transaction, MAINLINE first, so a
     # `git fetch origin main:main` brings no remote line here. That fetch has already written
     # FETCH_HEAD: a line there for the new tip, naming MAINLINE of a configured remote's URL
@@ -435,10 +493,11 @@ fi
 # GIT_REFLOG_ACTION, and never saw what an auto-merge or a conflict resolution wrote. It refuses
 # before git writes anything, so `git merge --abort` still works; the reference-transaction hook
 # checks the same commit again as a move of MAINLINE. It runs once the mainline has a committed
-# review gate. HARNESS_LANDING=owner, the owner's merge, skips it.
+# review gate, or is a v14 repository run by the host runtime (has_gate). HARNESS_LANDING=owner,
+# the owner's merge, skips it.
 if [ "$branch" = "$MAINLINE" ] && [ "${HARNESS_LANDING:-}" != owner ] \
   && git rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 \
-  && git cat-file -e 'HEAD:scripts/review-gate.mjs' 2>/dev/null; then
+  && has_gate HEAD; then
   land_head=$(git rev-parse -q --verify 'HEAD^{commit}')
   land_tree=$(git write-tree 2>&1) \
     || refuse "the landing check could not write the tree being committed: $(printf '%s\n' "$land_tree" | sed -n '1p'). Ask the owner to merge this."

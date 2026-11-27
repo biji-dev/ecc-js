@@ -16,11 +16,25 @@
  * unknown command (usage on stderr); 1 when the command throws (one line, `harness: <message>`).
  * Outside a repository and with no home it prints only what was asked for.
  */
+// Only node: modules are imported statically: ESM links every static import before this file's code runs,
+// so an older node would fail inside one of them before the major check below could say why.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { findTop, loadBindings } from './lib/bindings.mjs';
-import { COMMANDS, harnessHome, hostFile, skillRootFromUrl } from './lib/paths.mjs';
+
+// DEC-75: a node below v18 refuses here with one line and 127 (the git stubs read it as a missing runtime).
+// install (the remedy) and doctor (the diagnosis) still run. The 18 is doctor's MIN_NODE_MAJOR, written as
+// a literal because this file imports only node: modules statically. HARNESS_NODE_MAJOR, which an older
+// shim still exports, is not read.
+if (Number(process.versions.node.split('.')[0]) < 18 && !['install', 'doctor'].includes(process.argv[2])) {
+  try {
+    fs.writeSync(2, `harness: node ${process.execPath} is v${process.versions.node}, below v18; install node 18 or later\n`);
+  } catch { /* stderr is gone */ }
+  process.exit(127);
+}
+
+const { findTop, loadBindings } = await import('./lib/bindings.mjs');
+const { COMMANDS, harnessHome, hostFile, skillRootFromUrl } = await import('./lib/paths.mjs');
 
 const USAGE = 'usage: harness <command> [args...]';
 

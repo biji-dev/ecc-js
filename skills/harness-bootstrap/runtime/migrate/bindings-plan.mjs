@@ -7,7 +7,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { extractBindings, kindOf, maskedSha } from './extract.mjs';
+import { ALIASES, bindingErrors, bindingFrom, revive, validateBindings } from '../lib/bindings.mjs';
+import { countName, extractBindings, kindOf, maskedSha, nextSignificant } from './extract.mjs';
 import { lookup, matchMasked } from './history.mjs';
 import { fileEntries, moduleOf } from './manifest.mjs';
 
@@ -37,6 +38,42 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const boundName = (kind, name) => (kind === 'sh' && /^[a-z_][a-z0-9_]*$/.test(name) ? name.toUpperCase() : name);
 // v14 reads models from host.json; harness.json `models` holds only a repository's own choices.
 const MODELS_TEMPLATE = 'templates/harness-models.json';
+
+// A line break or a control character that would split or hide one report line (TAB stays).
+// eslint-disable-next-line no-control-regex -- the class exists to match control characters (DEC-47: one physical line)
+const BREAKS = /\r\n|[\n\r\u2028\u2029\u0085\u0000-\u0008\u000b-\u001f\u007f]/g;
+const breakEscape = (c) => {
+  if (c === '\r\n' || c === '\n') return '\\n';
+  if (c === '\r') return '\\r';
+  return `\\u${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+};
+/**
+ * `s` as one physical line: CRLF and LF as \n, a lone CR as \r, U+2028, U+2029 and U+0085 as \u2028,
+ * \u2029 and \u0085, every other C0 control but TAB, and DEL, as \u00XX; everything else unchanged.
+ */
+export const oneLine = (s) => String(s).replace(BREAKS, breakEscape);
+
+const REGION_TEXT_MAX = 160;
+// One piece of a preview: CRLF, a surrogate pair, or one code unit.
+const PIECE = /\r\n|[\ud800-\udbff][\udc00-\udfff]|[\s\S]/g;
+const LONE_SURROGATE = /^[\ud800-\udfff]$/;
+/**
+ * A refused binding's source as one line (oneLine), cut to at most 160 code units with `...` when longer.
+ * The cut keeps whole pieces only: a code point, or one escape; a lone surrogate reads as \uXXXX.
+ */
+export const regionText = (source) => {
+  const pieces = (String(source ?? '').match(PIECE) || [])
+    .map((p) => (LONE_SURROGATE.test(p) ? `\\u${p.charCodeAt(0).toString(16).toUpperCase()}` : oneLine(p)));
+  const whole = pieces.join('');
+  if (whole.length <= REGION_TEXT_MAX) return whole;
+  let out = '';
+  for (const p of pieces) {
+    if (out.length + p.length > REGION_TEXT_MAX) break;
+    out += p;
+  }
+  return `${out}...`;
+};
+const atLine = (path, line) => (line ? `${path}:${line}` : path);
 
 // The `hosts` object of a models file's text; throws when the text does not parse or holds none.
 function hostsOf(text) {
@@ -78,6 +115,34 @@ function getPath(obj, parts) {
   return cur;
 }
 
+/** True when `field` is a place the loader's bindingFrom reads module.NAME from: its own key or its alias field. */
+function loaderReads(module, name, field) {
+  const alias = ALIASES[`${module}:${name}`] || ALIASES[name];
+  return field === undefined || field === null || field === `bindings.${module}.${name}` || Boolean(alias && field === alias.field);
+}
+
+/**
+ * B-2 (fx4a2 r2): whether the repository's binding of module.NAME in `data` (a harness.json object) takes
+ * effect. At a field the loader reads (`bindings.<module>.<NAME>` or the alias field): a value is there and
+ * bindingFrom(data, module, NAME, fallback) adds no line to bindingErrors(), so it returns the repository's
+ * value rather than the fallback. At a field it never reads (top-level `models`, `gates`): a value is there
+ * and validateBindings(data) names no problem at that field. data null: false.
+ */
+export function bindingTaken(data, module, name, fallback, field) {
+  if (!isObject(data)) return false;
+  if (!loaderReads(module, name, field)) {
+    if (getPath(data, fieldParts(field)) === undefined) return false;
+    return !validateBindings(data).some((p) => p.startsWith(field) && /^[ .[]/.test(p.slice(field.length)));
+  }
+  const own = data.bindings && data.bindings[module];
+  const alias = ALIASES[`${module}:${name}`] || ALIASES[name];
+  const bound = (Boolean(own) && Object.prototype.hasOwnProperty.call(own, name)) || Boolean(alias && getPath(data, alias.field.split('.')) !== undefined);
+  if (!bound) return false;
+  const before = bindingErrors().length;
+  bindingFrom(data, module, name, fallback);
+  return bindingErrors().length === before;
+}
+
 function setPath(obj, parts, value) {
   let cur = obj;
   for (const p of parts.slice(0, -1)) {
@@ -99,6 +164,133 @@ function lineOf(lines, regions, kind, name) {
   return undefined;
 }
 
+/**
+ * DEC-72, DEC-73: the token rule for one install file whose template has a v14 text. A NAME v14 reads there is
+ * carried only when its text agrees with the template's: one accepted entry, no more whole-word mentions of
+ * NAME in the token text (extract's `tokens`: every [B] region line and stray marker line) than the template's
+ * baseline t, and (js) an accepted value that names no other read NAME mentioned more often than its t.
+ *   ext       extractBindings' result for the install file
+ *   reads     the NAMEs v14 reads in `module` (now14 values and functions; `gates` is exempt)
+ *   at        V, the history entry the plan matched for the file, or null (one without `counts` reads as null)
+ *   versions  every history entry recorded for the file's path; those with `counts` are H(F)
+ * c(NAME) leaves out the NAME argument of the b() call that heads N's own value (DEC-74); history counts stay raw.
+ * t is V.counts[NAME] (0 without the key) with V, else the highest counts[NAME] over H(F), at least 1. A NAME
+ * extract already refused is left to DEC-66/67. Returns the refused NAMEs in byte order:
+ * [{name, line, source, error, refused: true, rule: 'token'}]. Known limits: a NAME computed at run time, eval.
+ */
+export function tokenRule({ ext, kind, module, reads, at = null, versions = [] }) {
+  const V = at && isObject(at.counts) ? at : null;
+  const H = (Array.isArray(versions) ? versions : []).filter((e) => e && isObject(e.counts));
+  const tokens = ext.tokens || { lines: [], accepted: [], escapeAt: null };
+  const text = tokens.lines.map((l) => l.text).join('\n');
+  const memo = new Map();
+  // DEC-74: one mention goes uncounted, the NAME argument of the b('<module>', '<NAME>', ...) call that heads N's
+  // own value (js, one accepted entry whose first line starts with `[export] const NAME =`). From that `=` the
+  // value must read, token by token with whitespace and comments between: an optional `Number(process.env.X ??`,
+  // any `(`, then `b`, `(`, '<module>', `,`, '<NAME>', `,` (plain quoted strings, no backslash or line break).
+  // A nested self-call, a later declaration, a comment, a string or another argument still counts.
+  const selfArg = (n) => {
+    const own = kind === 'js' ? tokens.accepted.filter((a) => a.name === n) : [];
+    if (own.length !== 1 || typeof module !== 'string' || module === '') return 0;
+    const src = own[0].source;
+    const lit = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const head = new RegExp(`^\\s*(?:export\\s+)?const\\s+${lit(n)}\\s*=`).exec(src.split('\n')[0]);
+    if (!head) return 0;
+    let i = head[0].length;
+    const ID = /[A-Za-z0-9_$]/;
+    // each reader takes one token at the next significant index and advances i, or returns false
+    const word = (w) => {
+      const j = nextSignificant(src, i);
+      if (!src.startsWith(w, j) || ID.test(src[j + w.length] || '')) return false;
+      i = j + w.length;
+      return true;
+    };
+    const ident = () => {
+      const m = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(src.slice(nextSignificant(src, i)));
+      return m ? word(m[0]) : false;
+    };
+    const punct = (p) => {
+      const j = nextSignificant(src, i);
+      if (!src.startsWith(p, j)) return false;
+      i = j + p.length;
+      return true;
+    };
+    const str = (s) => {
+      const j = nextSignificant(src, i);
+      const m = /^(?:'([^'\\\n\r\u2028\u2029]*)'|"([^"\\\n\r\u2028\u2029]*)")/.exec(src.slice(j));
+      if (!m || (m[1] ?? m[2]) !== s) return false;
+      i = j + m[0].length;
+      return true;
+    };
+    const start = i;
+    const env = word('Number') && punct('(') && word('process') && punct('.') && word('env') && punct('.') && ident() && punct('??');
+    if (!env) i = start;
+    while (punct('(')) { /* any number of ( */ }
+    return word('b') && punct('(') && str(module) && punct(',') && str(n) && punct(',') ? 1 : 0;
+  };
+  const c = (n) => {
+    if (!memo.has(n)) memo.set(n, countName(n, text) - selfArg(n));
+    return memo.get(n);
+  };
+  const t = (n) => {
+    if (V) return has(V.counts, n) ? V.counts[n] : 0;
+    let max = 1;
+    for (const e of H) if (has(e.counts, n) && e.counts[n] > max) max = e.counts[n];
+    return max;
+  };
+  const names = [...new Set(reads)].filter((n) => n !== 'gates').sort(byteOrder);
+  const skip = new Set(ext.unparsed.map((u) => u.name));
+  const acceptedOf = (n) => (kind === 'js' ? tokens.accepted.filter((a) => a.name === n) : []);
+  const countOf = (n) => (kind === 'js' ? acceptedOf(n).length : has(ext.values, n) || has(ext.functions, n) ? 1 : 0);
+  const asPlace = (l) => ({ line: l.line, source: l.text });
+  const holding = (n) => tokens.lines.find((l) => countName(n, l.text) > 0);
+  // where a refused NAME is reported: its first accepted entry (js), its assignment or function line (sh),
+  // else the first token line that names it
+  const placeOf = (n) => {
+    const e = acceptedOf(n)[0];
+    if (e) return { line: e.line, source: e.source };
+    const esc = n.replace(/[$]/g, '\\$');
+    const decl = kind === 'sh' && countOf(n) > 0 ? tokens.lines.find((l) => new RegExp(`^\\s*(?:${esc}=|${esc}\\s*\\(\\))`).test(l.text)) : undefined;
+    return asPlace(decl || holding(n));
+  };
+  const out = [];
+  const refused = new Set();
+  const refuse = (n, error, place) => {
+    refused.add(n);
+    out.push({ name: n, line: place.line, source: place.source, error, refused: true, rule: 'token' });
+  };
+  for (const n of names) {
+    if (skip.has(n)) continue;
+    const cn = c(n);
+    const a = countOf(n);
+    if (a === 0) {
+      if (cn > 0) refuse(n, `named ${cn} times, the template ${t(n)}, in no entry migrate reads`, asPlace(holding(n)));
+      continue;
+    }
+    if (a >= 2) {
+      refuse(n, `named ${cn} times, the template ${t(n)}, in ${a} entries`, placeOf(n));
+      continue;
+    }
+    if (cn > t(n)) {
+      refuse(n, `named ${cn} times, the template ${t(n)}`, placeOf(n));
+      continue;
+    }
+    if (kind === 'js') {
+      const source = acceptedOf(n)[0].source;
+      const x = names.find((y) => y !== n && countName(y, source) > 0 && c(y) > t(y));
+      if (x !== undefined) refuse(n, `its value names ${module}.${x}`, placeOf(n));
+    }
+  }
+  // rule 5: an identifier escape outside every accepted entry, where the template has none
+  const escapeAt = kind === 'js' ? tokens.escapeAt : null;
+  if (escapeAt && (V ? V.escape !== true : !H.some((e) => e.escape === true))) {
+    for (const n of names) {
+      if (!skip.has(n) && !refused.has(n) && countOf(n) === 0) refuse(n, 'identifier escape', asPlace(escapeAt));
+    }
+  }
+  return out.sort((x, y) => byteOrder(x.name, y.name));
+}
+
 // The first line of the gates region, 1-based.
 const gatesLine = (regions) => {
   const r = regions.find((x) => x.form === 'gates');
@@ -117,15 +309,17 @@ function readText(file) {
 /**
  * The bindings plan for the install at `top`. See the spec of slice 05a for each list.
  * aliasOf(module, NAME) -> a dotted field ('dirs.steps') or null; validate(obj) -> errors[] (null: skip).
+ * A [B] binding extract.mjs refused (unparsed) is hand-bound by `existing` (handBound), blocks when v14
+ * reads it and `existing` does not bind it, or is unread when v14 does not read it; a thing in a region
+ * with no name is a localLines entry. Each of the three lists carries the install's full `source`.
  */
-export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host, project, accept = [], existing = null, validate = null }) {
+export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host, project, existing = null, validate = null }) {
   const m = manifest && manifest.manifest && manifest.file ? manifest.manifest : manifest;
   const alias = typeof aliasOf === 'function' ? aliasOf : () => null;
-  const accepted = new Set(accept || []);
   const out = {
-    harnessJson: null, carried: [], defaults: [], functions: [], localFixes: [], unparsed: [], stray: [], conflicts: [],
+    harnessJson: null, carried: [], defaults: [], localFixes: [], unparsed: [], stray: [], conflicts: [],
     unknownTemplates: [], retired: [], retiredNames: [], edited: [], missing: [], keptExisting: [], blocked: [],
-    dropped: [], models: [], modelsRetired: [],
+    dropped: [], models: [], modelsRetired: [], handBound: [], unread: [], localLines: [],
   };
   const templateOf = new Map(); // module -> the template its runtime default is read from
   const observations = []; // one per value read: {module, name, value, path, line?, field?, cls, reason?, note?}
@@ -148,18 +342,20 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     }
     if (template === MODELS_TEMPLATE) {
       // the file is deleted by the files plan; a key it holds that differs from the runtime's is carried
+      // DEC-67: v14 reads models, so a models file it cannot read is bound by hand or blocks
+      const source = text.replace(/\s+$/, '');
       let hosts;
       try {
         hosts = hostsOf(text);
       } catch (error) {
-        out.unparsed.push({ module: 'harness-models', path, line: null, name: 'hosts', error: String(error && error.message), field: 'models' });
+        out.unparsed.push({ module: 'harness-models', path, line: null, name: 'hosts', error: String(error && error.message), field: 'models', source, read: true });
       }
       if (hosts) {
         const rtText = readText(join(runtimeDir, MODELS_TEMPLATE));
         const rt = rtText === null ? {} : hostsOf(rtText);
         for (const [h, keys] of Object.entries(hosts)) {
           if (!isObject(keys)) {
-            out.unparsed.push({ module: 'harness-models', path, line: null, name: 'hosts', error: `hosts.${h} is not an object`, field: 'models' });
+            out.unparsed.push({ module: 'harness-models', path, line: null, name: 'hosts', error: `hosts.${h} is not an object`, field: 'models', source, read: true });
             continue;
           }
           for (const [k, raw] of Object.entries(keys)) {
@@ -205,10 +401,26 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     }
 
     const now14 = existsSync(join(runtimeDir, template)) ? runtimeOf(template, kind, module) : null;
+    // DEC-67: `read`, whether v14's runtime reads module.NAME; a file whose template is gone reads nothing
+    const reads = (name) => now14 !== null && (has(now14.values, name) || has(now14.functions, name) || (name === 'gates' && now14.gates !== null));
+    if (now14) {
+      // DEC-72, DEC-73: a NAME the token rule refuses leaves `values` and is an unparsed entry like extract's own
+      const versions = Object.values((history && history.templates && history.templates[template]) || {});
+      const read14 = [...Object.keys(now14.values), ...Object.keys(now14.functions)];
+      for (const r of tokenRule({ ext, kind, module, reads: read14, at, versions })) {
+        delete ext.values[r.name];
+        delete ext.functions[r.name];
+        ext.unparsed.push(r);
+      }
+    }
+    for (const u of ext.unparsed) {
+      out.unparsed.push({ module, path, line: u.line, name: u.name, error: u.error, source: u.source, ...(u.refused ? { refused: true } : {}), ...(u.rule ? { rule: u.rule } : {}), read: reads(u.name) });
+    }
+    for (const l of ext.lines) out.localLines.push({ module, path, line: l.line, why: l.why, source: l.source });
     if (!now14) {
       const values = jsonOf(ext.values);
       if (ext.gates !== null) values.gates = jsonOf(ext.gates);
-      out.retired.push({ path, template, values, functions: Object.keys(ext.functions) });
+      out.retired.push({ path, template, values });
       continue;
     }
 
@@ -233,17 +445,7 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
       observations.push(obs);
     }
 
-    // function bindings: never carried (N10)
-    for (const [name, source] of Object.entries(ext.functions)) {
-      const h = sha256(source);
-      const line = lineOf(lines, ext.regions, kind, name);
-      if (at && has(at.functions, name) && at.functions[name] === h) out.defaults.push({ module, name, path, line, reason: 'install-time default', function: true });
-      else if (has(now14.functions, name) && sha256(now14.functions[name]) === h) out.defaults.push({ module, name, path, line, reason: 'equals the runtime default', function: true });
-      else out.functions.push({ module, name, path, line });
-    }
-
     if (at && maskedSha(text, kind) !== at.maskedSha) out.localFixes.push({ path, template });
-    for (const u of ext.unparsed) out.unparsed.push({ module, path, line: u.line, name: u.name, error: u.error });
     for (const line of ext.stray) out.stray.push({ path, line });
   }
 
@@ -355,15 +557,46 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     for (const c of arrays) c.aliasSplit = { field: 'mainline', value };
   }
 
-  // unparsed: resolved by `existing` or by `accept`
+  // unparsed (DEC-65, DEC-67): a binding v14 reads is bound by hand in `existing` or blocks; one it does not
+  // read never blocks. A whole-file throw (no name) stays one blocker. B-2 (fx4a2 r2): `existing` binds it by
+  // hand only when that binding takes effect (bindingTaken over v14's default, which the entry carries as `default`).
+  const defaultOf = (u, field) => {
+    if (!loaderReads(u.module, u.name, field)) return null; // a field bindingFrom never reads: unused
+    const t = templateOf.get(u.module);
+    const now14 = t ? runtimeCache.get(t.template) : null;
+    if (now14 && has(now14.values, u.name)) return jsonOf(now14.values[u.name]);
+    if (now14 && has(now14.functions, u.name)) return ''; // a function: any string takes effect
+    return null;
+  };
   for (const u of out.unparsed) {
-    const key = keyOf(u.module, u.name === null || u.name === undefined ? `line${u.line}` : u.name);
-    u.key = key;
-    if (u.field ? existing && getPath(existing, fieldParts(u.field)) !== undefined : u.name && existingFor(u.module, u.name) !== undefined) u.resolved = 'existing';
-    else if (accepted.has(key)) u.resolved = 'accept';
-    else {
+    if (u.name === null || u.name === undefined) {
+      u.key = u.module;
       u.resolved = null;
-      out.blocked.push(`unparsed ${key} at ${u.path}${u.line ? `:${u.line}` : ''}: ${u.error}`);
+      out.blocked.push(`unparsed ${u.module} at ${atLine(u.path, u.line)}: ${u.error}`);
+      continue;
+    }
+    const key = keyOf(u.module, u.name);
+    u.key = key;
+    const why = u.error;
+    // DEC-73: a [B] reader's refusal names its rule right after the place
+    const place = `${atLine(u.path, u.line)}${u.rule ? ` (refused by ${u.rule})` : ''}`;
+    if (!u.read) {
+      u.resolved = 'unread';
+      out.unread.push({ module: u.module, name: u.name, path: u.path, line: u.line, why, source: u.source });
+    } else if (u.field ? existing && getPath(existing, fieldParts(u.field)) !== undefined : existingFor(u.module, u.name) !== undefined) {
+      const own = existing && typeof existing === 'object' && getPath(existing, ['bindings', u.module, u.name]) !== undefined;
+      const field = u.field || (own ? `bindings.${u.module}.${u.name}` : fieldFor(u.module, u.name));
+      const def = defaultOf(u, field);
+      if (bindingTaken(existing, u.module, u.name, revive(def), field)) {
+        u.resolved = 'existing';
+        out.handBound.push({ module: u.module, name: u.name, field, default: def, path: u.path, line: u.line, why, source: u.source });
+      } else {
+        u.resolved = null;
+        out.blocked.push(`bind ${key} by hand in .agents/harness.json: the install's code was ${regionText(u.source)} at ${place}; ${field} in .agents/harness.json does not take effect`);
+      }
+    } else {
+      u.resolved = null;
+      out.blocked.push(`bind ${key} by hand in .agents/harness.json: the install's code was ${regionText(u.source)} at ${place}`);
     }
   }
 

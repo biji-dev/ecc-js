@@ -34,10 +34,10 @@ function write(p, text, mode) {
   if (mode !== undefined) fs.chmodSync(p, mode);
 }
 
-/** Run a command in its own process group; the group is killed on timeout and when it ends. */
-function run(cmd, args, { cwd, env, timeoutMs = 20000 } = {}) {
+/** Run a command in its own process group (stdin `input`, else /dev/null); the group is killed on timeout and when it ends. */
+function run(cmd, args, { cwd, env, input, timeoutMs = 20000 } = {}) {
   return new Promise(resolve => {
-    const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { cwd, env, detached: true, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     const killGroup = () => {
@@ -48,6 +48,10 @@ function run(cmd, args, { cwd, env, timeoutMs = 20000 } = {}) {
     child.stderr.on('data', c => { stderr += c; });
     child.on('error', err => { clearTimeout(timer); killGroup(); resolve({ status: -1, stdout, stderr: String(err) }); });
     child.on('close', (status, signal) => { clearTimeout(timer); killGroup(); resolve({ status, signal, stdout, stderr }); });
+    if (input !== undefined) {
+      child.stdin.on('error', () => { /* the child may exit before reading */ });
+      child.stdin.end(input);
+    }
   });
 }
 
@@ -59,6 +63,38 @@ function which(name, PATH) {
     try { fs.accessSync(p, fs.constants.X_OK); return p; } catch { /* next */ }
   }
   return null;
+}
+
+function isExecFile(p) {
+  try {
+    if (!fs.statSync(p).isFile()) return false;
+    fs.accessSync(p, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A PATH that holds the named tools and no executable node: every real PATH dir holding one of the tools,
+ * minus every dir that holds a node; a tool whose dirs all hold a node gets a link in a temp dir.
+ * No layout is assumed (node beside git in one bin dir, in /usr/bin, or in a toolcache).
+ */
+function noNodePath(tools) {
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(d => d && path.isAbsolute(d));
+  const keep = [];
+  let links = null;
+  for (const t of tools) {
+    const all = dirs.filter(d => isExecFile(path.join(d, t)));
+    assert.ok(all.length > 0, `${t} is not on PATH`);
+    const clean = all.filter(d => !isExecFile(path.join(d, 'node')));
+    for (const d of clean) if (!keep.includes(d)) keep.push(d);
+    if (clean.length === 0) {
+      if (!links) links = tmp('install-core-nonode-bin-');
+      fs.symlinkSync(path.join(all[0], t), path.join(links, t));
+    }
+  }
+  return [...keep, ...(links ? [links] : [])].join(path.delimiter);
 }
 
 /** A small skill dir: SKILL.md at version 14, a few files, one executable, one test file. */
@@ -209,13 +245,26 @@ test('setCurrent, currentVersion, listVersions, previousVersion across two insta
   assert.ok(fs.existsSync(path.join(moved, 'runtime', 'current', 'SKILL.md')));
 });
 
-test('shim text: sh -n, shellcheck, at most 25 lines, NODE_* saved as HARNESS_CALLER_NODE_* then unset', async () => {
-  const text = shim.shimText({ node: '/opt/node dir/bin/node', harnessHome: "/tmp/it's home" });
-  assert.ok(text.split('\n').filter(Boolean).length <= 25, 'more than 25 lines');
+test('shim text (DEC-75): no baked node or major, NODE_LOOKUP verbatim after the fast path, at most 30 lines, sh -n, shellcheck, NODE_* saved as HARNESS_CALLER_NODE_* then unset', async () => {
+  const text = shim.shimText({ harnessHome: "/tmp/it's home" });
+  const lines = text.split('\n');
+  assert.ok(lines.filter(Boolean).length <= 30, 'more than 30 lines');
   assert.ok(text.includes(String.raw`for v in $(env | sed -n 's/^\(NODE_[A-Za-z0-9_]*\)=.*/\1/p'); do eval "HARNESS_CALLER_$v=\"\${$v}\""; export "HARNESS_CALLER_$v"; unset "$v"; done`));
   assert.ok(text.includes(String.raw`HARNESS_HOME='/tmp/it'\''s home'`));
-  assert.ok(text.includes(`exec '/opt/node dir/bin/node' "$HARNESS_RUNTIME/runtime/harness.mjs" "$@"`));
-  const plain = shim.shimText({ node: '/usr/local/bin/node', harnessHome: '/home/u/.agents/harness' });
+  assert.deepStrictEqual(lines.filter(l => l.startsWith('n=')), [], 'a baked n= line');
+  assert.ok(!text.includes('HARNESS_NODE_MAJOR'), 'a HARNESS_NODE_MAJOR line');
+  assert.ok(!text.includes('is gone'), 'the gone-node line');
+  // the lookup, verbatim, after the hook fast path, then the 127 line and exec
+  const at = lines.indexOf(shim.NODE_LOOKUP[0]);
+  assert.ok(at > lines.indexOf('fi'), 'the lookup comes before the end of the fast path');
+  assert.deepStrictEqual(lines.slice(at, at + shim.NODE_LOOKUP.length), [...shim.NODE_LOOKUP]);
+  assert.deepStrictEqual(lines.slice(at + shim.NODE_LOOKUP.length), [
+    `[ -n "$n" ] || { printf 'harness: no node on PATH or from the login shell %s; install node 18 or later\\n' "\${SHELL:-/bin/sh}" >&2; exit 127; }`,
+    'exec "$n" "$HARNESS_RUNTIME/runtime/harness.mjs" "$@"',
+    '',
+  ]);
+  assert.ok(text.includes(`"\${SHELL:-/bin/sh}" -lc 'command -v node' </dev/null 2>/dev/null`), 'the login shell call');
+  const plain = shim.shimText({ harnessHome: '/home/u/.agents/harness' });
   assert.ok(!plain.includes('shellcheck disable'), 'a plain path needs no shellcheck directive');
   const dir = tmp('install-core-shimtext-');
   const sc = which('shellcheck', process.env.PATH);
@@ -235,7 +284,9 @@ test('shim text: sh -n, shellcheck, at most 25 lines, NODE_* saved as HARNESS_CA
       assert.strictEqual(r.status, 0, `shellcheck failed on the ${name} shim:\n${r.stdout}${r.stderr}`);
     }
   }
-  assert.throws(() => shim.shimText({ node: 'node', harnessHome: '/x' }), /absolute/);
+  // an older caller's node key is ignored, not refused; harnessHome must still be absolute
+  assert.strictEqual(shim.shimText({ node: 'node', harnessHome: '/x' }), shim.shimText({ harnessHome: '/x' }));
+  assert.throws(() => shim.shimText({ harnessHome: 'x/hh' }), /absolute/);
 });
 
 test('shim run: NODE_* unset (kept as HARNESS_CALLER_NODE_*), args passed, HARNESS_RUNTIME exported, the hook fast path', async () => {
@@ -257,9 +308,11 @@ test('shim run: NODE_* unset (kept as HARNESS_CALLER_NODE_*), args passed, HARNE
   assert.strictEqual(fs.statSync(w1.path).mode & 0o777, 0o755);
   assert.strictEqual(shim.writeShim({ harnessHome, node: fakeNode }).changed, false);
 
+  // DEC-75: the shim runs the node on PATH, so the fake node's dir comes first
   const env = {
-    PATH: process.env.PATH,
+    PATH: `${path.dirname(fakeNode)}${path.delimiter}${process.env.PATH}`,
     HOME: tmp('install-core-fakehome-'),
+    SHELL: quietShell(),
     NODE_OPTIONS: '--import=data:text/javascript,process.exit(0)',
     NODE_PATH: '/nowhere',
   };
@@ -280,7 +333,7 @@ test('shim run: NODE_* unset (kept as HARNESS_CALLER_NODE_*), args passed, HARNE
   // DEC-34: the caller's NODE_OPTIONS reaches the exec'd process only as HARNESS_CALLER_NODE_OPTIONS, under
   // /bin/sh (the shebang) and under dash; a nested call (no NODE_* left) keeps the outer value; a NODE_* set
   // inline for the nested call wins.
-  const callerEnv = { PATH: process.env.PATH, HOME: env.HOME, NODE_OPTIONS: '--max-old-space-size=4096' };
+  const callerEnv = { PATH: env.PATH, HOME: env.HOME, SHELL: env.SHELL, NODE_OPTIONS: '--max-old-space-size=4096' };
   const dash = which('dash', process.env.PATH);
   const callerLines = text => text.trim().split('\n').filter(l => l.startsWith('ENV:') || l.startsWith('CALLER:'));
   const outer = await run(w1.path, ['status'], { cwd: base, env: callerEnv });
@@ -291,7 +344,7 @@ test('shim run: NODE_* unset (kept as HARNESS_CALLER_NODE_*), args passed, HARNE
     assert.strictEqual(viaDash.status, 0, viaDash.stderr);
     assert.deepStrictEqual(callerLines(viaDash.stdout), ['CALLER:HARNESS_CALLER_NODE_OPTIONS=--max-old-space-size=4096'], viaDash.stdout);
   }
-  const innerEnv = { PATH: callerEnv.PATH, HOME: callerEnv.HOME, HARNESS_CALLER_NODE_OPTIONS: '--max-old-space-size=4096' };
+  const innerEnv = { PATH: callerEnv.PATH, HOME: callerEnv.HOME, SHELL: env.SHELL, HARNESS_CALLER_NODE_OPTIONS: '--max-old-space-size=4096' };
   const inner = await run(w1.path, ['run', 'run-counted'], { cwd: base, env: innerEnv });
   assert.strictEqual(inner.status, 0, inner.stderr);
   assert.deepStrictEqual(callerLines(inner.stdout), ['CALLER:HARNESS_CALLER_NODE_OPTIONS=--max-old-space-size=4096'], inner.stdout);
@@ -320,6 +373,234 @@ test('shim run: NODE_* unset (kept as HARNESS_CALLER_NODE_*), args passed, HARNE
   assert.deepStrictEqual(h1.stdout.trim().split('\n').filter(l => l.startsWith('ARG:')),
     [`ARG:${runtime}/runtime/harness.mjs`, 'ARG:hook', 'ARG:x']);
   assert.ok(h1.stdout.includes(`RUNTIME:${runtime}`));
+});
+
+/**
+ * A fake login shell in dir (DEC-75 tests): it records each argument, whether stdin is a terminal and its
+ * first stdin line (STDIN-EOF when there is none), prints `lines`, and exits rc. It never runs a real login
+ * shell or reads a profile.
+ */
+function fakeShell(dir, { lines = [], rc = 0 } = {}) {
+  const p = path.join(dir, 'fake-login-shell');
+  const record = path.join(dir, 'fake-login-shell.rec');
+  write(p, [
+    '#!/bin/sh',
+    `rec=${shim.shQuote(record)}`,
+    '{ for a in "$@"; do printf \'ARG %s\\n\' "$a"; done',
+    '  if [ -t 0 ]; then echo TTY; else echo NOTTY; fi',
+    '  if IFS= read -r l; then printf \'STDIN %s\\n\' "$l"; else echo STDIN-EOF; fi; } >>"$rec"',
+    ...lines.map(l => `printf '%s\\n' ${shim.shQuote(l)}`),
+    `exit ${rc}`,
+    '',
+  ].join('\n'), 0o755);
+  return { path: p, record };
+}
+
+const ASKED = 'ARG -lc\nARG command -v node\nNOTTY\nSTDIN-EOF\n';
+let quiet = null;
+
+/** The default SHELL of shimEnv: a fake login shell that prints nothing, so no run reaches the caller's. */
+function quietShell() {
+  if (!quiet) quiet = fakeShell(tmp('install-core-quiet-shell-'), { rc: 1 }).path;
+  return quiet;
+}
+
+/**
+ * The env of a shim or harness run: temp HOME and HARNESS_HOME, no NODE_*, GIT_* or HARNESS_* of ours, and
+ * SHELL a fake login shell (never the caller's).
+ */
+function shimEnv(home, harnessHome, extra = {}) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.startsWith('NODE_') || k.startsWith('GIT_') || k.startsWith('HARNESS_')) continue;
+    if (['CLAUDE_CONFIG_DIR', 'CODEX_HOME'].includes(k)) continue;
+    env[k] = v;
+  }
+  return { ...env, HOME: home, HARNESS_HOME: harnessHome, SHELL: quietShell(), ...extra };
+}
+
+/** A harness home whose harness.mjs only prints MARK and its arguments, its shim, and a bin dir with a node link. */
+function markerHome(prefix) {
+  const base = tmp(prefix);
+  const harnessHome = path.join(base, 'hh');
+  write(path.join(harnessHome, 'runtime', 'current', 'runtime', 'harness.mjs'), 'console.log("MARK " + process.argv.slice(2).join(" "));\n');
+  const { path: p } = shim.writeShim({ harnessHome });
+  const bin = path.join(base, 'bin');
+  fs.mkdirSync(bin);
+  const link = path.join(bin, 'node');
+  fs.symlinkSync(process.execPath, link);
+  return { base, harnessHome, shimPath: p, bin, link, home: tmp(`${prefix}home-`) };
+}
+
+test('shim (DEC-75): a node on PATH runs with no stderr, and the login shell is never asked', async () => {
+  const m = markerHome('install-core-pathnode-');
+  const sh = fakeShell(m.base, { lines: [m.link] });
+  const env = shimEnv(m.home, m.harnessHome, { PATH: `${m.bin}${path.delimiter}${noNodePath(['sh', 'env', 'sed'])}`, SHELL: sh.path });
+  const r = await run(m.shimPath, ['version', 'x'], { cwd: m.base, env });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, 'MARK version x\n');
+  assert.strictEqual(r.stderr, '');
+  assert.ok(!fs.existsSync(sh.record), 'the login shell was asked with node on PATH');
+});
+
+test('shim (DEC-75): no node on PATH, the login shell asked once on /dev/null finds one after two noise lines: it runs with no stderr', async () => {
+  const m = markerHome('install-core-loginnode-');
+  const bare = noNodePath(['sh', 'env', 'sed', 'mktemp', 'rm']);
+  const none = await run('/bin/sh', ['-c', 'command -v node'], { env: shimEnv(m.home, m.harnessHome, { PATH: bare }) });
+  assert.notStrictEqual(none.status, 0, `node is on the bare PATH: ${none.stdout}`);
+  const sh = fakeShell(m.base, { lines: ['profile: hello', 'nvm: default', m.link] });
+  const env = shimEnv(m.home, m.harnessHome, { PATH: bare, SHELL: sh.path, TMPDIR: tmp('install-core-loginnode-tmpdir-') });
+  const r = await run(m.shimPath, ['version', 'x'], { cwd: m.base, env, input: 'DATA\n' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.stdout, 'MARK version x\n');
+  assert.strictEqual(r.stderr, '');
+  // -lc and the one command, stdin not a terminal and not the shim's own (the DATA line never reaches it)
+  assert.strictEqual(fs.readFileSync(sh.record, 'utf8'), ASKED);
+});
+
+test('shim (DEC-75): no node on PATH and none the login shell gives counts: 127 with one line, and nothing runs', async () => {
+  const m = markerHome('install-core-nonode-');
+  const bare = noNodePath(['sh', 'env', 'sed', 'mktemp', 'rm']);
+  const plain = path.join(m.base, 'plain', 'node');
+  write(plain, '#!/bin/sh\necho ran\n', 0o644);
+  const dir = path.join(m.base, 'dir', 'node');
+  fs.mkdirSync(dir, { recursive: true });
+  // an executable node in the cwd the shim runs in: a relative answer must be refused, not found there
+  write(path.join(m.base, 'node'), '#!/bin/sh\necho ran\n', 0o755);
+  const cases = [
+    ['nothing', {}],
+    ['a relative node', { lines: ['node'] }],
+    ['a relative ./node', { lines: ['./node'] }],
+    ['a file that is not executable', { lines: [plain] }],
+    ['a directory', { lines: [dir] }],
+    ['exit 1, the path on a line that is not the last', { lines: [m.link, 'profile: bye'], rc: 1 }],
+  ];
+  for (const [name, spec] of cases) {
+    const sh = fakeShell(tmp('install-core-nonode-shell-'), spec);
+    const tmpdir = tmp('install-core-nonode-tmpdir-');
+    const env = shimEnv(m.home, m.harnessHome, { PATH: bare, SHELL: sh.path, TMPDIR: tmpdir });
+    const r = await run(m.shimPath, ['git-hook', 'pre-commit'], { cwd: m.base, env });
+    assert.strictEqual(r.status, 127, `${name}: ${r.stderr}`);
+    assert.strictEqual(r.stderr, `harness: no node on PATH or from the login shell ${sh.path}; install node 18 or later\n`, name);
+    assert.strictEqual(r.stdout, '', `${name}: harness.mjs or the cwd's node ran`);
+    assert.strictEqual(fs.readFileSync(sh.record, 'utf8'), ASKED, name);
+    assert.deepStrictEqual(fs.readdirSync(tmpdir), [], `${name}: the lookup's temp file was left in TMPDIR`);
+  }
+});
+
+test('shim (DEC-75, fx5 r2 B-2): PATH holding . and an executable ./node in the cwd: 127, or the node ran with an absolute $0, never a relative one (sh, and dash where present)', async () => {
+  const m = markerHome('install-core-dotpath-');
+  write(path.join(m.base, 'node'), '#!/bin/sh\nprintf \'RAN %s\\n\' "$0"\n', 0o755);
+  const PATH = ['.', noNodePath(['sh', 'env', 'sed', 'mktemp', 'rm'])].join(path.delimiter);
+  const shells = [['/bin/sh', '/bin/sh']];
+  const dash = which('dash', process.env.PATH);
+  if (dash) shells.push(['dash', dash]);
+  for (const [name, program] of shells) {
+    const sh = fakeShell(tmp('install-core-dotpath-shell-'));
+    const env = shimEnv(m.home, m.harnessHome, { PATH, SHELL: sh.path, TMPDIR: tmp('install-core-dotpath-tmpdir-') });
+    const r = await run(program, [m.shimPath, 'version'], { cwd: m.base, env });
+    if (r.status === 127) {
+      assert.strictEqual(r.stdout, '', `${name}: ${r.stdout}`);
+      assert.strictEqual(r.stderr, `harness: no node on PATH or from the login shell ${sh.path}; install node 18 or later\n`, name);
+      continue;
+    }
+    assert.strictEqual(r.status, 0, `${name}: ${r.stderr}`);
+    const ran = r.stdout.match(/^RAN (.*)\n$/);
+    assert.ok(ran, `${name}: ${r.stdout}`);
+    assert.ok(path.isAbsolute(ran[1]), `${name}: the cwd's node ran with a relative $0: ${r.stdout}`);
+  }
+});
+
+test('shim (DEC-75, fx5 r2 B-1): a login profile that leaves a background child on its stdout does not hold the lookup; the temp file is removed', async () => {
+  const m = markerHome('install-core-bgchild-');
+  const bare = noNodePath(['sh', 'env', 'sed', 'mktemp', 'rm']);
+  const dir = tmp('install-core-bgchild-shell-');
+  const pidFile = path.join(dir, 'sleep.pid');
+  const shell = path.join(dir, 'fake-login-shell');
+  write(shell, [
+    '#!/bin/sh',
+    '/bin/sleep 30 &',
+    `echo $! >${shim.shQuote(pidFile)}`,
+    `printf '%s\\n' ${shim.shQuote(m.link)}`,
+    '',
+  ].join('\n'), 0o755);
+  const tmpdir = tmp('install-core-bgchild-tmpdir-');
+  const env = shimEnv(m.home, m.harnessHome, { PATH: bare, SHELL: shell, TMPDIR: tmpdir });
+  try {
+    const t0 = Date.now();
+    const r = await run(m.shimPath, ['version', 'x'], { cwd: m.base, env, timeoutMs: 10000 });
+    const ms = Date.now() - t0;
+    assert.strictEqual(r.status, 0, `exit ${r.status} ${r.signal || ''} after ${ms} ms: ${r.stderr}`);
+    assert.strictEqual(r.stdout, 'MARK version x\n');
+    assert.strictEqual(r.stderr, '');
+    assert.ok(ms < 5000, `the shim took ${ms} ms`);
+    assert.deepStrictEqual(fs.readdirSync(tmpdir), [], "the lookup's temp file was left in TMPDIR");
+  } finally {
+    let pid = NaN;
+    try { pid = Number(fs.readFileSync(pidFile, 'utf8').trim()); } catch { /* the shell never ran */ }
+    if (pid > 0) { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }
+  }
+});
+
+test('shim and harness.mjs (DEC-75): HARNESS_NODE_MAJOR is not read; harness.mjs refuses only below v18, the MIN_NODE_MAJOR of doctor', async () => {
+  const base = tmp('install-core-minnode-');
+  const harnessHome = path.join(base, 'hh');
+  fs.mkdirSync(path.join(harnessHome, 'runtime'), { recursive: true });
+  fs.symlinkSync(SKILL, path.join(harnessHome, 'runtime', 'current'));
+  const { path: p } = shim.writeShim({ harnessHome });
+  const env = shimEnv(tmp('install-core-minnode-home-'), harnessHome, { HARNESS_NODE_MAJOR: '99' });
+  const v = await run(p, ['version'], { cwd: base, env });
+  assert.strictEqual(v.status, 0, v.stdout + v.stderr);
+  assert.strictEqual(v.stderr, '');
+  const harness = path.join(SKILL, 'runtime', 'harness.mjs');
+  const direct = await run(process.execPath, [harness, 'version'], { cwd: base, env });
+  assert.strictEqual(direct.status, 0, direct.stderr);
+  // the pin: harness.mjs's literal is doctor's MIN_NODE_MAJOR, and the refusal line names it
+  const text = fs.readFileSync(harness, 'utf8');
+  const m = text.match(/^if \(Number\(process\.versions\.node\.split\('\.'\)\[0\]\) < (\d+) && !\['install', 'doctor'\]\.includes\(process\.argv\[2\]\)\) \{$/m);
+  assert.ok(m, 'no major check in harness.mjs');
+  const d = fs.readFileSync(path.join(SKILL, 'runtime', 'doctor.mjs'), 'utf8').match(/^export const MIN_NODE_MAJOR = (\d+);$/m);
+  assert.ok(d, 'no MIN_NODE_MAJOR in doctor.mjs');
+  assert.strictEqual(m[1], d[1]);
+  assert.ok(text.includes(`is v\${process.versions.node}, below v${d[1]}; install node ${d[1]} or later\\n`), 'the refusal line');
+  assert.ok(!text.includes('process.env.HARNESS_NODE_MAJOR'), 'harness.mjs reads HARNESS_NODE_MAJOR');
+});
+
+test('harness.mjs: no static import outside node: (an older node fails in a linked module before the major check)', () => {
+  const text = fs.readFileSync(path.join(SKILL, 'runtime', 'harness.mjs'), 'utf8');
+  const statics = text.split('\n').filter(l => /^\s*import\s*[^(\s]/.test(l) || /^\s*import\s*['"]/.test(l));
+  assert.ok(statics.length > 0, 'no import lines found');
+  for (const l of statics) assert.match(l, /from 'node:[a-z/_]+';$|^import 'node:/, l);
+  assert.ok(!/^\s*export\s.*\sfrom\s/m.test(text), 'a re-export links a module statically');
+});
+
+test('commands/install end to end (DEC-75): the written shim bakes no node and no major; INSTALLED.json still records the node, and version prints it', async () => {
+  const base = tmp('install-core-e2e-');
+  const home = path.join(base, 'home');
+  fs.mkdirSync(home);
+  const harnessHome = path.join(home, '.agents', 'harness');
+  const bin = path.join(base, 'bin');
+  fs.mkdirSync(bin);
+  const link = path.join(bin, 'node');
+  fs.symlinkSync(process.execPath, link);
+  const PATH = [bin, ...String(process.env.PATH || '').split(path.delimiter).filter(d => d && !/[/\\]\.local[/\\]bin[/\\]?$/.test(d))].join(path.delimiter);
+  const sh = fakeShell(base, { lines: [link] });
+  const env = shimEnv(home, harnessHome, { PATH, SHELL: sh.path });
+  const r = await run(link, [path.join(SKILL, 'runtime', 'harness.mjs'), 'install', '--host', 'mac', '--hosts', 'claude'], { cwd: base, env, timeoutMs: 90000 });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout.trim().split('\n').pop(), /^INSTALLED \S+ current$/, r.stdout);
+  const text = fs.readFileSync(path.join(harnessHome, 'bin', 'harness'), 'utf8');
+  assert.strictEqual(text, shim.shimText({ harnessHome }));
+  assert.deepStrictEqual(text.split('\n').filter(l => l.startsWith('n=')), [], text);
+  assert.ok(!text.includes('HARNESS_NODE_MAJOR'), text);
+  const installed = JSON.parse(fs.readFileSync(path.join(harnessHome, 'runtime', 'current', 'INSTALLED.json'), 'utf8'));
+  assert.ok(typeof installed.node === 'string' && path.isAbsolute(installed.node), JSON.stringify(installed));
+  assert.strictEqual(fs.realpathSync(installed.node), fs.realpathSync(process.execPath));
+  const v = await run(path.join(harnessHome, 'bin', 'harness'), ['version'], { cwd: base, env });
+  assert.strictEqual(v.status, 0, v.stdout + v.stderr);
+  assert.strictEqual(v.stderr, '');
+  assert.ok(v.stdout.includes(` node ${installed.node} `), v.stdout);
+  assert.ok(!fs.existsSync(sh.record), 'the login shell was asked with node on PATH');
 });
 
 test('linkOnPath: created, ok on repeat, an old shim link replaced, kept-foreign for a regular file; onPath', () => {

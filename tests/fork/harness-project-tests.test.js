@@ -17,9 +17,9 @@ const TEMPLATES = path.join(ROOT, 'skills', 'harness-bootstrap', 'templates');
 
 // The number of tests in each shipped suite. Adding or removing a test changes this on purpose.
 const SUITES = {
-  'command-guard': 58,
-  'edit-guard': 9,
-  'harness-guard': 58,
+  'command-guard': 25,
+  'edit-guard': 14,
+  'harness-guard': 65,
   'context-budget': 8,
   'session-resume': 20,
   'run-gates': 49,
@@ -217,10 +217,11 @@ mutantFails(
   "if (t === '--no-verify') return false;\n  }\n  return false;",
 );
 mutantFails(
-  'a command guard whose MAINLINE was rebound, which its own suite would loop over',
-  '.claude/hooks/command-guard.mjs',
-  "export const MAINLINE = ['main', 'master'];",
-  "export const MAINLINE = ['mainline'];",
+  'a commit guard that lets the mainline be deleted, the local half of the push rule MAINLINE names (DEC-43)',
+  GUARD_COPIES,
+  '        refuse "delete-mainline: this deletes $MAINLINE',
+  '        exit 0; refuse "delete-mainline: this deletes $MAINLINE',
+  { only: 'a deletion of the mainline' },
 );
 mutantFails(
   'a command guard whose HOOKS_DIR was rebound, which its own suite would allow',
@@ -237,14 +238,14 @@ mutantFails(
 mutantFails(
   'an edit guard that checks only the lexical path, so a link to a protected path gets through',
   '.claude/hooks/edit-guard.mjs',
-  'PROTECTED.some((re) => re.test(rel) || re.test(real))',
-  'PROTECTED.some((re) => re.test(rel))',
+  'PATTERNS.some((re) => re.test(rel) || re.test(real))',
+  'PATTERNS.some((re) => re.test(rel))',
 );
 mutantFails(
   'an edit guard that checks only the physical path, so a .env link to an allowed file gets through',
   '.claude/hooks/edit-guard.mjs',
-  'PROTECTED.some((re) => re.test(rel) || re.test(real))',
-  'PROTECTED.some((re) => re.test(real))',
+  'PATTERNS.some((re) => re.test(rel) || re.test(real))',
+  'PATTERNS.some((re) => re.test(real))',
 );
 mutantFails(
   'an edit guard that drops `..` from a link target as text, so alias -> jump/../x gets through',

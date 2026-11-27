@@ -12,7 +12,8 @@
 // Each template whose text holds [B] (test files skipped; .mjs/.js read as JS, .sh as shell) is keyed by
 // its path relative to the skill and the sha256 of its text (CRLF as LF, as harness-status hashes it), and
 // stores its [B] defaults, the sha256 of each function binding's source, its gates, the masked-text
-// sha256, the names it could not read and `first`, the skill version it was first seen at. `grants` lists
+// sha256, the names it could not read, `first`, the skill version it was first seen at, and the token rule's
+// `counts` and `escape` (extract.mjs tokens, DEC-72, DEC-73). `grants` lists
 // every distinct grant line of the skill's *.md files and templates: {text, first, removed}. The one commit
 // sha stored is builtFrom (full); no template text is stored. Same repo and builtFrom, same bytes.
 import { spawnSync } from 'node:child_process';
@@ -129,6 +130,9 @@ export function buildHistory({ repo, from }) {
         maskedSha: maskedSha(text, kind),
         unparsed: x.unparsed.map((u) => u.name || `line ${u.line}`),
         first: s.version,
+        // DEC-72, DEC-73: the token rule's baseline, as extract gives it
+        counts: x.tokens.counts,
+        escape: x.tokens.escape,
       };
     }
   }

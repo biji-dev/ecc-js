@@ -16,11 +16,20 @@ const ROOT = path.join(__dirname, '..', '..');
 const WIRE = path.join(ROOT, 'skills', 'harness-bootstrap', 'runtime', 'wire');
 const load = name => import(pathToFileURL(path.join(WIRE, name)).href);
 
+// Every temp dir this file makes, removed when the process exits.
+const TEMP_DIRS = [];
+process.on('exit', () => {
+  for (const d of TEMP_DIRS) fs.rmSync(d, { recursive: true, force: true });
+});
+
 // A guard: anything that falls back to the process home lands in a temp dir, never the real one.
 process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-wire-guard-'));
+TEMP_DIRS.push(process.env.HOME);
 
 function tmpHome() {
-  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-wire-home-')));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-wire-home-')));
+  TEMP_DIRS.push(dir);
+  return dir;
 }
 
 function writeJson(file, value) {

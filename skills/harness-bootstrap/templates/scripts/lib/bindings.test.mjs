@@ -11,7 +11,9 @@ import { beforeEach, test } from 'node:test';
 import {
   ALIASES, FILE, b, bindingErrors, bindingFrom, findTop, loadBindings, resetBindings, revive, toShell, validateBindings,
 } from './bindings.mjs';
+import * as loader from './bindings.mjs';
 
+const { GUARD_LISTS, entryProblem, usableEntries } = loader;
 const LOADER = new URL('./bindings.mjs', import.meta.url).href;
 
 const tempDirs = [];
@@ -142,6 +144,93 @@ test("HARNESS_BINDINGS_REF: the base commit's file, never the working tree's; a 
   } finally {
     process.chdir(cwd);
   }
+});
+
+/** bare (README), base (mainline trunk), tip (another file) on main; evil (mainline loosened) off bare on a side branch. */
+function refFixture() {
+  const repo = tmpDir('bindings-ref46-');
+  git(repo, 'init', '-q', '-b', 'main');
+  write(repo, 'README', 'x\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'bare');
+  const bare = git(repo, 'rev-parse', 'HEAD');
+  write(repo, FILE, '{"schema": 1, "mainline": "trunk"}\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'base');
+  const base = git(repo, 'rev-parse', 'HEAD');
+  write(repo, 'other', 'y\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'tip');
+  const tip = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-q', '-b', 'side', bare);
+  write(repo, FILE, '{"schema": 1, "mainline": "loosened"}\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'evil');
+  const evil = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-q', 'main');
+  return { repo, bare, base, tip, evil };
+}
+
+test('HARNESS_BINDINGS_REF (DEC-46): a replace object never changes the base\'s file', () => {
+  const { repo, base, evil } = refFixture();
+  git(repo, 'replace', base, evil);
+  const got = loadBindings({ cwd: repo, ref: base });
+  assert.equal(got.data && got.data.mainline, 'trunk');
+  assert.equal(got.unreadable, false);
+  assert.deepEqual(got.errors, []);
+});
+
+test('HARNESS_BINDINGS_REF (DEC-46): a graft never changes which commit a ref names', () => {
+  const { repo, tip, evil } = refFixture();
+  fs.writeFileSync(path.join(repo, '.git', 'info', 'grafts'), `${tip} ${evil}\n`);
+  const got = loadBindings({ cwd: repo, ref: `${tip}^` });
+  assert.equal(got.data && got.data.mainline, 'trunk');
+  assert.equal(got.unreadable, false);
+  assert.deepEqual(got.errors, []);
+});
+
+test('HARNESS_BINDINGS_REF (DEC-46): a ref that names no commit is unreadable, one errors line, and never a git option', () => {
+  const { repo, base } = refFixture();
+  const outDir = tmpDir('bindings-out-');
+  for (const ref of ['nope', `${base}^{tree}`, `--output=${outDir}/out`]) {
+    resetBindings();
+    const line = `${ref}:${FILE}: unreadable: ${ref} does not name a commit; every default stands`;
+    const got = loadBindings({ cwd: repo, ref });
+    assert.equal(got.unreadable, true, ref);
+    assert.equal(got.data, null, ref);
+    assert.deepEqual(got.errors, [line], ref);
+    assert.deepEqual(bindingErrors(), [line], ref);
+    process.env.HARNESS_BINDINGS_REF = ref;
+    resetBindings();
+    const cwd = process.cwd();
+    process.chdir(repo);
+    try {
+      assert.deepEqual(b('harness-guard', 'MAINLINE', ['main']), ['main'], ref);
+    } finally {
+      process.chdir(cwd);
+      delete process.env.HARNESS_BINDINGS_REF;
+    }
+  }
+  assert.deepEqual(fs.readdirSync(outDir), [], 'the --output ref never reached git as an option');
+});
+
+test('HARNESS_BINDINGS_REF (DEC-46): a commit with no file is every default; one whose tree git cannot read is unreadable', () => {
+  const { repo, bare, base } = refFixture();
+  const none = loadBindings({ cwd: repo, ref: bare });
+  assert.equal(none.data, null);
+  assert.deepEqual(none.errors, []);
+  assert.equal(none.unreadable, false);
+
+  const tree = git(repo, 'rev-parse', `${base}:.agents`);
+  const loose = path.join(repo, '.git', 'objects', tree.slice(0, 2), tree.slice(2));
+  assert.ok(fs.existsSync(loose), loose);
+  fs.rmSync(loose);
+  resetBindings();
+  const got = loadBindings({ cwd: repo, ref: base });
+  assert.equal(got.unreadable, true);
+  assert.equal(got.data, null);
+  assert.equal(got.errors.length, 1);
+  assert.match(got.errors[0], new RegExp(`^${base}:\\.agents/harness\\.json: unreadable: git ls-tree ${base}: .+; every default stands$`));
 });
 
 test('revive: every {re, flags} becomes a RegExp at any depth; another object stays one', () => {
@@ -328,4 +417,199 @@ test("bindingFrom: b() over a given object, never the loaded file: aliases, modu
   assert.equal(bindingFrom(base, 'run-gates', 'BUDGET_FULL_MIN', 15), 20);
   assert.equal(bindingFrom(base, 'run-gates', 'BUDGET_SCOPED_MIN', 3), 3);
   assert.equal(bindingFrom(base, 'other', 'BUDGET_FULL_MIN', 15), 15, 'a module-qualified alias reaches only its module');
+});
+
+const NOT_PATTERN = 'not a pattern: want {"re": "<regex>", "flags": "<letters>"}';
+const UNTERMINATED = 'does not compile: Invalid regular expression: /(/: Unterminated group';
+const GOOD_RULE = { name: 'no-make', re: '^make$', reason: 'run the scoped build' };
+
+test('GUARD_LISTS: the two guard lists and their entry kinds, exactly', () => {
+  assert.deepEqual(GUARD_LISTS, { 'edit-guard': { PROTECTED: 'pattern' }, 'command-guard': { EXTRA_RULES: 'rule' } });
+});
+
+test('bindingFrom (DEC-44): a guard list entry that does not revive stays as written; the rest revive; nothing throws', () => {
+  const protectedData = { schema: 1, bindings: { 'edit-guard': { PROTECTED: [{ re: '(' }, { re: '^a/' }] } } };
+  assert.deepEqual(bindingFrom(protectedData, 'edit-guard', 'PROTECTED', []), [{ re: '(' }, /^a\//]);
+  const bad = { name: 'bad', re: { re: '(' }, reason: 'x' };
+  const ruleData = { schema: 1, bindings: { 'command-guard': { EXTRA_RULES: [bad, GOOD_RULE] } } };
+  assert.deepEqual(bindingFrom(ruleData, 'command-guard', 'EXTRA_RULES', []), [bad, GOOD_RULE]);
+});
+
+test('bindingFrom (DEC-45): any other binding whose pattern does not compile still throws where it is read; so does revive', () => {
+  assert.throws(() => bindingFrom({ schema: 1, paths: { critical: ['('] } }, 'review-gate', 'CRITICAL', []), /Unterminated group/);
+  assert.throws(() => revive({ re: '(' }), /Unterminated group/);
+});
+
+test('entryProblem pattern: a RegExp or a compiling {re, flags} is usable; each other entry has its why', () => {
+  assert.equal(entryProblem('pattern', /^a/), null);
+  assert.equal(entryProblem('pattern', { re: '^a', flags: 'i' }), null);
+  assert.equal(entryProblem('pattern', '^x/'), NOT_PATTERN);
+  assert.equal(entryProblem('pattern', { re: '^a', other: 1 }), NOT_PATTERN);
+  assert.equal(entryProblem('pattern', { re: '(' }), UNTERMINATED);
+});
+
+test('entryProblem rule: a {name, re, reason, flags, owner} that compiles is usable; each other entry has its why', () => {
+  assert.equal(entryProblem('rule', GOOD_RULE), null);
+  assert.equal(entryProblem('rule', { ...GOOD_RULE, re: /^make$/, flags: 'i', owner: true }), null);
+  assert.equal(entryProblem('rule', 'no-make'), 'not an object');
+  assert.equal(entryProblem('rule', { re: '^make$', reason: 'r' }), 'no name');
+  assert.equal(entryProblem('rule', { name: 'n', re: '', reason: 'r' }), 'no re');
+  assert.equal(entryProblem('rule', { name: 'n', re: '^make$' }), 'no reason');
+  assert.equal(entryProblem('rule', { ...GOOD_RULE, flags: 'zz' }), 'flags must be letters of dgimsuy');
+  assert.equal(entryProblem('rule', { ...GOOD_RULE, owner: 'yes' }), 'owner must be true or false');
+  assert.equal(entryProblem('rule', { ...GOOD_RULE, test: 'x' }), 'unknown key test');
+  assert.equal(entryProblem('rule', { ...GOOD_RULE, re: '(' }), UNTERMINATED);
+});
+
+test('usableEntries: the usable entries compiled, each other one dropped with its index and why; never throws', () => {
+  const p = usableEntries('edit-guard', 'PROTECTED', [{ re: '^gen/' }, '^x/', { re: '(' }]);
+  assert.deepEqual(p.kept, [/^gen\//]);
+  assert.deepEqual(p.dropped, [
+    { module: 'edit-guard', name: 'PROTECTED', index: 1, why: NOT_PATTERN },
+    { module: 'edit-guard', name: 'PROTECTED', index: 2, why: UNTERMINATED },
+  ]);
+  const r = usableEntries('command-guard', 'EXTRA_RULES', [GOOD_RULE, { name: 'n', re: 'x' }, { ...GOOD_RULE, flags: 'zz' }]);
+  assert.deepEqual(r.kept, [{ name: 'no-make', re: /^make$/, reason: 'run the scoped build', owner: false }]);
+  assert.deepEqual(r.dropped, [
+    { module: 'command-guard', name: 'EXTRA_RULES', index: 1, why: 'no reason' },
+    { module: 'command-guard', name: 'EXTRA_RULES', index: 2, why: 'flags must be letters of dgimsuy' },
+  ]);
+  assert.deepEqual(usableEntries('command-guard', 'EXTRA_RULES', {}), { kept: [], dropped: [] });
+});
+
+test('validateBindings (DEC-44): each unusable guard list entry, as written, is a problem; a guard list that is no list is one', () => {
+  const obj = {
+    schema: 1,
+    bindings: {
+      'edit-guard': { PROTECTED: [{ re: '^gen/' }, '^x/', { re: '(' }] },
+      'command-guard': { EXTRA_RULES: [GOOD_RULE, { name: 'n', re: 'x' }, { ...GOOD_RULE, flags: 'zz' }] },
+    },
+  };
+  assert.deepEqual(validateBindings(obj), [
+    `bindings.edit-guard.PROTECTED[1]: ${NOT_PATTERN}; the guard drops it`,
+    `bindings.edit-guard.PROTECTED[2]: ${UNTERMINATED}; the guard drops it`,
+    'bindings.command-guard.EXTRA_RULES[1]: no reason; the guard drops it',
+    'bindings.command-guard.EXTRA_RULES[2]: flags must be letters of dgimsuy; the guard drops it',
+  ]);
+  assert.deepEqual(validateBindings({ schema: 1, bindings: { 'command-guard': { EXTRA_RULES: {} } } }), ['bindings.command-guard.EXTRA_RULES must be a list']);
+});
+
+test('alias CRITICAL (DEC-51): a {re, flags} with g revives without it, so every critical path matches', () => {
+  const data = { schema: 1, paths: { critical: [{ re: '^src/auth/', flags: 'g' }] } };
+  const got = bindingFrom(data, 'review-gate-core', 'CRITICAL', []);
+  assert.equal(got.length, 1);
+  assert.equal(got[0].test('src/auth/a.ts'), true);
+  assert.equal(got[0].test('src/auth/a.ts'), true, 'a second test() of the same path still matches');
+  assert.ok(['src/auth/a.ts', 'src/auth/b.ts', 'src/auth/c.ts'].every((p) => got.some((re) => re.test(p))), 'every critical path matches');
+  assert.equal(got[0].flags, '');
+  const gi = bindingFrom({ schema: 1, paths: { critical: [{ re: '^src/auth/', flags: 'gi' }] } }, 'review-gate-core', 'CRITICAL', []);
+  assert.equal(gi[0].flags, 'i');
+});
+
+test('usableEntries PROTECTED (DEC-51): a pattern entry with g or y is kept without them, revived or a RegExp', () => {
+  const data = { schema: 1, bindings: { 'edit-guard': { PROTECTED: [{ re: '^gen/', flags: 'gy' }] } } };
+  const { kept, dropped } = usableEntries('edit-guard', 'PROTECTED', bindingFrom(data, 'edit-guard', 'PROTECTED', []));
+  assert.deepEqual(dropped, []);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].test('gen/a.ts'), true);
+  assert.equal(kept[0].test('gen/a.ts'), true, 'a second test() of the same path still matches');
+  assert.ok(['gen/a.ts', 'gen/b.ts', 'gen/c.ts'].every((p) => kept.some((re) => re.test(p))), 'every protected path matches');
+  assert.equal(kept[0].flags, '');
+  const direct = usableEntries('edit-guard', 'PROTECTED', [/^gen\//g]).kept[0];
+  assert.equal(direct.source, '^gen\\/');
+  assert.equal(direct.flags, '');
+});
+
+test('usableEntries EXTRA_RULES (DEC-51): a rule regex drops g and y and keeps its other flags', () => {
+  const data = { schema: 1, bindings: { 'command-guard': { EXTRA_RULES: [{ name: 'r', re: '^make', reason: 'x', flags: 'g' }] } } };
+  const { kept, dropped } = usableEntries('command-guard', 'EXTRA_RULES', bindingFrom(data, 'command-guard', 'EXTRA_RULES', []));
+  assert.deepEqual(dropped, []);
+  assert.equal(kept[0].re.test('make all'), true);
+  assert.equal(kept[0].re.test('make all'), true, 'a second test() of the same command still matches');
+  assert.equal(kept[0].re.flags, '');
+  const ruled = usableEntries('command-guard', 'EXTRA_RULES', [{ name: 'r', re: /^make/gi, reason: 'x' }]).kept[0];
+  assert.equal(ruled.re.source, '^make');
+  assert.equal(ruled.re.flags, 'i');
+  const every = usableEntries('command-guard', 'EXTRA_RULES', [{ name: 'r', re: /^make/dgimsuy, reason: 'x' }]).kept[0];
+  assert.equal(every.re.flags, 'dimsu', 'd, i, m, s and u stay');
+});
+
+test('bindingFrom (C3): a guard list bound as no list keeps the default with a kind line, never revived, never a throw', () => {
+  const bad = { re: '(' };
+  const fallback = [/x/];
+  const protectedData = { schema: 1, bindings: { 'edit-guard': { PROTECTED: bad } } };
+  assert.equal(bindingFrom(protectedData, 'edit-guard', 'PROTECTED', fallback), fallback);
+  const ruleData = { schema: 1, bindings: { 'command-guard': { EXTRA_RULES: bad } } };
+  assert.equal(bindingFrom(ruleData, 'command-guard', 'EXTRA_RULES', fallback), fallback);
+  assert.deepEqual(bindingErrors(), [
+    'bindings.edit-guard.PROTECTED (edit-guard:PROTECTED): expected array, got object; the default stands',
+    'bindings.command-guard.EXTRA_RULES (command-guard:EXTRA_RULES): expected array, got object; the default stands',
+  ]);
+  assert.deepEqual(validateBindings({ schema: 1, bindings: { 'edit-guard': { PROTECTED: bad }, 'command-guard': { EXTRA_RULES: bad } } }), [
+    'bindings.edit-guard.PROTECTED must be a list',
+    'bindings.command-guard.EXTRA_RULES must be a list',
+  ]);
+});
+
+test('bindingFrom (C3): any other binding whose {re, flags} does not compile keeps the default with one line; validateBindings fails it', () => {
+  const fallback = [/x/];
+  const own = { schema: 1, bindings: { 'review-gate': { CRITICAL: [{ re: '(' }] } } };
+  assert.equal(bindingFrom(own, 'review-gate', 'CRITICAL', fallback), fallback);
+  const aliased = { schema: 1, paths: { critical: [{ re: '(' }] } };
+  assert.equal(bindingFrom(aliased, 'review-gate-core', 'CRITICAL', fallback), fallback);
+  assert.deepEqual(bindingErrors(), [
+    `bindings.review-gate.CRITICAL (review-gate:CRITICAL): ${UNTERMINATED}; the default stands`,
+    `paths.critical (review-gate-core:CRITICAL): ${UNTERMINATED}; the default stands`,
+  ]);
+  assert.deepEqual(validateBindings(own), [`bindings.review-gate.CRITICAL: ${UNTERMINATED}`]);
+  assert.deepEqual(validateBindings(aliased), ['paths: {"re":"("} does not compile']);
+});
+
+test('entryProblem rule (C5): cite is a known key; a string cite is kept, any other cite is dropped', () => {
+  const cited = { ...GOOD_RULE, cite: 'transcript 2026-11-20' };
+  assert.equal(entryProblem('rule', cited), null);
+  const kept = usableEntries('command-guard', 'EXTRA_RULES', [cited]);
+  assert.equal(kept.kept.length, 1);
+  assert.deepEqual(kept.dropped, []);
+  assert.equal(entryProblem('rule', { ...GOOD_RULE, cite: 7 }), 'cite is not a string');
+  assert.deepEqual(usableEntries('command-guard', 'EXTRA_RULES', [{ ...GOOD_RULE, cite: 7 }]).dropped, [
+    { module: 'command-guard', name: 'EXTRA_RULES', index: 0, why: 'cite is not a string' },
+  ]);
+  assert.deepEqual(validateBindings({ schema: 1, bindings: { 'command-guard': { EXTRA_RULES: [cited] } } }), []);
+});
+
+test('validateBindings (A6): a bound harness-guard SCOPE other than repo or checkout is one problem naming it', () => {
+  assert.deepEqual(validateBindings({ schema: 1, bindings: { 'harness-guard': { SCOPE: 'chekout' } } }), [
+    'bindings.harness-guard.SCOPE: "chekout" is not repo or checkout',
+  ]);
+  for (const scope of ['repo', 'checkout']) assert.deepEqual(validateBindings({ schema: 1, bindings: { 'harness-guard': { SCOPE: scope } } }), [], scope);
+});
+
+test('alias command-guard:MAINLINE (DEC-61, kind protect): the mainline field joins the default; an explicit binding decides alone', () => {
+  const def = ['main', 'master'];
+  const rows = [
+    [{ schema: 1 }, ['main', 'master']],
+    [{ schema: 1, mainline: 'main' }, ['main', 'master']],
+    [{ schema: 1, mainline: 'develop' }, ['develop', 'main', 'master']],
+    [{ schema: 1, mainline: ['develop', 'release'] }, ['develop', 'release', 'main', 'master']],
+    [{ schema: 1, mainline: 'develop', bindings: { 'command-guard': { MAINLINE: ['main'] } } }, ['main']],
+  ];
+  for (const [data, want] of rows) assert.deepEqual(bindingFrom(data, 'command-guard', 'MAINLINE', def), want, JSON.stringify(data));
+  assert.deepEqual(def, ['main', 'master'], 'the fallback is never changed');
+  assert.deepEqual(bindingFrom({ schema: 1, mainline: 'develop' }, 'harness-guard', 'MAINLINE', ['main']), ['develop']);
+  assert.deepEqual(bindingErrors(), []);
+});
+
+test('revive (DEC-51): g and y are dropped at any depth, and an entry with them is never a problem', () => {
+  assert.equal(revive({ a: { b: [{ re: 'x', flags: 'gimsy' }] } }).a.b[0].flags, 'ims');
+  assert.equal(entryProblem('rule', { name: 'r', re: 'x', reason: 'y', flags: 'gy' }), null);
+  assert.equal(entryProblem('pattern', { re: 'x', flags: 'g' }), null);
+  assert.deepEqual(validateBindings({
+    schema: 1,
+    paths: { critical: [{ re: '^src/auth/', flags: 'g' }] },
+    bindings: {
+      'edit-guard': { PROTECTED: [{ re: '^gen/', flags: 'gy' }] },
+      'command-guard': { EXTRA_RULES: [{ name: 'r', re: 'x', reason: 'y', flags: 'gy' }] },
+    },
+  }), []);
 });

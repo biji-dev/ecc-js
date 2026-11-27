@@ -12,6 +12,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { pathToFileURL } = require('url');
 const { test } = require('node:test');
+const { isDeepStrictEqual } = require('node:util');
 
 const ROOT = path.join(__dirname, '..', '..');
 const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
@@ -95,8 +96,9 @@ test('JS form 1: a [B] block from the start marker to the end marker', async () 
   ].join('\n');
   assert.deepStrictEqual(findRegions(text, 'js'), [{ start: 3, end: 9, form: 'block' }]);
   const x = extractBindings(text, { kind: 'js' });
-  assert.deepStrictEqual(x.values, { LEDGER: 'docs/ledger.md', SLOTS: [1, 2, 3], TOTAL: 6 });
-  assert.deepStrictEqual(x.unparsed, []);
+  assert.deepStrictEqual(x.values, { LEDGER: 'docs/ledger.md', SLOTS: [1, 2, 3] });
+  assert.deepStrictEqual(x.unparsed, [{ name: 'TOTAL', line: 9, source: 'const TOTAL = SLOTS.length * 2; // refers to an earlier binding', error: 'not a literal value', refused: true, rule: 'strictB' }],
+    'an expression over an earlier binding is refused by strictB, never evaluated');
   assert.deepStrictEqual(x.stray, []);
   assert.strictEqual(x.gates, null);
 });
@@ -134,7 +136,7 @@ test('JS form 2: one declaration line with a trailing [B] marker, env defaults r
   assert.deepStrictEqual(x.stray, [], 'header prose that mentions [B] mid-line is neither a region nor stray');
 });
 
-test('JS form 3: a comment that starts with [B], more comments, one declaration that may span lines and hold functions', async () => {
+test('JS form 3: a comment that starts with [B], more comments, one declaration that may span lines; one that holds a function is refused', async () => {
   const { extractBindings, findRegions } = await load('extract.mjs');
   const text = [
     "import { basename } from 'node:path';",
@@ -158,8 +160,10 @@ test('JS form 3: a comment that starts with [B], more comments, one declaration 
   const x = extractBindings(text, { kind: 'js' });
   assert.deepStrictEqual(x.values, { MAINLINE: ['main', 'ledger'] });
   assert.ok(!('EXTRA_RULES' in x.values), 'a value holding a function never lands in values');
-  assert.ok(x.functions.EXTRA_RULES.startsWith('[') && x.functions.EXTRA_RULES.includes("name: 'ledger-dev'"));
-  assert.ok(x.functions.EXTRA_RULES.endsWith(']'), 'the whole value source, without the semicolon');
+  assert.deepStrictEqual(x.functions, {}, 'strictB refuses a function: no function binding comes out');
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['EXTRA_RULES', 9, 'holds a function', true]]);
+  assert.strictEqual(x.unparsed[0].source, text.split('\n').slice(8, 15).join('\n'), 'the whole declaration text, never cut');
+  assert.deepStrictEqual(x.lines, []);
 });
 
 test('JS v14 form: b(module, NAME, default) and Number(process.env.X ?? b(...)) read the default', async () => {
@@ -177,7 +181,7 @@ test('JS v14 form: b(module, NAME, default) and Number(process.env.X ?? b(...)) 
   assert.deepStrictEqual(other.unparsed.map((u) => u.name), ['LEDGER_DIR', 'WARN', 'RULES'], 'another module name is unparsed');
 });
 
-test('JS: a value that cannot be evaluated goes to unparsed, never out of the function; stray markers are listed', async () => {
+test('JS: a value strictB refuses goes to unparsed, a statement with no name to lines; stray markers are listed', async () => {
   const { extractBindings } = await load('extract.mjs');
   const text = [
     '// ---- [B] project bindings',
@@ -197,11 +201,243 @@ test('JS: a value that cannot be evaluated goes to unparsed, never out of the fu
   ].join('\n');
   const x = extractBindings(text, { kind: 'js' });
   assert.deepStrictEqual(x.values, { AFTER: 2 });
-  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line]), [['FROM_IMPORT', 2], ['LOOP', 3], ['notADeclaration', 4]],
-    'a function in a block is one entry, its inner declarations are not read');
-  assert.match(x.unparsed[0].error, /HOSTS/);
-  assert.match(x.unparsed[1].error, /timed out/i);
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.refused]), [['FROM_IMPORT', 2, true], ['LOOP', 3, true], ['inner', 5, true]]);
+  assert.strictEqual(x.unparsed[0].error, 'holds a function');
+  assert.strictEqual(x.unparsed[1].error, 'holds a function');
+  assert.strictEqual(x.unparsed[2].error, 'joined to a function statement');
+  assert.deepStrictEqual(x.lines, [{ line: 4, source: text.split('\n').slice(3, 7).join('\n'), why: 'not a const declaration' }],
+    'a function in a block is one entry; its inner const is refused by name (DEC-71)');
   assert.deepStrictEqual(x.stray, [11, 13, 14]);
+});
+
+// DEC-57: the routes by which an install's [B] text reached the reading process's Function.
+const RE_CORE = '[/^src\\/core\\//]';
+const ESCAPES = [
+  ['b-ctor-caught', 'b.constructor', true],
+  ['b-ctor', 'b.constructor', false],
+  ['process-ctor-caught', 'process.constructor.constructor', true],
+  ['process-env-ctor-caught', 'process.env.constructor.constructor', true],
+  ['b-proto-ctor-caught', 'Object.getPrototypeOf(b).constructor', true],
+  ['array-ctor-caught', '[].constructor.constructor', true],
+];
+const block = (...decl) => ['// ---- [B] project bindings', ...decl, '// ---- end [B]', 'export const MECH = 1;'].join('\n');
+
+test('DEC-57: no escape route in a [B] region runs host code; each is refused', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const ran = [];
+  const notRefused = [];
+  for (const [id, route, caught] of ESCAPES) {
+    const marker = `__fx4a_ran_${id.replace(/-/g, '_')}`;
+    const code = `${route}('globalThis.${marker} = 1')()`;
+    const line = caught
+      ? `export const CRITICAL = (() => { try { ${code}; } catch (e) { e; } return ${RE_CORE}; })();`
+      : `export const CRITICAL = (${code}, ${RE_CORE});`;
+    delete globalThis[marker];
+    let x = null;
+    try {
+      x = extractBindings(block(line), { kind: 'js', module: 'review-gate-core' });
+    } catch {
+      // a throw is no host run; the refusal check below names it
+    }
+    if (globalThis[marker]) ran.push(id);
+    delete globalThis[marker];
+    const refused = x !== null && isDeepStrictEqual(x.values, {})
+      && isDeepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.source, u.refused]), [['CRITICAL', 2, line, true]]);
+    if (!refused) notRefused.push(id);
+  }
+  assert.deepStrictEqual(ran, [], 'routes whose code ran in this process');
+  assert.deepStrictEqual(notRefused, [], 'routes not refused');
+});
+
+test('DEC-66: a b() call that names another module is refused', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const x = extractBindings(block("export const X = b('other', 'X', 1);"), { kind: 'js', module: 'mine' });
+  assert.deepStrictEqual(x.values, {});
+  assert.deepStrictEqual(x.unparsed, [{ name: 'X', line: 2, source: "export const X = b('other', 'X', 1);", error: 'b() names module other, not mine', refused: true, rule: 'scanner' }]);
+  assert.deepStrictEqual(extractBindings(block("export const X = b('mine', 'X', 1);"), { kind: 'js', module: 'mine' }).values, { X: 1 });
+});
+
+test('a function statement and a stray expression in a region land in lines, not unparsed', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const text = block('run();', 'export function helper() {', '  return 1;', '}', "export const KEPT = 'kept';");
+  const x = extractBindings(text, { kind: 'js', module: 'shop' });
+  assert.deepStrictEqual(x.values, { KEPT: 'kept' });
+  assert.deepStrictEqual(x.unparsed, []);
+  assert.deepStrictEqual(x.lines, [
+    { line: 2, source: 'run();', why: 'not a const declaration' },
+    { line: 3, source: 'export function helper() {\n  return 1;\n}', why: 'not a const declaration' },
+  ]);
+});
+
+test('the two fx6 variants a closure trusted are refused on the strict side, with no value', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  for (const line of [
+    'export const CRITICAL = ({ import: [/^src\\/core\\//] }).import;',
+    "export const CRITICAL = (typeof process.versions === 'undefined' ? [/^src\\/core\\//] : []);",
+  ]) {
+    const x = extractBindings(block(line), { kind: 'js', module: 'review-gate-core' });
+    assert.ok(!('CRITICAL' in x.values), `${line}: a value`);
+    assert.deepStrictEqual(x.unparsed, [{ name: 'CRITICAL', line: 2, source: line, error: 'not a literal value', refused: true, rule: 'strictB' }], line);
+  }
+});
+
+// DEC-71: a const strictB joins into a nameless statement is refused by its own NAME.
+const FN = 'joined to a function statement';
+const STMT = 'joined to a statement';
+const SWALLOWED = [
+  ['after a function on its line', ['function f() {} export const CRITICAL = [/^src\\/core\\//];'], 2, FN],
+  ['after a function with a body on its line', ['function f() { return 1 } export const CRITICAL = [/a/];'], 2, FN],
+  ['after a class on its line', ['class K {} export const CRITICAL = [/a/];'], 2, STMT],
+  ['inside an if block', ['if (a) {', 'export const CRITICAL = [/a/];', '}'], 3, STMT],
+  ['inside an unclosed function', ['function f() {', 'export const CRITICAL = [/a/];', '}'], 3, FN],
+  ['after a template with a substitution', ['function f() { return `${"}"}`; }', 'export const CRITICAL = [/a/];'], 3, FN],
+];
+
+test('DEC-71: a const swallowed into a nameless statement is refused by its NAME; the nameless entry stays in lines', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  for (const [shape, decl, line, error] of SWALLOWED) {
+    const x = extractBindings(block(...decl), { kind: 'js', module: 'review-gate-core' });
+    assert.ok(!('CRITICAL' in x.values), `${shape}: a value`);
+    assert.ok(x.lines.length >= 1 && x.lines[0].line === 2 && x.lines[0].source.includes('export const CRITICAL'), `${shape}: lines ${JSON.stringify(x.lines)}`);
+    assert.deepStrictEqual(x.unparsed.filter((u) => u.name === 'CRITICAL'), [{ name: 'CRITICAL', line, source: x.lines[0].source, error, refused: true, rule: 'scanner' }], shape);
+  }
+});
+
+test('DEC-71: two consts after a function on one line: the swallowed one is refused, the one strictB names is not added twice', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const text = block("function f() {} export const CRITICAL = [/a/]; export const MAINLINE = ['main'];");
+  const x = extractBindings(text, { kind: 'js', module: 'review-gate-core' });
+  assert.deepStrictEqual(x.values, { MAINLINE: ['main'] });
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['CRITICAL', 2, FN, true]]);
+  assert.strictEqual(x.lines.length, 1);
+});
+
+test('DEC-71: a const inside a function body is refused by its NAME; the value after the function is unchanged', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const text = block('function helper() {', '  const CRITICAL = [/x/];', '  return CRITICAL;', '}', 'export const OTHER = 1;');
+  const x = extractBindings(text, { kind: 'js', module: 'review-gate-core' });
+  assert.deepStrictEqual(x.values, { OTHER: 1 });
+  assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['CRITICAL', 3, FN, true]]);
+  assert.deepStrictEqual(x.lines.map((l) => l.line), [2]);
+});
+
+test('DEC-71: every declarator of a const is named, split or swallowed, across a comma at a line end, once per file', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const { strictB } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'replay', 'strict-b.mjs')).href);
+  const read = (...decl) => {
+    const text = block(...decl);
+    const x = extractBindings(text, { kind: 'js', module: 'shop' });
+    return { x, first: strictB(text, x.regions).find((e) => e.name === 'A') };
+  };
+  const same = 'declared in the same const as A';
+
+  const split = read("export const A = [1, 2], B = { x: 1, y: 2 }, C = 'a,b';");
+  assert.deepStrictEqual(split.x.values, {});
+  assert.deepStrictEqual(split.x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['A', 2, split.first.why, true], ['B', 2, same, true], ['C', 2, same, true]]);
+
+  const swallowed = read('function f() {} export const A = 1, B = [/a/];');
+  assert.deepStrictEqual(swallowed.x.values, {});
+  assert.deepStrictEqual(swallowed.x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['A', 2, FN, true], ['B', 2, FN, true]]);
+
+  for (const first of ['export const A = 1,', 'export const A = 1, // the first']) {
+    const atEnd = read(first, '  B = 2;');
+    assert.deepStrictEqual(atEnd.x.values, {}, first);
+    assert.deepStrictEqual(atEnd.x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['A', 2, atEnd.first.why, true], ['B', 3, same, true]], first);
+  }
+
+  const k = extractBindings(block('function f() { return `${"}"}`; }', 'export const CRITICAL = [/a/];'), { kind: 'js', module: 'shop' });
+  assert.strictEqual(k.lines.length, 2, 'strictB gives two nameless entries on the function line');
+  assert.strictEqual(k.unparsed.filter((u) => u.name === 'CRITICAL').length, 1, 'a NAME is added once per file');
+});
+
+test('R1: every b() call counts, with a comment before its first argument; a module it cannot read is refused', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const other = 'b() names module unit-step-core, not session-resume';
+  for (const [decl, error] of [
+    [["export const STATE_DIR = b(/* use the step directory */ 'unit-step-core', 'STEPS_DIR', 'docs/plans');"], other],
+    [['export const STATE_DIR = b(// why', " 'unit-step-core', 'STEPS_DIR', 'docs/plans');"], other],
+    [["export const STATE_DIR = b /* c */ ('unit-step-core', 'STEPS_DIR', 'docs/plans');"], other],
+    [["export const STATE_DIR = b('session\\x2dresume', 'STATE_DIR', 'docs/plans');"], 'b() names a module this cannot read'],
+    [["export const STATE_DIR = b(`session-resume`, 'STATE_DIR', 'docs/plans');"], null],
+  ]) {
+    const x = extractBindings(block(...decl), { kind: 'js', module: 'session-resume' });
+    assert.ok(!('STATE_DIR' in x.values), `${decl.join('\n')}: a value`);
+    assert.deepStrictEqual(x.unparsed.map((u) => [u.name, u.line, u.source, u.refused]), [['STATE_DIR', 2, decl.join('\n'), true]], decl.join('\n'));
+    if (error !== null) assert.strictEqual(x.unparsed[0].error, error, decl.join('\n'));
+  }
+  const own = extractBindings(block("export const STATE_DIR = b(/* c */ 'session-resume', 'STATE_DIR', 'docs/plans');"), { kind: 'js', module: 'session-resume' });
+  assert.deepStrictEqual([own.values, own.unparsed], [{ STATE_DIR: 'docs/plans' }, []], 'the own module with a comment is carried');
+});
+
+test('R3: a nameless shell statement and a refused gates statement keep every line they continue over', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const stack = extractBindings(['# >>> unit-stack [B] - the slot range', 'source \\', '  scripts/project-stack.env', '# <<< unit-stack'].join('\n'), { kind: 'sh' });
+  assert.deepStrictEqual(stack.lines, [{ line: 2, source: 'source \\\n  scripts/project-stack.env', why: 'not an assignment or a function' }]);
+  const gates = extractBindings(['# >>> harness:gates [B]', 'gate env always \\', '  "run $LOCAL"', '# <<< harness:gates'].join('\n'), { kind: 'sh' });
+  assert.deepStrictEqual(gates.unparsed, [{ name: 'gates', line: 2, source: 'gate env always \\\n  "run $LOCAL"', error: 'a gate line with an expansion outside single quotes', rule: 'scanner' }]);
+});
+
+test('B-3: an entry drops only a whole comment-only tail; a line with code after a comment stays', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const comma = ['export const marker = 1', " /* owner note */ , REGISTRY = 'docs/custom-registry.md';"];
+  const x = extractBindings(block(...comma), { kind: 'js', module: 'session-resume' });
+  const marker = x.unparsed.find((u) => u.name === 'marker');
+  assert.strictEqual(marker.source, comma.join('\n'), 'the marker source holds both lines');
+  assert.deepStrictEqual(x.unparsed.filter((u) => u.name === 'REGISTRY').map((u) => [u.line, u.error, u.rule]), [[3, 'declared in the same const as marker', 'scanner']]);
+
+  const tpl = ["function helper() { return `${'}'}`; }", "/* owner note */ export const REGISTRY = 'docs/custom-registry.md';"];
+  const t = extractBindings(block(...tpl), { kind: 'js', module: 'session-resume' });
+  assert.ok(t.lines.length >= 1, JSON.stringify(t.lines));
+  for (const l of t.lines) assert.strictEqual(l.source, tpl.join('\n'), 'the nameless source keeps both lines');
+  assert.deepStrictEqual(t.unparsed.map((u) => [u.name, u.line, u.error]), [['REGISTRY', 3, 'joined to a function statement']]);
+
+  const decl = "export const REGISTRY = 'docs/custom-registry.md';";
+  const c = extractBindings(block(decl, '/**', ' * an owner note', ' */', '// and a line comment', ''), { kind: 'js', module: 'session-resume' });
+  assert.deepStrictEqual([c.values, c.unparsed, c.lines], [{ REGISTRY: 'docs/custom-registry.md' }, [], []]);
+  assert.deepStrictEqual(c.tokens.accepted, [{ name: 'REGISTRY', line: 2, source: decl }], 'a whole block comment after an entry is dropped');
+});
+
+test('DEC-72, DEC-73: the token facts of one text: counts over the token text, and the escape test', async () => {
+  const { extractBindings, countName } = await load('extract.mjs');
+  const BS = String.fromCharCode(92);
+  const E = String.fromCharCode(0xe9);
+  const text = [
+    '// [M] mechanism. [B] binding: SHOP_DIR below, the header prose is no token text.',
+    "export const MECH_ONLY = 'SHOP_DIR outside every region';",
+    '// ---- [B] project bindings',
+    `export const SHOP_DIR = 'caf${BS}u00e9/shop'; // the SHOP_DIR`,
+    'export const lower = SHOP_DIR;',
+    '// ---- end [B]',
+    "const KEEP = 1; // [B] keep $x_1 KEEP",
+  ].join('\n');
+  const x = extractBindings(text, { kind: 'js' });
+  assert.deepStrictEqual(x.values, { SHOP_DIR: `caf${E}/shop`, lower: `caf${E}/shop`, KEEP: 1 });
+  assert.deepStrictEqual(x.tokens.lines.map((l) => l.line), [3, 4, 5, 6, 7]);
+  assert.deepStrictEqual(x.tokens.counts, { B: 3, KEEP: 2, SHOP_DIR: 3, lower: 1 }, 'UPPER_SNAKE runs and the text\'s own names; never `x_1` or a header word');
+  assert.deepStrictEqual(Object.keys(x.tokens.counts), ['B', 'KEEP', 'SHOP_DIR', 'lower'], 'byte order');
+  assert.strictEqual(x.tokens.escape, false, 'an escape inside an accepted entry is no identifier escape');
+  assert.strictEqual(x.tokens.escapeAt, null);
+  assert.strictEqual(countName('SHOP_DIR', x.tokens.lines.map((l) => l.text).join('\n')), 3);
+  assert.strictEqual(countName('$x', 'a$x $x b$x $x1 $x'), 2);
+
+  const esc = extractBindings(text.replace('// ---- end [B]', `// see ${BS}x41\n// ---- end [B]`), { kind: 'js' });
+  assert.strictEqual(esc.tokens.escape, true);
+  assert.deepStrictEqual(esc.tokens.escapeAt, { line: 6, text: `// see ${BS}x41` });
+  assert.strictEqual(extractBindings(`X='${BS}u0041' # [B] x\n`, { kind: 'sh' }).tokens.escape, false, 'escape is a js test');
+});
+
+test('DEC-72: build-history stores what extract gives as counts and escape', async () => {
+  const { buildHistory } = await load('build-history.mjs');
+  const { extractBindings, kindOf } = await load('extract.mjs');
+  const builtFrom = builtFromHere();
+  if (!builtFrom) return;
+  const { history, texts } = buildHistory({ repo: ROOT, from: builtFrom });
+  const [key, text] = [...texts].find(([k]) => k.startsWith('templates/session-resume.mjs\0'));
+  const [rel, sha] = key.split('\0');
+  const x = extractBindings(text, { kind: kindOf(rel) });
+  assert.deepStrictEqual(history.templates[rel][sha].counts, x.tokens.counts);
+  assert.strictEqual(history.templates[rel][sha].escape, x.tokens.escape);
+  assert.ok(Object.keys(x.tokens.counts).includes('REGISTRY'), JSON.stringify(x.tokens.counts));
 });
 
 test('toCarried: RegExp -> {re, flags}, deep; other values as they are', async () => {
@@ -375,6 +611,28 @@ test('every current template with [B] extracts with no stray marker and nothing 
   assert.strictEqual(docs.values.CONFIG.rulesDir, '.claude/rules');
 });
 
+test('strictB refuses nothing in any [B] region the runtime ships (runtime/ and templates/, test files left out)', async () => {
+  const { findRegions } = await load('extract.mjs');
+  const { strictB } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'replay', 'strict-b.mjs')).href);
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true })
+    .flatMap((d) => (d.name === 'node_modules' ? [] : d.isDirectory() ? walk(path.join(dir, d.name)) : [path.join(dir, d.name)]));
+  const files = ['runtime', 'templates'].flatMap((d) => walk(path.join(SKILL, d)))
+    .filter((f) => /\.(mjs|cjs|js)$/.test(f) && !/\.test\./.test(path.basename(f)))
+    .map((f) => ({ rel: path.relative(SKILL, f).split(path.sep).join('/'), text: fs.readFileSync(f, 'utf8') }))
+    .filter((t) => t.text.includes('[B]'))
+    .sort((a, b) => (a.rel < b.rel ? -1 : 1));
+  let entries = 0;
+  const refused = [];
+  for (const t of files) {
+    const read = strictB(t.text, findRegions(t.text, 'js'));
+    entries += read.length;
+    for (const e of read) if (!e.ok) refused.push(`${t.rel}:${e.line} ${e.name} ${e.why}`);
+  }
+  assert.deepStrictEqual(refused, [], 'a [B] value migrate reads through strictB would read as nothing');
+  assert.ok(files.length >= 40, `only ${files.length} files with [B] read`);
+  assert.ok(entries >= 110, `only ${entries} entries read`);
+});
+
 test('history.json is current: a rebuild from its builtFrom gives the same bytes, and builtFrom is in HEAD', async () => {
   const builtFrom = builtFromHere();
   if (!builtFrom) return;
@@ -404,7 +662,12 @@ test('history.json: ASCII, under 300 KB, no template text, a sha256 per function
   assert.deepStrictEqual(shas, [history.builtFrom], 'builtFrom is the one commit sha in history.json');
   for (const byPath of Object.values(history.templates)) {
     for (const e of Object.values(byPath)) {
-      assert.deepStrictEqual(Object.keys(e), ['defaults', 'functions', 'gates', 'maskedSha', 'unparsed', 'first']);
+      assert.deepStrictEqual(Object.keys(e), ['defaults', 'functions', 'gates', 'maskedSha', 'unparsed', 'first', 'counts', 'escape']);
+      assert.ok(e.counts !== null && typeof e.counts === 'object' && !Array.isArray(e.counts), 'counts is an object');
+      const keys = Object.keys(e.counts);
+      assert.deepStrictEqual(keys, [...keys].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)), 'counts keys in byte order');
+      for (const k of keys) assert.ok(Number.isInteger(e.counts[k]) && e.counts[k] > 0, `counts.${k} ${e.counts[k]}`);
+      assert.strictEqual(typeof e.escape, 'boolean');
       for (const h of Object.values(e.functions)) assert.match(h, /^[0-9a-f]{64}$/);
       assert.match(e.maskedSha, /^[0-9a-f]{64}$/);
       assert.ok(Number.isInteger(e.first) && e.first >= 1, `first ${e.first}`);

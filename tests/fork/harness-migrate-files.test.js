@@ -401,6 +401,20 @@ test('tildePath (DEC-41, F-38): ~ and ~/ are HOME, ~<user> is that user\'s home 
   assert.strictEqual(hooksPathKind(top, '~no-such-user-zz9/hooks').kind, 'outside');
 });
 
+test('tildePath (12j): a ~<name> that is not a plain user name (bash reads ~0 and ~-0 as the cwd) is null, and no form runs a command', async () => {
+  const { tildePath } = await load('files-plan.mjs');
+  const dir = tmpDir('tilde-name');
+  const was = process.cwd();
+  process.chdir(dir);
+  try {
+    for (const v of ['~0/x', '~-0/x', '~1/x', '~-/x', '~-x/x', '~.x/x']) assert.strictEqual(tildePath(v), null, v);
+    for (const v of ['~x$(touch pwned)/hooks', '~x`touch pwned`/hooks', '~x;touch pwned', '~x|touch pwned']) assert.strictEqual(tildePath(v), null, v);
+  } finally {
+    process.chdir(was);
+  }
+  assert.deepStrictEqual(fs.readdirSync(dir), [], 'a tilde path ran a command');
+});
+
 test('planFiles (DEC-39): a linked worktree blocks first, naming its main checkout', async () => {
   const { planFiles } = await load('files-plan.mjs');
   const top = tmpDir('wt-main');

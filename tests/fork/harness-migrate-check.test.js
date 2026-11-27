@@ -108,13 +108,45 @@ async function v14Repo(tag) {
   git(top, ['add', '-A']);
   git(top, ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'v14']);
   // set after the commit: no stub ever runs here
-  git(top, ['config', 'core.hooksPath', '.githooks']);
+  git(top, ['config', 'core.hooksPath', path.join(fs.realpathSync(top), '.githooks')]);
   return top;
 }
 
-async function check(top) {
+async function check(top, harnessHome = tmpDir('home')) {
   const { checkMigration } = await load('migrate/check.mjs');
-  return checkMigration({ top, harnessHome: tmpDir('home'), runtimeDir: SKILL });
+  return checkMigration({ top, harnessHome, runtimeDir: SKILL });
+}
+
+/** Replace `from` with `to`, refusing unless `from` occurs exactly once. */
+function once(text, from, to) {
+  assert.strictEqual(text.split(from).length - 1, 1, `one occurrence of ${from}`);
+  return text.replace(from, () => to);
+}
+
+const GUARD_TEMPLATE = path.join(SKILL, 'templates', 'command-guard.mjs');
+const FUNCTION_RULES = [
+  'export const EXTRA_RULES = [',
+  '  {',
+  "    name: 'a-rule',",
+  "    test: ({ argv }) => argv[0] === 'make',",
+  "    reason: 'no make here',",
+  '  },',
+  '  {',
+  '    name: "b-rule",',
+  "    test: ({ argv }) => argv[0] === 'rake',",
+  "    reason: 'no rake here',",
+  '  },',
+  '];',
+].join('\n');
+
+/**
+ * An old command-guard copy in the snapshot <home>/migrate/<project>/<stamp>/old: the template with its EXTRA_RULES
+ * binding line replaced by `rules` (an old copy wrote the list in place).
+ */
+function oldGuard(home, project, stamp, rules, top) {
+  const text = once(fs.readFileSync(GUARD_TEMPLATE, 'utf8'), "export const EXTRA_RULES = b('command-guard', 'EXTRA_RULES', []);", rules);
+  put(path.join(home, 'migrate', project, stamp, 'old'), '.claude/hooks/command-guard.mjs', text);
+  put(path.join(home, 'migrate', project, stamp), 'index.json', { schema: 1, top: fs.realpathSync(top), files: [], created: [] });
 }
 
 /** The result blocks on `what`, its first FAIL. */
@@ -133,9 +165,10 @@ function ready(r) {
 test('check: a passing v14 repository is READY, every line in the check form', async () => {
   const r = await check(await v14Repo('pass'));
   ready(r);
-  for (const l of r.lines.slice(0, -1)) assert.match(l, /^MIGRATE check (OK|DIFF|FAIL) \S/);
+  for (const l of r.lines.slice(0, -1)) assert.match(l, /^MIGRATE check (OK|DIFF|FAIL|SKIP) \S/);
   assert.deepStrictEqual(r.lines, [
     'MIGRATE check OK bindings .agents/harness.json',
+    'MIGRATE check SKIP refused-bindings (no migrate record on this host)',
     'MIGRATE check OK manifest .agents/harness-manifest.json gone',
     'MIGRATE check OK stubs 4 current',
     'MIGRATE check OK core.hooksPath .githooks',
@@ -184,22 +217,139 @@ test('check: a stale stub (the mainline changed in harness.json) blocks', async 
   blockedOn(await check(top), 'stub .githooks/pre-push missing');
 });
 
-test('check: core.hooksPath unset or elsewhere blocks; a trailing slash passes', async () => {
+test('check: core.hooksPath unset, relative or elsewhere blocks; absolute passes, with or without a trailing slash', async () => {
   const top = await v14Repo('hookspath');
+  const absHooks = path.join(fs.realpathSync(top), '.githooks');
   git(top, ['config', '--unset', 'core.hooksPath']);
   blockedOn(await check(top), 'core.hooksPath is unset, not .githooks');
   git(top, ['config', 'core.hooksPath', '.husky']);
   blockedOn(await check(top), "core.hooksPath is .husky, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to .githooks, then run harness migrate again");
-  git(top, ['config', 'core.hooksPath', '.githooks/']);
-  ready(await check(top));
+  // a relative own .githooks: git run inside .git reads it from there and runs no hook
+  for (const v of ['.githooks', '.githooks/', './.githooks']) {
+    git(top, ['config', 'core.hooksPath', v]);
+    blockedOn(await check(top), `core.hooksPath is ${v}, a relative path: git reads it from the directory a command runs in, so a git command run inside .git runs no hook: git config core.hooksPath ${absHooks}`);
+  }
   // DEC-39: the own .githooks written absolute passes; a hooks dir outside the repository blocks
-  git(top, ['config', 'core.hooksPath', path.join(top, '.githooks')]);
-  const r = await check(top);
-  ready(r);
-  assert.ok(r.lines.includes('MIGRATE check OK core.hooksPath .githooks'), r.lines.join('\n'));
+  for (const v of [absHooks, `${absHooks}/`]) {
+    git(top, ['config', 'core.hooksPath', v]);
+    const r = await check(top);
+    ready(r);
+    assert.ok(r.lines.includes('MIGRATE check OK core.hooksPath .githooks'), r.lines.join('\n'));
+  }
   const out = tmpDir('hooks-outside');
   git(top, ['config', 'core.hooksPath', out]);
   blockedOn(await check(top), `core.hooksPath is outside the repository: ${out}: copy the hooks this repository needs into .githooks and set core.hooksPath to .githooks, then run harness migrate again`);
+});
+
+test("check: a linked worktree of a checked repository reads its main checkout's absolute .githooks as OK", async () => {
+  const top = await v14Repo('wt-main');
+  const wt = path.join(tmpDir('wt-side'), 'side');
+  git(top, ['worktree', 'add', '-q', '-b', 'side', wt]);
+  assert.strictEqual(git(wt, ['config', '--get', 'core.hooksPath']).trim(), path.join(fs.realpathSync(top), '.githooks'));
+  const r = await check(wt);
+  assert.ok(r.lines.includes('MIGRATE check OK core.hooksPath .githooks'), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => l.startsWith('MIGRATE check FAIL core.hooksPath')), r.lines.join('\n'));
+});
+
+test("check (C2): a linked worktree checks the stubs git runs, its main checkout's .githooks: a stub at 0644 there FAILs as stale", async () => {
+  const { guardChecks } = await load('migrate/check.mjs');
+  const top = await v14Repo('c2-main');
+  const wt = path.join(tmpDir('c2-side'), 'side');
+  git(top, ['worktree', 'add', '-q', '-b', 'side', wt]);
+  const stub = path.join(top, '.githooks', 'reference-transaction');
+  const what = 'stub .githooks/reference-transaction stale; harness migrate --apply rewrites it';
+  fs.chmodSync(stub, 0o644);
+  assert.notStrictEqual(fs.statSync(path.join(wt, '.githooks', 'reference-transaction')).mode & 0o100, 0, "the linked checkout's own copy is executable");
+  const g = guardChecks({ top: wt, runtimeDir: SKILL });
+  assert.strictEqual(g.code, 1, JSON.stringify(g.items));
+  assert.ok(g.items.some((x) => x.status === 'FAIL' && x.what === what), JSON.stringify(g.items));
+  const r = await check(wt);
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  assert.ok(r.lines.includes(`MIGRATE check FAIL ${what}`), r.lines.join('\n'));
+  // the same with a current stub there: OK
+  fs.chmodSync(stub, 0o755);
+  const okG = guardChecks({ top: wt, runtimeDir: SKILL });
+  assert.ok(okG.items.some((x) => x.status === 'OK' && x.what === 'stubs 4 current'), JSON.stringify(okG.items));
+  assert.ok(!okG.items.some((x) => x.status === 'FAIL'), JSON.stringify(okG.items));
+  const ok = await check(wt);
+  assert.ok(ok.lines.includes('MIGRATE check OK stubs 4 current'), ok.lines.join('\n'));
+  assert.ok(!ok.lines.some((l) => l.startsWith('MIGRATE check FAIL stub ')), ok.lines.join('\n'));
+});
+
+test("check (DEC-43): the newest snapshot's old command-guard with function rules blocks until harness.json binds EXTRA_RULES", async () => {
+  const top = await v14Repo('rules');
+  const home = tmpDir('rules-home');
+  oldGuard(home, 'shop', '20261125-090000', 'export const EXTRA_RULES = [];', top);
+  oldGuard(home, 'shop', '20261126-101500', FUNCTION_RULES, top);
+  const why = "command-guard.EXTRA_RULES: the old install's function rules (a-rule, b-rule) are not rewritten: set bindings.command-guard.EXTRA_RULES in .agents/harness.json (an empty list retires them)";
+  const r = await check(top, home);
+  blockedOn(r, why);
+  assert.strictEqual(r.lines[1], `MIGRATE check FAIL ${why}`, 'right after the bindings line');
+  // an empty list retires them
+  put(top, '.agents/harness.json', { ...HJ, bindings: { 'command-guard': { EXTRA_RULES: [] } } });
+  const ok = await check(top, home);
+  ready(ok);
+  assert.strictEqual(ok.lines[1], "MIGRATE check OK project rules: the old install's function rules are rewritten as data");
+});
+
+test('check (DEC-43): no snapshot, or a newest old copy with no function rules, prints no project-rules line; -2 beats the bare stamp', async () => {
+  const top = await v14Repo('rules-none');
+  const noRules = (r) => assert.ok(!r.lines.some((l) => /project rules|command-guard\.EXTRA_RULES/.test(l)), r.lines.join('\n'));
+  const empty = tmpDir('rules-empty');
+  const a = await check(top, empty);
+  ready(a);
+  noRules(a);
+  // the newest copy has EXTRA_RULES = []: an older one with function rules does not count
+  const home = tmpDir('rules-newest');
+  oldGuard(home, 'shop', '20261126-101500', FUNCTION_RULES, top);
+  oldGuard(home, 'shop', '20261127-080000', 'export const EXTRA_RULES = [];', top);
+  const b = await check(top, home);
+  ready(b);
+  noRules(b);
+  // a -2 stamp is newer than the same stamp with no suffix, and -10 newer than -2
+  const suffix = tmpDir('rules-suffix');
+  oldGuard(suffix, 'shop', '20261126-101500', 'export const EXTRA_RULES = [];', top);
+  oldGuard(suffix, 'shop', '20261126-101500-2', FUNCTION_RULES, top);
+  blockedOn(await check(top, suffix), "command-guard.EXTRA_RULES: the old install's function rules (a-rule, b-rule) are not rewritten: set bindings.command-guard.EXTRA_RULES in .agents/harness.json (an empty list retires them)");
+  oldGuard(suffix, 'shop', '20261126-101500-10', 'export const EXTRA_RULES = [];', top);
+  const c = await check(top, suffix);
+  ready(c);
+  noRules(c);
+});
+
+test('check (DEC-43, B-1): a deleted project or a missing harness.json never drops the function-rules hold: the snapshot is found by its repository', async () => {
+  const top = await v14Repo('rules-noproject');
+  const home = tmpDir('rules-noproject-home');
+  oldGuard(home, 'shop', '20261126-101500', FUNCTION_RULES, top);
+  const fail = "MIGRATE check FAIL command-guard.EXTRA_RULES: the old install's function rules (a-rule, b-rule) are not rewritten: set bindings.command-guard.EXTRA_RULES in .agents/harness.json (an empty list retires them)";
+  const { project: _project, ...noProject } = HJ;
+  put(top, '.agents/harness.json', noProject);
+  const a = await check(top, home);
+  assert.ok(a.lines.includes(fail), a.lines.join('\n'));
+  assert.strictEqual(a.code, 1, a.lines.join('\n'));
+  assert.notStrictEqual(a.lines[a.lines.length - 1], 'MIGRATE READY');
+  // no harness.json at all: nothing binds EXTRA_RULES
+  fs.rmSync(path.join(top, '.agents/harness.json'));
+  const b = await check(top, home);
+  assert.ok(b.lines.includes(fail), b.lines.join('\n'));
+  assert.strictEqual(b.code, 1, b.lines.join('\n'));
+  assert.notStrictEqual(b.lines[b.lines.length - 1], 'MIGRATE READY');
+});
+
+test('check (DEC-44): a guard binding entry that does not compile blocks on bindings, every problem on the line', async () => {
+  const top = await v14Repo('guard-entry');
+  put(top, '.agents/harness.json', { ...HJ, bindings: { 'edit-guard': { PROTECTED: [{ re: '(' }] } } });
+  const r = await check(top);
+  assert.strictEqual(r.code, 1, r.lines.join('\n'));
+  const line = r.lines.find((l) => l.startsWith('MIGRATE check FAIL bindings '));
+  assert.match(line, /^MIGRATE check FAIL bindings bindings\.edit-guard\.PROTECTED\[0\]: does not compile: .*; the guard drops it$/);
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${line.slice('MIGRATE check FAIL '.length)}`);
+  put(top, '.agents/harness.json', { ...HJ, bindings: { 'edit-guard': { PROTECTED: [{ re: '(' }, '^x/'] } } });
+  const two = await check(top);
+  assert.strictEqual(two.code, 1, two.lines.join('\n'));
+  const both = two.lines.find((l) => l.startsWith('MIGRATE check FAIL bindings '));
+  assert.match(both, /^MIGRATE check FAIL bindings bindings\.edit-guard\.PROTECTED\[0\]: does not compile: .*; the guard drops it; bindings\.edit-guard\.PROTECTED\[1\]: not a pattern: want \{"re": "<regex>", "flags": "<letters>"\}; the guard drops it$/);
+  assert.strictEqual(two.lines[two.lines.length - 1], `MIGRATE BLOCKED ${both.slice('MIGRATE check FAIL '.length)}`);
 });
 
 test('check (DEC-39, DEC-41): under husky each hook husky wraps runs its stub first; a stub hook husky does not wrap is a DIFF', async () => {
@@ -425,6 +575,140 @@ test('check: it writes nothing', async () => {
   await check(top);
   assert.strictEqual(git(top, ['status', '--porcelain', '--untracked-files=all']), before);
   assert.strictEqual(read(top, '.githooks/pre-commit'), stub);
+});
+
+// ---- fx4a2 (DEC-66, DEC-67, DEC-70) ------------------------------------------------------------------
+
+const SKIP_LINE = 'MIGRATE check SKIP refused-bindings (no migrate record on this host)';
+const isRefused = l => /^MIGRATE check \S+ refused-bindings/.test(l);
+/** A refused-bindings record in <home>/migrate/<project>/<stamp>/, as text or as JSON. -> its path */
+function putRecord(home, project, stamp, record, top = null) {
+  const dir = path.join(home, 'migrate', project, stamp);
+  if (top !== null) put(dir, 'index.json', { schema: 1, top: fs.realpathSync(top), files: [], created: [] });
+  put(dir, 'bindings-refused.json', record);
+  return path.join(dir, 'bindings-refused.json');
+}
+
+test('check (fx4a2): no record on this host is one SKIP line that changes nothing else; a record that lists nothing gives the same code', async () => {
+  const top = await v14Repo('rec-skip');
+  const none = await check(top, tmpDir('rec-skip-none'));
+  ready(none);
+  assert.deepStrictEqual(none.lines.filter(isRefused), [SKIP_LINE], none.lines.join('\n'));
+  // no harness home at all, and a snapshot dir without a record, are the same SKIP
+  const { checkMigration } = await load('migrate/check.mjs');
+  const noHome = await checkMigration({ top, harnessHome: null, runtimeDir: SKILL });
+  assert.deepStrictEqual(noHome.lines, none.lines);
+  const bare = tmpDir('rec-skip-bare');
+  fs.mkdirSync(path.join(bare, 'migrate', 'shop', '20261126-101500', 'old'), { recursive: true });
+  assert.deepStrictEqual((await check(top, bare)).lines, none.lines);
+  // an empty record: the OK line with zeros in its place, every other line and the code the same
+  const home = tmpDir('rec-skip-empty');
+  putRecord(home, 'shop', '20261126-101500', { schema: 1, handBound: [], unread: [], lines: [] }, top);
+  const empty = await check(top, home);
+  assert.strictEqual(empty.code, none.code);
+  assert.deepStrictEqual(empty.lines.filter(isRefused), ['MIGRATE check OK refused-bindings: 0 hand-bound, 0 unread and 0 lines acknowledged']);
+  assert.deepStrictEqual(empty.lines.filter(l => !isRefused(l)), none.lines.filter(l => !isRefused(l)));
+  // a failing repository: the SKIP line changes neither its code nor its first FAIL
+  put(top, '.gitignore', lines('node_modules/'));
+  const bad = await check(top, tmpDir('rec-skip-bad'));
+  blockedOn(bad, 'gitignore has no .agents/harness/daily/ line');
+  assert.deepStrictEqual(bad.lines.filter(isRefused), [SKIP_LINE]);
+  const badEmpty = await check(top, home);
+  assert.strictEqual(badEmpty.code, bad.code);
+  assert.deepStrictEqual(badEmpty.lines.filter(l => !isRefused(l)), bad.lines.filter(l => !isRefused(l)));
+  // harness.json with no project: this repository's record is still read (B-1)
+  put(top, '.agents/harness.json', { schema: 1, home: 'mac' });
+  assert.deepStrictEqual((await check(top, home)).lines.filter(isRefused), ['MIGRATE check OK refused-bindings: 0 hand-bound, 0 unread and 0 lines acknowledged']);
+});
+
+test('check (fx4a2): a record that does not parse, or is not the shape apply writes, FAILs naming its path', async () => {
+  const top = await v14Repo('rec-bad');
+  const home = tmpDir('rec-bad-home');
+  const good = { schema: 1, handBound: [], unread: [], lines: [] };
+  putRecord(home, 'shop', '20261125-090000', good, top);
+  const file = putRecord(home, 'shop', '20261126-101500', '{ "schema": 1,\n', top);
+  const what = `refused-bindings record ${file} does not parse`;
+  const r = await check(top, home);
+  blockedOn(r, what);
+  assert.deepStrictEqual(r.lines.filter(isRefused), [`MIGRATE check FAIL ${what}`], r.lines.join('\n'));
+  for (const shape of [
+    { ...good, schema: 2 },
+    { schema: 1, handBound: [], unread: [] },
+    { ...good, handBound: [{ module: 'session-resume', name: 'REGISTRY', path: 'x.mjs', line: 3 }] },
+    { ...good, unread: [{ module: 'session-resume', name: 'OLD', path: 'x.mjs', line: '3' }] },
+    { ...good, lines: [{ line: 3 }] },
+    [],
+  ]) {
+    put(path.dirname(file), 'bindings-refused.json', shape);
+    blockedOn(await check(top, home), what);
+  }
+  // a directory at the record's path cannot be vouched for either
+  fs.rmSync(file);
+  fs.mkdirSync(file);
+  blockedOn(await check(top, home), what);
+});
+
+test('check (DEC-70): with no mainline in the working-tree harness.json, the stubs are checked against the name they bake', async () => {
+  const { writeStubs } = await load('stubs/index.mjs');
+  const top = await v14Repo('baked');
+  await writeStubs({ top, mainline: 'trunk' });
+  assert.ok(read(top, '.githooks/pre-commit').split('\n').includes("MAINLINE='trunk'"));
+  put(top, '.agents/harness.json', { schema: 1, bindings: { 'session-resume': { MAX_BYTES: 5000 } } });
+  const r = await check(top);
+  assert.ok(r.lines.includes('MIGRATE check OK stubs 4 current'), r.lines.join('\n'));
+  assert.ok(!r.lines.some(l => l.startsWith('MIGRATE check FAIL stub ')), r.lines.join('\n'));
+  // a file that names a mainline still sets it: release against trunk stubs is four stale stubs
+  put(top, '.agents/harness.json', { schema: 1, mainline: 'release', bindings: { 'session-resume': { MAX_BYTES: 5000 } } });
+  const stale = await check(top);
+  assert.deepStrictEqual(stale.lines.filter(l => l.startsWith('MIGRATE check FAIL stub ')), ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push']
+    .map(n => `MIGRATE check FAIL stub .githooks/${n} stale; harness migrate --apply rewrites it`), stale.lines.join('\n'));
+  assert.ok(!stale.lines.includes('MIGRATE check OK stubs 4 current'), stale.lines.join('\n'));
+});
+
+// ---- fx4a2 r2 (B-1, B-3): a record belongs to its repository through its snapshot's index.json top ---------
+
+/** A snapshot <home>/migrate/<project>/<stamp>/ with an index.json naming `top` (or `index` as written, null: none) and a record. -> the record's path */
+function putSnapshot(home, project, stamp, { top = null, index = undefined, record }) {
+  const dir = path.join(home, 'migrate', project, stamp);
+  if (index !== null) put(dir, 'index.json', index !== undefined ? index : { schema: 1, top: fs.realpathSync(top), at: '2026-11-27T00:00:00.000Z', files: [], created: [] });
+  return putRecord(home, project, stamp, record);
+}
+
+test('check (fx4a2 r2): records are read by the repository their snapshot names, under any project name; one under the named project that names none FAILs', async () => {
+  const top = await v14Repo('rec-repo');
+  const other = await v14Repo('rec-repo-other');
+  const hand = { module: 'session-resume', name: 'REGISTRY', field: 'registry', default: '.claude/registry.md', path: '.claude/hooks/session-resume.mjs', line: 3 };
+  const gone = "MIGRATE check FAIL session-resume.REGISTRY: bound by hand at migrate (the old install's code at .claude/hooks/session-resume.mjs:3), now gone from .agents/harness.json: bind it again";
+  const record = { schema: 1, handBound: [hand], unread: [], lines: [] };
+  // another repository's record, under the named project and under another name: never read
+  const home = tmpDir('rec-repo-home');
+  putSnapshot(home, 'shop', '20261126-101500', { top: other, record });
+  putSnapshot(home, 'renamed', '20261126-101600', { top: other, record });
+  // a record with no index under another name: ignored
+  putSnapshot(home, 'renamed', '20261126-101700', { index: null, record });
+  assert.deepStrictEqual((await check(top, home)).lines.filter(isRefused), [SKIP_LINE]);
+  // this repository's record under another project name is read (an owner rename): the hold stands
+  putSnapshot(home, 'renamed', '20261126-101800', { top, record });
+  const read1 = await check(top, home);
+  assert.ok(read1.lines.includes(gone), read1.lines.join('\n'));
+  assert.ok(!read1.lines.includes(SKIP_LINE), read1.lines.join('\n'));
+  // the other repository reads only its own two records
+  const o = await check(other, home);
+  assert.ok(o.lines.includes(gone), o.lines.join('\n'));
+  // a record under the named project whose index names no repository cannot be traced: it FAILs, closed
+  const lost = tmpDir('rec-repo-lost');
+  for (const [i, index] of [null, '{ not json', { schema: 1 }, { schema: 1, top: 7 }].entries()) {
+    const file = putSnapshot(lost, 'shop', `20261126-10150${i}`, { index, record: { schema: 1, handBound: [], unread: [], lines: [] } });
+    const what = `refused-bindings record ${file}: its snapshot's index.json does not name a repository`;
+    const r = await check(top, lost);
+    assert.ok(r.lines.includes(`MIGRATE check FAIL ${what}`), r.lines.join('\n'));
+    assert.strictEqual(r.code, 1);
+  }
+  // an index.json that is a directory is not a regular file
+  const dirIndex = tmpDir('rec-repo-dirindex');
+  const file = putSnapshot(dirIndex, 'shop', '20261126-101500', { index: null, record: { schema: 1, handBound: [], unread: [], lines: [] } });
+  fs.mkdirSync(path.join(path.dirname(file), 'index.json'));
+  blockedOn(await check(top, dirIndex), `refused-bindings record ${file}: its snapshot's index.json does not name a repository`);
 });
 
 test('checklist: the AGENTS.md items name only the blocks that go, and the pointer item when none is there', async () => {

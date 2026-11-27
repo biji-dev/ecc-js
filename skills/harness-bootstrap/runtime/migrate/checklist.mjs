@@ -4,6 +4,7 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OWN_AGENTS } from '../install/copy.mjs';
+import { oneLine as one, regionText } from './bindings-plan.mjs';
 
 export const PAGE = '.agents/skills/task-runner/SKILL.md';
 export const PROCESS = '.agents/skills/task-runner/process.md';
@@ -20,7 +21,6 @@ export const POINTER_BLOCK = {
   names: [PAGE, 'reference/runner.md'],
 };
 
-const one = (s) => String(s).replace(/\r?\n/g, '\\n');
 const list = (v) => (Array.isArray(v) ? v : []);
 const at = (path, line) => (line ? `${path}:${line}` : path);
 
@@ -45,9 +45,10 @@ export const lineCount = (text) => (text === '' ? 0 : text.replace(/\n$/, '').sp
 
 /**
  * The checklist lines for the session's judgment half, in DEC-3's order. `plan` is the apply plan
- * ({bindings, files, ...}), `snapshotDir` the snapshot (holding `old/`), `runtimeDir` the runtime copy.
+ * ({bindings, files, ...}), `snapshotDir` the snapshot (holding `old/`), `runtimeDir` the runtime copy,
+ * `accepted` the REPLAY DIFF lines an --accept file in force accepted (DEC-60), without ` ACCEPTED`.
  */
-export function checklist({ plan, top, snapshotDir, runtimeDir } = {}) {
+export function checklist({ plan, top, snapshotDir, runtimeDir, accepted = [] } = {}) {
   const b = (plan && plan.bindings) || {};
   const lines = [];
   const item = (text) => lines.push(`MIGRATE checklist ${one(text)}`);
@@ -85,12 +86,15 @@ export function checklist({ plan, top, snapshotDir, runtimeDir } = {}) {
     item(`localfix diff ${old(x.path)} ${join(runtimeDir, ...String(x.template).split('/'))}`);
   }
 
-  for (const x of list(b.functions)) {
-    item(`function ${x.module}.${x.name} at ${at(x.path, x.line)}: not carried; its old body is in ${old(x.path)}`);
+  // DEC-65 to DEC-67: what migrate refused to read in the old [B] regions
+  for (const x of list(b.handBound)) {
+    item(`hand-bound ${x.module}.${x.name} in .agents/harness.json (${x.field}): the install's code was ${regionText(x.source)} at ${at(x.path, x.line)}`);
   }
-  for (const u of list(b.unparsed)) {
-    if (u.resolved !== 'accept') continue;
-    item(`unparsed ${u.key || `${u.module}.${u.name}`} at ${at(u.path, u.line)} accepted: not carried; the old copy is ${old(u.path)}`);
+  for (const x of list(b.unread)) {
+    item(`unread ${x.module}.${x.name} at ${at(x.path, x.line)} (${x.why}): v14 does not read it; re-create it as a project rule, or let v14 stand; name ${x.module}.${x.name} on the project page`);
+  }
+  for (const x of list(b.localLines)) {
+    item(`localfix ${at(x.path, x.line)} (${x.why}): ${regionText(x.source)}; name ${at(x.path, x.line)} on the project page`);
   }
   for (const x of list(b.edited)) {
     item(`edited ${x.path}: its edit after install is gone with the copy; the old copy is ${old(x.path)}`);
@@ -99,8 +103,11 @@ export function checklist({ plan, top, snapshotDir, runtimeDir } = {}) {
     item(`retired ${x.module}.${x.name} from ${x.template}: not carried: ${JSON.stringify(x.value)}`);
   }
   for (const x of list(b.retired)) {
-    const names = [...Object.keys(x.values || {}), ...list(x.functions)];
+    const names = Object.keys(x.values || {});
     item(`retired ${x.path} template ${x.template}: nothing carried${names.length ? `: ${names.join(', ')}` : ''}`);
+  }
+  for (const d of list(accepted)) {
+    item(`accepted ${d}: re-create it as a binding or project rule, or let v14 stand; say which on the project page`);
   }
 
   if (existsSync(join(top, '.zcode', 'config.json'))) {

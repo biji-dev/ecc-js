@@ -85,7 +85,7 @@ const FOREIGN = ['MAILTO=dev', '15 3 * * * /usr/local/bin/backup --quiet   # nig
     const home = tmp('review-schedule-home-');
     const harnessHome = tmp('review-schedule-harness-');
     const shim = path.join(harnessHome, 'bin', 'harness');
-    return { home, harnessHome, host: 'devbox', shim, dryRun: false, uid: 501, env: {}, ...extra };
+    return { home, harnessHome, host: 'devbox', shim, dryRun: false, uid: 501, env: {}, loginShell: '/bin/test-login-sh', ...extra };
   };
   const plistOf = (home, kind) => path.join(home, 'Library', 'LaunchAgents', `local.harness.review-${kind}.plist`);
 
@@ -200,7 +200,7 @@ const FOREIGN = ['MAILTO=dev', '15 3 * * * /usr/local/bin/backup --quiet   # nig
     assert.strictEqual(rows[3], BEGIN);
     assert.strictEqual(rows.filter((l) => l === BEGIN).length, 1);
     const logs = path.join(a.harnessHome, 'logs');
-    const envs = `PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:${path.dirname(a.shim)} HARNESS_HOME=${a.harnessHome} CODEX_HOME='/tmp/codex home'`;
+    const envs = `PATH=/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:${path.dirname(a.shim)} HARNESS_HOME=${a.harnessHome} SHELL=/bin/test-login-sh CODEX_HOME='/tmp/codex home'`;
     assert.strictEqual(rows[4], `0 6 * * * mkdir -p ${logs} && ${envs} nice -n 19 ${a.shim} review daily >> ${logs}/review-daily.log 2>&1`);
     assert.strictEqual(rows[5], `0 9 * * 1,3 ${envs} ${a.shim} review week >> ${logs}/review-week.log 2>&1`);
     assert.strictEqual(rows[6], END);
@@ -346,6 +346,80 @@ const FOREIGN = ['MAILTO=dev', '15 3 * * * /usr/local/bin/backup --quiet   # nig
     assert.ok(/encoding: 'utf8'/.test(src));
     assert.strictEqual(typeof s.installSchedule, 'function');
     assert.strictEqual(typeof s.removeSchedule, 'function');
+  });
+
+  await test('SHELL: the login shell after HARNESS_HOME in the plist and the inline cron env, never a crontab SHELL= line; idempotent; quoted; absent when not absolute (DEC-76)', async () => {
+    const shellKey = (v) => `<key>SHELL</key><string>${v}</string>`;
+    const envDict = (t) => t.slice(t.indexOf('<key>EnvironmentVariables</key>'), t.indexOf('</dict>', t.indexOf('<key>EnvironmentVariables</key>')));
+    const cronLines = (table) => table.split('\n').filter((l) => / review (daily|week) >> /.test(l));
+
+    const d = setup({ platform: 'darwin', exec: recorder().exec, env: { CLAUDE_CONFIG_DIR: '/tmp/cfg-dir' } });
+    s.installSchedule(d);
+    for (const kind of ['daily', 'week']) {
+      const t = fs.readFileSync(plistOf(d.home, kind), 'utf8');
+      assert.ok(t.includes(`<key>HARNESS_HOME</key><string>${d.harnessHome}</string>${shellKey('/bin/test-login-sh')}<key>CLAUDE_CONFIG_DIR</key>`), `${kind}: SHELL right after HARNESS_HOME\n${t}`);
+      assert.strictEqual(t.split('<key>SHELL</key>').length, 2, `${kind}: one SHELL key`);
+    }
+    const dRec = recorder();
+    const dAgain = s.installSchedule({ ...d, exec: dRec.exec });
+    assert.deepStrictEqual(dAgain.lines.slice(1), [`unchanged ${plistOf(d.home, 'daily')}`, `unchanged ${plistOf(d.home, 'week')}`]);
+    assert.strictEqual(dRec.calls.length, 0, 'no write, no bootout or bootstrap');
+
+    const rec = recorder({ table: `${FOREIGN.join('\n')}\n` });
+    const l = setup({ platform: 'linux', exec: rec.exec, week: true, env: { CLAUDE_CONFIG_DIR: '/tmp/cfg-dir' } });
+    s.installSchedule(l);
+    const lines = cronLines(rec.state.table);
+    assert.strictEqual(lines.length, 2);
+    for (const line of lines) assert.ok(line.includes(` HARNESS_HOME=${l.harnessHome} SHELL=/bin/test-login-sh CLAUDE_CONFIG_DIR=/tmp/cfg-dir `), line);
+    assert.ok(!rec.state.table.split('\n').some((row) => row.startsWith('SHELL=')), 'no crontab-level SHELL= line');
+    const writes = () => rec.calls.filter((c) => c.cmd === 'crontab' && c.args[0] === '-').length;
+    assert.strictEqual(writes(), 1);
+    assert.ok(s.installSchedule(l).lines.includes('unchanged crontab'));
+    assert.strictEqual(writes(), 1, 'a second install does not write');
+
+    const spaced = '/opt/my shells/zsh';
+    const sRec = recorder({ table: null });
+    s.installSchedule(setup({ platform: 'linux', exec: sRec.exec, week: true, loginShell: spaced }));
+    for (const line of cronLines(sRec.state.table)) assert.ok(line.includes(` SHELL='${spaced}' `), line);
+    const sd = setup({ platform: 'darwin', exec: recorder().exec, loginShell: spaced });
+    s.installSchedule(sd);
+    const sdDict = envDict(fs.readFileSync(plistOf(sd.home, 'daily'), 'utf8'));
+    assert.ok(sdDict.includes(shellKey(spaced)), sdDict);
+    const amp = setup({ platform: 'darwin', exec: recorder().exec, loginShell: '/opt/a&b <c>/zsh' });
+    s.installSchedule(amp);
+    assert.ok(envDict(fs.readFileSync(plistOf(amp.home, 'daily'), 'utf8')).includes(shellKey('/opt/a&amp;b &lt;c&gt;/zsh')), 'xml-escaped');
+
+    for (const loginShell of [null, '', 'zsh']) {
+      const nr = recorder({ table: null });
+      s.installSchedule(setup({ platform: 'linux', exec: nr.exec, week: true, loginShell }));
+      assert.ok(!nr.state.table.includes('SHELL='), `${JSON.stringify(loginShell)}: no SHELL in the crontab\n${nr.state.table}`);
+      const nd = setup({ platform: 'darwin', exec: recorder().exec, loginShell });
+      s.installSchedule(nd);
+      for (const kind of ['daily', 'week']) {
+        assert.ok(!fs.readFileSync(plistOf(nd.home, kind), 'utf8').includes('<key>SHELL</key>'), `${JSON.stringify(loginShell)}: no SHELL in the ${kind} plist`);
+      }
+    }
+
+    let real = null;
+    try { real = os.userInfo().shell; } catch { real = null; }
+    const usable = typeof real === 'string' && real !== '' && path.isAbsolute(real);
+    const dr = recorder({ table: null });
+    const da = setup({ platform: 'linux', exec: dr.exec });
+    delete da.loginShell;
+    s.installSchedule(da);
+    const dd = setup({ platform: 'darwin', exec: recorder().exec });
+    delete dd.loginShell;
+    s.installSchedule(dd);
+    const dPlist = fs.readFileSync(plistOf(dd.home, 'daily'), 'utf8');
+    if (usable) {
+      const q = /^[A-Za-z0-9_./:=@%+,-]+$/.test(real) ? real : `'${real.replace(/'/g, "'\\''")}'`;
+      assert.ok(dr.state.table.includes(` SHELL=${q.replace(/%/g, '\\%')} `), dr.state.table);
+      const xmlReal = real.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      assert.ok(dPlist.includes(`<key>HARNESS_HOME</key><string>${dd.harnessHome}</string>${shellKey(xmlReal)}`), dPlist);
+    } else {
+      assert.ok(!dr.state.table.includes('SHELL='), dr.state.table);
+      assert.ok(!dPlist.includes('<key>SHELL</key>'), dPlist);
+    }
   });
 
   await test('no injected exec and a home that is not the account home: one SKIP line, nothing written or run', async () => {

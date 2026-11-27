@@ -261,7 +261,7 @@ function bindTemplate(rel, text, ctx) {
     }
     case 'command-guard.mjs': {
       t = once(t, 'export const EXTRA_RULES = [];', EXTRA_RULES_TEXT, rel);
-      oracle.functionBindings.push('command-guard.EXTRA_RULES');
+      oracle.handBound.push('command-guard.EXTRA_RULES');
       if (trunk) {
         t = once(t, "export const MAINLINE = ['main', 'master'];", `export const MAINLINE = ['${p.mainline}'];`, rel);
         bind('command-guard', 'MAINLINE', [p.mainline]);
@@ -587,7 +587,7 @@ function buildFixture({ dir, shape, project, repoRoot = defaultRepoRoot() }) {
   const stepsDir = 'docs/units';
   const oracle = {
     shape, project: p.project, repo: 'repo', skillVersion: s.version, templateCommit: s.commit, mainline: p.mainline,
-    unitBranch: p.branch, bindings: {}, gates: [], functionBindings: [], localFixes: [], editedBindingsAfterInstall: [],
+    unitBranch: p.branch, bindings: {}, gates: [], handBound: [], localFixes: [], editedBindingsAfterInstall: [],
     ownHooks: {}, settingsRemove: [], settingsKeep: [], heldRows: [], kept: [], provided: [],
   };
   const ctx = { s, p, shape, oracle, stepsDir };
@@ -835,7 +835,7 @@ function tmpDir(tag) {
 }
 
 const STUBS = ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push'];
-const CLI_LINE = /^MIGRATE \S+ (OK|DIFF|FAIL|SKIP|REWRITE|KEEP|ADD)( |$)|^MIGRATE READY$/;
+const CLI_LINE = /^MIGRATE \S+ (OK|DIFF|FAIL|SKIP|REWRITE|KEEP|ADD|CARRY|LOCALFIX)( |$)|^MIGRATE READY$/;
 
 /** The CLI's environment: no NODE_*, no hook switch, no git location; HOME and HARNESS_HOME in temp dirs. */
 function cliEnv({ home, harnessHome }) {
@@ -869,14 +869,26 @@ async function installHome(harnessHome) {
   return rt;
 }
 
-/** A fresh fixture of `shape` with its own HOME and HARNESS_HOME. */
+// DEC-43 (2), DEC-65: the old install's function rule as data, bound by hand before migrating (the rollout shape)
+const EXTRA_RULES_DATA = [
+  { name: 'no-db-reset', re: '(^|[\\s;&|])npx\\s+(\\S+\\s+)*db-reset(\\s|$)', reason: 'a database reset drops the shared dev data: ask the owner to run it' },
+];
+const HAND_BOUND_JSON = { schema: 1, bindings: { 'command-guard': { EXTRA_RULES: EXTRA_RULES_DATA } } };
+
+/**
+ * A fresh fixture of `shape` with its own HOME and HARNESS_HOME. migrate refuses the old install's function
+ * rules (DEC-57), so the fixture commits .agents/harness.json binding command-guard.EXTRA_RULES first.
+ */
 async function setup(shape, tag) {
   const home = tmpDir(`${tag}-home`);
   const harnessHome = tmpDir(`${tag}-hh`);
   const { dir, expected } = buildFixture({ dir: tmpDir(`${tag}-fx`), shape, repoRoot: ROOT });
   const rt = await installHome(harnessHome);
   const env = cliEnv({ home, harnessHome });
-  return { dir, repo: join(dir, expected.repo), home, harnessHome, exp: expected, env, runtimeDir: rt.dir };
+  const fx = { dir, repo: join(dir, expected.repo), home, harnessHome, exp: expected, env, runtimeDir: rt.dir };
+  writeFileSync(join(fx.repo, '.agents/harness.json'), `${JSON.stringify(HAND_BOUND_JSON, null, 2)}\n`);
+  commitSetup(fx, 'bind command-guard.EXTRA_RULES by hand');
+  return fx;
 }
 
 /** `harness migrate <args>` from the installed copy, at the fixture's repo. -> {status, lines, out} */
@@ -986,6 +998,7 @@ async function judgmentHalf(fx, { pageLines }) {
     POINTER_BLOCK.end,
   ];
   writeFileSync(join(fx.repo, 'AGENTS.md'), `${kept}\n\n${pointer.join('\n')}\n`);
+  // DEC-43 (2): the function rule is data in harness.json already, bound by hand before the dry run (setup)
 }
 
 // Shallow clone: every release commit the fixtures read must be here, else no case runs.
@@ -1019,12 +1032,25 @@ function registerCases() {
       // DEC-36: the dry run names the registration and writes no repos.json
       assert.strictEqual(last(dry, 2), `MIGRATE register ADD ${path.basename(fx.repo)}`, dry.out);
       assert.strictEqual(existsSync(join(fx.harnessHome, 'repos.json')), false);
+      // DEC-57, DEC-66: the old install's function rules are refused, a local fix the harness.json binding resolves
+      const guardLocalfix = 'MIGRATE bindings LOCALFIX .claude/hooks/command-guard.mjs EXTRA_RULES (holds a function; refused by strictB)';
+      assert.ok(dry.lines.includes(guardLocalfix), dry.out);
+      assert.ok(dry.lines.some((l) => l.startsWith('MIGRATE bindings DIFF command-guard.EXTRA_RULES unparsed at .claude/hooks/command-guard.mjs:') && l.endsWith(', resolved by existing')), dry.out);
 
       // the bindings plan the CLI builds, as check-05a.mjs reads it against the oracle
       const aliasOf = (m, n) => (ALIASES[`${m}:${n}`] || ALIASES[n] || null)?.field ?? null;
       const man = readManifest(fx.repo);
       const plan = planBindings({
         top: fx.repo, manifest: man.manifest, history: loadHistory(), runtimeDir: fx.runtimeDir, aliasOf, host: 'mac', project: path.basename(fx.repo),
+        existing: JSON.parse(read(fx, '.agents/harness.json')),
+      });
+      assert.deepStrictEqual(plan.blocked, []);
+      assert.deepStrictEqual(plan.handBound.map((h) => `${h.module}.${h.name}`), exp.handBound);
+      const guardLines = read(fx, '.claude/hooks/command-guard.mjs').split('\n');
+      const handBoundItems = plan.handBound.map((h) => {
+        assert.strictEqual(h.source, EXTRA_RULES_TEXT, `${h.module}.${h.name}: the full source`);
+        const line = guardLines.findIndex((l) => l.startsWith('export const EXTRA_RULES = ')) + 1;
+        return `MIGRATE checklist hand-bound ${h.module}.${h.name} in .agents/harness.json (bindings.command-guard.EXTRA_RULES): the install's code was ${EXTRA_RULES_TEXT.replace(/\n/g, '\\n').slice(0, 160)}... at .claude/hooks/command-guard.mjs:${line}`;
       });
 
       // b. apply
@@ -1034,6 +1060,8 @@ function registerCases() {
       assert.strictEqual(last(apply), 'MIGRATE READY', apply.out);
       assert.strictEqual(last(apply, 2), `MIGRATE register ADD ${path.basename(fx.repo)}`, apply.out);
       assert.strictEqual(last(apply, 3), 'MIGRATE checklist run harness migrate --check', apply.out);
+      assert.ok(apply.lines.includes(guardLocalfix), apply.out);
+      for (const l of handBoundItems) assert.ok(apply.lines.includes(l), `${l}\n${apply.out}`);
       assert.deepStrictEqual(JSON.parse(readFileSync(join(fx.harnessHome, 'repos.json'), 'utf8')), {
         schema: 2, repos: [{ path: fx.repo, project: path.basename(fx.repo), home: 'mac' }],
       });
@@ -1096,7 +1124,7 @@ function registerCases() {
       for (const c of exp.settingsRemove) assert.ok(!cmds.includes(c), `settings still hold ${c}`);
       for (const c of exp.settingsKeep) assert.ok(cmds.includes(c), `settings lost ${c}`);
       // hooksPath, .gitignore, upstream notes, the manifest
-      assert.strictEqual(fxGit(fx, ['config', '--get', 'core.hooksPath']).trim(), '.githooks');
+      assert.strictEqual(fxGit(fx, ['config', '--get', 'core.hooksPath']).trim(), join(realpathSync(fx.repo), '.githooks'));
       assert.ok(read(fx, '.gitignore').split('\n').includes('.agents/harness/daily/'));
       assert.ok(lstatSync(join(fx.repo, 'docs/harness/upstream-notes.md')).isFile());
       assert.strictEqual(exists(fx, '.agents/harness-manifest.json'), false);
@@ -1108,17 +1136,65 @@ function registerCases() {
       assert.strictEqual(dirname(snapDir), join(fx.harnessHome, 'migrate', path.basename(fx.repo)));
       assert.ok(lstatSync(snapDir).isDirectory());
       assert.ok(!snapDir.startsWith(`${fx.repo}${sep}`));
-      // the checks apply runs: one line each
+      // the checks apply runs (DEC-47): one summary line each, then at most 20 of the child's own lines
       for (const name of ['replay', 'matrix', 'tests']) {
         const got = apply.lines.filter((l) => l.startsWith(`MIGRATE ${name} `));
-        assert.strictEqual(got.length, 1, `${name}: ${got.join(' | ')}`);
-        assert.match(got[0], new RegExp(`^MIGRATE ${name} (OK|SKIP|DIFF)( |$)`));
+        assert.match(got[0] || '', new RegExp(`^MIGRATE ${name} (OK|SKIP|DIFF)( |$)`), `${name}: ${got.join(' | ')}`);
+        assert.ok(got.length <= 21, `${name}: ${got.length} lines`);
+        const status = got[0].split(' ')[2];
+        for (const l of got.slice(1)) {
+          assert.ok(l.startsWith(`MIGRATE ${name} ${status} `), `${name}: ${l}`);
+          if (name === 'replay') assert.match(l, /^MIGRATE replay \S+ REPLAY (DIFF|SKIP) /, l);
+        }
+        if (name === 'replay' && shape !== 'v6') assert.ok(got.slice(1).some((l) => l.includes(' INTENDED ')), `${name}: ${got.join(' | ')}`);
       }
 
-      // c. commit: the owner lands the migration. --no-verify until S4 builds `harness git-hook` (the S0
-      // placeholder exits 3, NOT BUILT); the reference-transaction stub still runs and checks the landing.
       fxGit(fx, ['add', '-A']);
+      // the owner commit with hooks on: the built git-hook runs the commit guard, whose row scope refuses it
+      const tipBefore = fxGit(fx, ['rev-parse', exp.mainline]).trim();
+      const localDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const guardLog = (days) => [...new Set(days)].flatMap((day) => {
+        const f = join(fx.harnessHome, 'guard-log', `${day}.jsonl`);
+        return existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+      });
+      const dayBefore = localDate(new Date());
+      const loggedBefore = guardLog([dayBefore]).length;
+      const hooked = spawnSync('git', ['-C', fx.repo, ...COMMIT.slice(0, -3), 'commit', '-q', '-m', 'migrate'], {
+        env: { ...fx.env, HARNESS_LANDING: 'owner' }, encoding: 'utf8',
+      });
+      assert.notStrictEqual(hooked.status, 0, `the owner commit with hooks on went through: ${hooked.stdout}${hooked.stderr}`);
+      assert.match(hooked.stderr, /REFUSE/, hooked.stderr);
+      assert.match(hooked.stderr, /a run holds a row/, hooked.stderr);
+      assert.strictEqual(fxGit(fx, ['rev-parse', exp.mainline]).trim(), tipBefore, 'the mainline moved');
+      const dayAfter = localDate(new Date());
+      const newLines = guardLog(dayAfter === dayBefore ? [dayBefore] : [dayBefore, dayAfter]).slice(loggedBefore);
+      assert.strictEqual(newLines.length, 1, `one new guard-log line: ${JSON.stringify(newLines)}`);
+      assert.strictEqual(newLines[0].decision, 'deny');
+      assert.strictEqual(newLines[0].rule, 'scope');
+      // the same bypass without the owner key: it skips pre-commit only, so the reference-transaction
+      // stub runs the built runtime and refuses the move of the mainline
+      const denies = () => guardLog([dayBefore, localDate(new Date())]).filter((e) => e.decision === 'deny');
+      const deniesBefore = denies().length;
+      const noOwner = { ...fx.env };
+      delete noOwner.HARNESS_LANDING;
+      const bypass = spawnSync('git', ['-C', fx.repo, ...COMMIT.slice(0, -3), 'commit', '-q', '--no-verify', '-m', 'migrate'], {
+        env: noOwner, encoding: 'utf8',
+      });
+      assert.notStrictEqual(bypass.status, 0, `the bypass commit without the owner key landed: ${bypass.stdout}${bypass.stderr}`);
+      assert.strictEqual(fxGit(fx, ['rev-parse', exp.mainline]).trim(), tipBefore, 'the mainline moved');
+      const bypassDenies = denies().slice(deniesBefore);
+      assert.strictEqual(bypassDenies.length, 1, `one new deny line: ${JSON.stringify(bypassDenies)}`);
+      assert.strictEqual(bypassDenies[0].cmd, 'reference-transaction prepared', JSON.stringify(bypassDenies[0]));
+      assert.strictEqual(bypassDenies[0].rule, 'landing-check', JSON.stringify(bypassDenies[0]));
+      // c. commit: a run holds row 1, so the row scope refuses this commit on the mainline even for the owner
+      // (asserted above, through the built git-hook); the owner's documented bypass is --no-verify, which skips
+      // pre-commit only: the reference-transaction stub still runs the built runtime and the landing check.
+      const ownerDeniesBefore = denies().length;
       fxGit(fx, [...COMMIT.slice(0, -3), 'commit', '-q', '--no-verify', '-m', 'migrate'], { HARNESS_LANDING: 'owner' });
+      const landed = fxGit(fx, ['rev-parse', 'HEAD']).trim();
+      assert.strictEqual(fxGit(fx, ['rev-parse', exp.mainline]).trim(), landed, 'HEAD is the mainline');
+      assert.notStrictEqual(landed, tipBefore, 'the mainline did not move');
+      assert.strictEqual(denies().length, ownerDeniesBefore, 'the owner bypass logged a deny line');
 
       // d. --check before the judgment half
       const pre = migrate(fx, '--check');
@@ -1126,6 +1202,8 @@ function registerCases() {
       for (const l of pre.lines.filter((x) => x.startsWith('MIGRATE check FAIL '))) {
         assert.match(l.slice('MIGRATE check FAIL '.length), /^(page |process\.md |AGENTS\.md)/, l);
       }
+      // the rules were bound as data before the dry run, so DEC-43's backstop already passes
+      assert.ok(pre.lines.includes("MIGRATE check OK project rules: the old install's function rules are rewritten as data"), pre.out);
       for (const what of [
         'bindings .agents/harness.json', 'manifest .agents/harness-manifest.json gone', 'stubs 4 current',
         'core.hooksPath .githooks', 'no harness copy left', 'no harness hook entry left',
@@ -1145,6 +1223,7 @@ function registerCases() {
       assert.strictEqual(ok.status, 0, ok.out);
       assert.strictEqual(last(ok), 'MIGRATE READY', ok.out);
       assert.ok(!ok.lines.some((l) => l.startsWith('MIGRATE check FAIL ')), ok.out);
+      assert.ok(ok.lines.includes("MIGRATE check OK project rules: the old install's function rules are rewritten as data"), ok.out);
 
       // g. nothing to do
       const dry2 = migrate(fx, '--dry-run');

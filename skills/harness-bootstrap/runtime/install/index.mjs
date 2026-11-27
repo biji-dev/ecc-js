@@ -94,7 +94,8 @@ function linesOf(res) {
 /**
  * Install the runtime from skillDir into harnessHome, point `current` at it, write the shim and its PATH
  * link, host.json, the schema 2 registry, the host wiring and the schedule. Stops at the first failure
- * (`INSTALL FAIL <step> <why>`, code 1). dryRun writes nothing. Returns {code, lines, v}.
+ * (`INSTALL FAIL <step> <why>`, code 1). dryRun writes nothing. Returns {code, lines, v}. `node` is only
+ * INSTALLED.json's record, which `harness version` prints; nothing reads it to choose or judge a node (DEC-75).
  */
 export async function install({
   home, harnessHome, skillDir, agentsDir, hostFlag, node = process.execPath, pluginVersion = null, sha = null,
@@ -158,12 +159,13 @@ export async function install({
   // 4. shim
   let shim = shimPath;
   try {
+    // DEC-75: the shim bakes no node; it runs the node it finds at each call
     if (dryRun) {
       const st = lstatOrNull(shimPath);
-      const same = readTextOrNull(shimPath) === shimText({ node, harnessHome: hh }) && st && (st.mode & 0o777) === 0o755;
+      const same = readTextOrNull(shimPath) === shimText({ harnessHome: hh }) && st && (st.mode & 0o777) === 0o755;
       lines.push(`INSTALL shim ${shimPath} ${same ? 'unchanged' : 'would write'}`);
     } else {
-      const r = writeShim({ harnessHome: hh, node });
+      const r = writeShim({ harnessHome: hh });
       shim = r.path;
       lines.push(`INSTALL shim ${r.path} ${r.changed ? 'written' : 'unchanged'}`);
     }

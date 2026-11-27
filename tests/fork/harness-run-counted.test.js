@@ -17,7 +17,7 @@ const CORE_REL = path.join('lib', 'run-counted-core.mjs');
 const CLI_REL = 'run-counted.mjs';
 
 // The number of tests in the shipped suite. Adding or removing a test changes this on purpose.
-const EXPECTED_TESTS = 43;
+const EXPECTED_TESTS = 56;
 
 let passed = 0;
 let failed = 0;
@@ -155,6 +155,17 @@ mutantFails('narrowing to a file outside the top', "if (path.isAbsolute(f) || /^
 mutantFails('keeping the gate floor on a narrowed run', 'a = { ...a, cmd: n.argv[0], args: n.argv.slice(1), min: n.files };', 'a = { ...a, cmd: n.argv[0], args: n.argv.slice(1) };', CLI_REL);
 mutantFails('keeping the reporter flags a timed argv had', 'if (!t.drop.some((d) => w.startsWith(d))) {', 'if (true) {');
 
+// --max-skipped, a ceiling on the skipped counter alone, and the turbo-vitest kind.
+mutantFails('ignoring --max-skipped', "const limit = c === 'skipped' ? maxSkipped : 0;", 'const limit = 0;');
+mutantFails('letting --max-skipped lift every counter', "const limit = c === 'skipped' ? maxSkipped : 0;", 'const limit = maxSkipped;');
+mutantFails('taking --max-skipped above 0 for the node kind', 'if (Number(a.maxSkipped) > 0) throw USAGE_ERROR(', 'if (false) throw USAGE_ERROR(');
+mutantFails('not passing --max-skipped to the verdict', '    maxSkipped: a.maxSkipped,\n', '', CLI_REL);
+mutantFails('counting allowed skips as more than the named failing tests', 'maxSkipped: a.maxSkipped, summary, ids', 'summary, ids', CLI_REL);
+mutantFails('passing a turbo workspace that ran nothing', 'counts.problems.push(`${g.pkg}: no vitest summary line for ${task}: nothing ran in this workspace`);', '');
+mutantFails('passing a turbo workspace that only skipped', 'if (s.passed === 0) counts.problems.push(', 'if (false) counts.problems.push(');
+mutantFails("trusting turbo's cache", 'else if (Number(cached[1]) > 0) counts.problems.push(', 'else if (false) counts.problems.push(');
+mutantFails('narrowing a turbo-vitest retry by its argv', "if (kind === 'turbo-vitest') return { why: TURBO_WHY };", '');
+
 test('a suite run with GIT_DIR and GIT_INDEX_FILE set (as inside a git hook) leaves that repo untouched', () => {
   const decoy = tmp('run-counted-decoy-');
   cleanup.push(decoy);
@@ -182,10 +193,10 @@ test('a suite run with GIT_DIR and GIT_INDEX_FILE set (as inside a git hook) lea
 
 test("a project's own kind and flag in its core do not fail the shipped suite", () => {
   const copy = mutatedCopy([
-    [CORE_REL, "export const KINDS = ['vitest', 'node', 'pytest', 'bun', 'playwright'];", "export const KINDS = ['vitest', 'node', 'pytest', 'bun', 'playwright', 'extra'];"],
-    [CORE_REL, "playwright: 'stdout' };", "playwright: 'stdout', extra: 'stdout' };"],
+    [CORE_REL, "export const KINDS = ['vitest', 'node', 'pytest', 'bun', 'playwright', 'turbo-vitest'];", "export const KINDS = ['vitest', 'node', 'pytest', 'bun', 'playwright', 'turbo-vitest', 'extra'];"],
+    [CORE_REL, "'turbo-vitest': 'stdout' };", "'turbo-vitest': 'stdout', extra: 'stdout' };"],
     [CORE_REL, "  if (kind === 'playwright') return parsePlaywright(text);\n", "  if (kind === 'playwright') return parsePlaywright(text);\n  if (kind === 'extra') return null;\n"],
-    [CORE_REL, "const FLAGS = { '--kind': 'kind', '--min': 'min' };", "const FLAGS = { '--kind': 'kind', '--min': 'min', '--root': 'root' };"],
+    [CORE_REL, "const FLAGS = { '--kind': 'kind', '--min': 'min', '--max-skipped': 'maxSkipped' };", "const FLAGS = { '--kind': 'kind', '--min': 'min', '--max-skipped': 'maxSkipped', '--root': 'root' };"],
   ]);
   const res = runSuite(copy, cleanup);
   const out = res.stdout + res.stderr;

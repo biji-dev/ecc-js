@@ -924,10 +924,10 @@ worktree takes the migration when it merges <mainline>`.
   PATH (`harness install` prints `INSTALL path NOTE` when it is not), as does any gate
   that begins with `harness run`. A script quoted, in `$(…)` or backticks, after an
   option, or after the `--` of a command that is not node, still blocks. `harness run`
-  starts its script at the repository top, whatever directory the gate is in, so a gate
-  that ran `cd <dir> && node ../../scripts/run-counted.mjs … -- <cmd>` is bound by hand
-  with the `cd` inside the counted command: `harness run run-counted … -- sh -c 'cd
-  <dir> && exec <cmd>'`. A gate whose whole command is `node --test` over the harness's
+  starts its script at the repository top and passes the gate's own directory as
+  `HARNESS_RUN_CWD`, where run-counted runs its command, so a gate that ran `cd <dir> &&
+  node ../../scripts/run-counted.mjs … -- <cmd>` keeps its `cd` and still counts the
+  tests of `<dir>`. A gate whose whole command is `node --test` over the harness's
   self-tests (each test file the manifest lists), alone or after `node
   scripts/run-counted.mjs --kind node --min <n> --`, is dropped: `MIGRATE gates DROP
   <name> (harness self-test, T7): <k> test files, <N> tests` (`tests not counted`

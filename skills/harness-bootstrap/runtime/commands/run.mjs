@@ -7,7 +7,9 @@
  * exit code (1 when a signal ended it). It never imports the script: several act only as the entry
  * script, and some run at import. While the child runs, SIGINT and SIGHUP (which a terminal sends to
  * the child as well) are ignored here, and SIGTERM is forwarded, so the child's code is the one seen.
- * The child gets the caller's NODE_* back from the shim's HARNESS_CALLER_NODE_* (callerNodeEnv, DEC-34).
+ * The child gets the caller's NODE_* back from the shim's HARNESS_CALLER_NODE_* (callerNodeEnv, DEC-34),
+ * and HARNESS_RUN_CWD, the caller's own directory: run-counted runs its command there, so a gate's
+ * `cd <dir> && harness run run-counted …` counts the tests of <dir> as the v13 form did.
  *
  * One library CLI runs the same way: `harness run admission` is templates/scripts/lib/admission.mjs, the
  * machine and host-lease check run-gates runs before its gates, for a project script that waits for the
@@ -54,5 +56,6 @@ export async function run(argv, ctx) {
     return 2;
   }
   // The script runs product code (run-counted's test runner, a deploy list): the caller's NODE_* comes back (DEC-34).
-  return spawnFile(file, args, { cwd: ctx.top || process.cwd(), env: callerNodeEnv(), label: `harness run: ${script}` });
+  const env = { ...callerNodeEnv(), HARNESS_RUN_CWD: process.cwd() };
+  return spawnFile(file, args, { cwd: ctx.top || process.cwd(), env, label: `harness run: ${script}` });
 }

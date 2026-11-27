@@ -506,6 +506,21 @@ test('harness run admission is the admission CLI under templates/scripts/lib (LI
   assert.match(harness(['run', '--help']).out, /^ {2}admission$/m);
 });
 
+test("harness run run-counted runs its command in the caller's directory (HARNESS_RUN_CWD), as cd <dir> && node <path>/run-counted.mjs did", () => {
+  const top = bound();
+  const where = path.join(tmp('runtime-contract-cwd-'), 'where.txt');
+  const probe = `require('fs').writeFileSync(${JSON.stringify(where)}, process.cwd() + '\\n' + (process.env.HARNESS_RUN_CWD ?? 'unset')); console.log('      Tests  1 passed (1)')`;
+  const from = (cwd) => {
+    const r = harness(['run', 'run-counted', '--kind', 'vitest', '--min', '1', '--', process.execPath, '-e', probe], { cwd });
+    assert.strictEqual(r.status, 0, r.out + r.err);
+    const [ran, inherited] = fs.readFileSync(where, 'utf8').split('\n');
+    assert.strictEqual(inherited, 'unset', 'the command inherited HARNESS_RUN_CWD');
+    return fs.realpathSync(ran);
+  };
+  assert.strictEqual(from(path.join(top, 'src')), fs.realpathSync(path.join(top, 'src')), 'a gate that cd-ed into a package ran its tests at the top');
+  assert.strictEqual(from(top), fs.realpathSync(top));
+});
+
 test('harness run: cwd at the repository top, args, stdin and any exit code passed through; a signal is 1', () => {
   const bin = path.join(runtimeCopy(), 'runtime', 'harness.mjs');
   const top = bound();

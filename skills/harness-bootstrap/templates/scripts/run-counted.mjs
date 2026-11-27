@@ -16,7 +16,10 @@
  *    stops first (exit 1) when this process's `NODE_OPTIONS` names a `--test…` flag. On POSIX the
  *    command leads a process group of its own with stdin ignored: outside the terminal's
  *    foreground group a read of the tty would stop it, and a gate reads no input. A terminal
- *    Ctrl-C then reaches the command once, through this process, not twice.
+ *    Ctrl-C then reaches the command once, through this process, not twice. The command runs in
+ *    HARNESS_RUN_CWD when it is set (`harness run` starts this script at the top and names the
+ *    caller's directory, so a gate's `cd <dir> &&` before it still holds), else in this process's
+ *    cwd; the variable is not passed on.
  * 2. The stream its runner writes the summary to (stdout; bun's stderr) holds exactly one summary of
  *    `--kind`, which is read (the rules are in run-counted-core.mjs). A summary on the other stream
  *    alone is not read: the run fails closed.
@@ -153,6 +156,16 @@ async function main() {
     a = parseArgs(process.argv.slice(2));
   } catch (e) {
     return usage(e.message);
+  }
+  const callerCwd = process.env.HARNESS_RUN_CWD;
+  delete process.env.HARNESS_RUN_CWD;
+  if (callerCwd) {
+    try {
+      process.chdir(callerCwd);
+    } catch (e) {
+      console.log(`run-counted: FAIL the caller's directory ${callerCwd} cannot be entered (${e.code ?? e.message}); the command was not run`);
+      return EXIT.failed;
+    }
   }
   const envProblem = nodeOptionsProblem(process.env);
   if (envProblem) {

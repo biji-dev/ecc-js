@@ -2574,6 +2574,8 @@ harness run check-agent-docs --base                           # lists the always
 Up to v13 each of these ran from the repository's own copy, as `node scripts/<name>.mjs` or `bash
 scripts/run-gates.sh`. The `--help` of each `.mjs` CLI under `templates/scripts/` is authoritative
 (`tests/fork/harness-cli-help.test.js` holds this); `harness run <script> --help` prints it.
+`harness run admission` runs the machine and host-lease check under `templates/scripts/lib/`, the one
+library CLI it reaches, for a project script that waits for the machine as run-gates does.
 `run-gates.sh --help` prints its one usage line and exits 0; its header comment has the detail.
 
 **In this fork:**

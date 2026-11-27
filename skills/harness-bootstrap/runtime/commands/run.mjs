@@ -9,8 +9,12 @@
  * the child as well) are ignored here, and SIGTERM is forwarded, so the child's code is the one seen.
  * The child gets the caller's NODE_* back from the shim's HARNESS_CALLER_NODE_* (callerNodeEnv, DEC-34).
  *
+ * One library CLI runs the same way: `harness run admission` is templates/scripts/lib/admission.mjs, the
+ * machine and host-lease check run-gates runs before its gates, for a project script that waits for the
+ * machine as run-gates does (LIB_CLIS).
+ *
  * exit: the child's; 2 with one line on stderr for no script, a name that is not [a-z][a-z0-9-]*,
- * or a name with no templates/scripts/<script>.mjs. --help lists the scripts.
+ * or a name with no templates/scripts/<script>.mjs (nor in LIB_CLIS). --help lists the scripts.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,12 +22,16 @@ import { callerNodeEnv, spawnFile } from '../lib/spawn.mjs';
 
 const NAME = /^[a-z][a-z0-9-]*$/;
 const USAGE = 'usage: harness run <script> [args...]';
+/** Library files that are CLIs of their own, by the name harness run takes (relative to templates/scripts). */
+const LIB_CLIS = { admission: 'lib/admission.mjs' };
 
 const scriptsDir = (ctx) => path.join(ctx.runtimeDir, 'templates', 'scripts');
 
 function scripts(ctx) {
   try {
-    return fs.readdirSync(scriptsDir(ctx)).filter((f) => f.endsWith('.mjs')).map((f) => f.slice(0, -4)).filter((n) => NAME.test(n)).sort();
+    const top = fs.readdirSync(scriptsDir(ctx)).filter((f) => f.endsWith('.mjs')).map((f) => f.slice(0, -4)).filter((n) => NAME.test(n));
+    const lib = Object.keys(LIB_CLIS).filter((n) => fs.existsSync(path.join(scriptsDir(ctx), LIB_CLIS[n])));
+    return [...new Set([...top, ...lib])].sort();
   } catch {
     return [];
   }
@@ -39,7 +47,8 @@ export async function run(argv, ctx) {
     process.stderr.write(script === undefined ? `harness run: ${USAGE}\n` : `harness run: not a script name: ${JSON.stringify(script)} (${USAGE})\n`);
     return 2;
   }
-  const file = path.join(scriptsDir(ctx), `${script}.mjs`);
+  const own = path.join(scriptsDir(ctx), `${script}.mjs`);
+  const file = !fs.existsSync(own) && Object.hasOwn(LIB_CLIS, script) ? path.join(scriptsDir(ctx), LIB_CLIS[script]) : own;
   if (!fs.existsSync(file)) {
     process.stderr.write(`harness run: no script ${script} (templates/scripts/${script}.mjs is not in ${ctx.runtimeDir})\n`);
     return 2;

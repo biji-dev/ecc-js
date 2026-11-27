@@ -495,6 +495,17 @@ test("harness run passes a template script's exit code through (run-counted: --h
   assert.ok(bad.err.startsWith('run-counted: '), `the 2 is not run-counted's: ${bad.err}`);
 });
 
+test('harness run admission is the admission CLI under templates/scripts/lib (LIB_CLIS), and --help lists it', () => {
+  const reading = writeJson(path.join(tmp('runtime-contract-admission-'), 'reading.json'), { mem: 64 * 2 ** 30, disk: 500 * 2 ** 30, load: 0, cpus: 8 });
+  const ok = harness(['run', 'admission', '--reading', reading, '--mem-gb', '1', '--disk-gb', '1', '--wait', '0']);
+  assert.strictEqual(ok.status, 0, ok.out + ok.err);
+  assert.match(ok.out, /^ADMISSION admitted/m);
+  const bad = harness(['run', 'admission', '--no-such-flag']);
+  assert.strictEqual(bad.status, 2, bad.out + bad.err);
+  assert.ok(bad.err.startsWith('admission: '), `the 2 is not admission's: ${bad.err}`);
+  assert.match(harness(['run', '--help']).out, /^ {2}admission$/m);
+});
+
 test('harness run: cwd at the repository top, args, stdin and any exit code passed through; a signal is 1', () => {
   const bin = path.join(runtimeCopy(), 'runtime', 'harness.mjs');
   const top = bound();

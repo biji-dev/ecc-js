@@ -309,9 +309,9 @@ holds only as well as the model follows it.
 
 | Rule | How it holds | Limit |
 |---|---|---|
-| No commit on a task branch without a row; no commit by a non-owner of a locked checkout; no merge of a branch that holds a row; no rewind of the mainline | **Refused** by the runtime's git guard through the four stubs, for agents and humans | A fresh clone is unguarded until `core.hooksPath` names `.githooks`. On a host without the runtime a stub passes on a branch and refuses only a commit or move of the mainline |
-| No update of the remote mainline without a passed landing check | **Refused** by the `pre-push` stub | Only a push from a guarded checkout |
-| No hooks-off words (`--no-verify`, `HUSKY=`, the husky CLI, `core.hooksPath`), no backgrounded Codex run, no wait without a bound | **Refused** by the generic guard on PreToolUse, wired in user settings | Plain commands only: a crafted bypass is a known limit. It fails open and logs, and the git side is the backstop ([§13](#13-guards-merge-and-push)) |
+| No commit on a task branch without a row; no commit by a non-owner of a locked checkout; no merge of a branch that holds a row; no rewind of the mainline | **Refused** by the runtime's git guard through the four stubs, for agents and humans, under the bindings the mainline commits | A fresh clone is unguarded until `core.hooksPath` names `.githooks`. On a host without the runtime, or with no node it can find, a stub refuses a commit or move of the mainline and elsewhere runs only the project's `.githooks/<name>.local` |
+| No force push or delete of a protected branch, and nothing on the remote mainline but merges and record-only commits of the local mainline | **Refused** by the `pre-push` stub, alone: the command guard reads no push | Only a push from a guarded checkout; `HARNESS_LANDING=owner` skips it |
+| No hooks-off words (`--no-verify`, `HUSKY=`, the husky CLI, `core.hooksPath`), no `HARNESS_LANDING` or host variable an agent sets, no backgrounded Codex or Claude run, no wait without a bound | **Refused** by the generic guard on PreToolUse, wired in user settings; the owner form and a remote URL change are asked | Plain commands only: a crafted bypass is a known limit. It fails open and logs, and the git side is the backstop ([§13](#13-guards-merge-and-push)) |
 | No agent edit of env files or installed packages | **Refused** by `edit-guard.mjs` | Tool edits only; a shell command is not an edit |
 | No FULL verify in a subagent or a wrapped run | **Refused** by the generic guard (`agent_id` set) and by `run-gates.sh` under `HARNESS_ROLE=executor` | A hand-started shell with neither is not seen |
 | A test gate fails on any skip, zero tests, or a count below the minimum | **Refused** by `run-counted.mjs` through `run-gates.sh` | Only for gates bound through it |
@@ -327,7 +327,7 @@ holds only as well as the model follows it.
 | Never-auto product code reaches the owner before users | **Listed** by `deploy-list.mjs` from the land commit's `Never-auto:` trailer | The trailer comes from the state file's `Never-auto:` line, which the session writes; running the list and its audit is the deploy runbook's step |
 | A step ran | **Recorded** by `unit-step.mjs`, and it refuses a wrong checkout | Nothing forces the marker or the order |
 | Stop on the never-by-the-grant list | **Instruction only**, except a `GUARDS` diff, which the landing check sends to the owner | The row is released before the merge, so no guard knows whether the owner agreed |
-| Push only by the grant | **Instruction only**, except a deploying push, which the command guard turns into an owner prompt | No guard refuses any other plain `git push` |
+| Push only by the grant | **Instruction only**, a deploying push too since v14: the command guard asks only for the owner form and a remote URL change | `pre-push` refuses only what row 2 names; no guard refuses any other plain `git push` |
 | Decision classes, tier choice, "ask only what only the owner can decide" | **Instruction only** | The re-tier checks at both gates are also instructions |
 | What the grant covers and how far | **Instruction only** | The grant sits in `AGENTS.md`, a narrowing and a stop line in the state file |
 | Main session reads little and writes no feature code | **Instruction only** | The budget hook shows the figure and blocks nothing |
@@ -462,19 +462,27 @@ v14 an upgrade is a host update plus one migration per repository, with no owner
    It ends `MIGRATE READY` or `MIGRATE BLOCKED <reason>`, and every block names its fix: a gate
    that mixes self-tests with product tests, or names them in another form, a kept file that
    imports a deleted copy, a `core.hooksPath` other than `.githooks` or husky's `.husky/_`.
+   It reads each old `[B]` region as text, never running the install's code: a value is carried
+   only when `runtime/replay/strict-b.mjs` reads it as a literal and the token rule finds its name
+   no more often than the template does. A refused value that v14 reads blocks, `MIGRATE BLOCKED bind
+   <module>.<NAME> by hand in .agents/harness.json: …`, until `.agents/harness.json` binds it; one
+   v14 does not read, and a line in a region with no name, is a `MIGRATE bindings LOCALFIX` line.
 3. **`harness migrate --apply`,** the script half, between units on a clean tree: it snapshots
    outside the repository, writes the bindings, runs the golden replay and the guard matrix
    against the old copy before deleting anything, deletes the copies and the manifest, writes the
    stubs and times the tests, then registers the repository. Under husky it keeps
-   `core.hooksPath`, and each `.husky/<name>` calls its stub first. Any failure from the bindings
-   to the grants restores the snapshot; the test timing after them only reports.
+   `core.hooksPath`, and each `.husky/<name>` calls its stub first; otherwise it writes
+   `core.hooksPath` absolute. A hook git ran from the git dir's hooks gets a forwarder in
+   `.githooks` (`MIGRATE hooks CARRY`). It never writes through a link. Any failure from the
+   bindings to the grants restores the snapshot; the test timing after them only reports. Beside the
+   snapshot it records the values bound by hand and left unread, `bindings-refused.json`.
 4. **The checklist,** the judgment half: `MIGRATE checklist` lines the session works through. It
    builds the project page (at most 80 lines), folds `process.md` into it, replaces the harness
-   blocks in `AGENTS.md` with one pointer block, and turns each local fix into an upstream-notes
-   line.
+   blocks in `AGENTS.md` with one pointer block, turns each local fix into an upstream-notes
+   line, and names each unread value and nameless line on the page.
 5. **`harness migrate --check`** is the test: the page fits and names the plan file, the ids and
-   the product rules, `AGENTS.md` holds the pointer block, the stubs are current and run, and no
-   harness copy is left.
+   the product rules, `AGENTS.md` holds the pointer block, the stubs are current and run, no
+   harness copy is left, and every value an apply on this host bound by hand still takes effect.
 
 An install with no manifest takes `harness-status.js` and the decision sheet first, which write the
 manifest migrate reads. Up to v13 every upgrade went that way: a sheet
@@ -519,6 +527,7 @@ CODEOWNERS                never-auto paths as required review, where the platfor
   harness.json            the bindings: only the values that differ from the defaults, at most 150 lines
   skills/task-runner/SKILL.md     the project page, at most 80 lines
   harness/daily/          the daily note's copy; gitignored
+  harness/migrate-accept.json   the replay accept file migrate --apply held in force, when it was given one
 .zcode/config.json        the project's own entries, and its agent files, where ZCode is a target
 docs/harness/
   log.md                  one row per unit: "the engine"
@@ -534,9 +543,10 @@ bin/harness               the shim, linked onto PATH
 host.json                 the host's name and each role's model
 repos.json                the registered repositories, each with its one home host; harness migrate --apply adds one
 wired.json                what install added to each agent host's settings, so uninstall takes out only that
-migrate/<project>/<stamp>/old/   each file migrate --apply touched, as it was
+migrate/<project>/<stamp>/old/   each file migrate --apply touched, as it was; bindings-refused.json beside old/
 daily/ weekly/ check/ deep/   the iteration review's notes and the weekly check
-guard-log/                the generic guard's log, one file a day
+guard-log/                each guard's asks, refusals and fail-open errors, <date>.jsonl, one file a day
+guard-audit/              harness guard audit's page, <date>.md
 backup/                   the old weekly retro job, as install removed it (its plist, or the crontab before)
 The user settings of Claude Code, Codex and ZCode hold the hook entries, each change backed up beside the file as <file>.harness-bak-<stamp>; Claude Code's also allows EnterWorktree; Codex's user agents are its five .toml files.
 ```
@@ -552,9 +562,9 @@ The stubs hand each git hook to `harness git-hook <name>`.
 
 | File | Fires | What it does |
 |---|---|---|
-| `.githooks/pre-commit`, `.githooks/pre-merge-commit`, `.githooks/reference-transaction`, `.githooks/pre-push` | Every commit, merge, ref move and push, by anyone | Commit guard: refuses a rewind of the mainline, and at `pre-push` an update of the remote mainline whose commit did not pass the landing check. On a host without the runtime a stub passes on a branch and refuses a commit or move of the mainline (`install the harness runtime: harness install`). It refuses a task-id branch with no row, a commit by a non-owner while a row locks, and a merge of a branch that holds a row. A commit, merge or any other move of mainline (a fast-forward, reset, pull or `update-ref`) also runs the landing check on its result, and refuses unless `HARNESS_LANDING=owner`; without `node`, or when git runs outside the working tree, it refuses. No registry at all exits 0; bad markers or a bad `SCOPE` refuse. Under the default `SCOPE=checkout`, a held row whose `Worktree` cell names no checkout `git worktree list` shows refuses every commit |
-| `command-guard`, the generic guard | Before a shell command on Claude Code, Codex and ZCode | At most 400 lines and 100 ms. Refuses the hooks-off words (`--no-verify`, `HUSKY=`, the husky CLI, `core.hooksPath`, `--remove-section core`), a backgrounded Codex run, a wait that no `timeout` bounds (`unbounded-wait`) and a FULL `run-gates.sh` inside a subagent (`full-verify-executor`). The owner form, `HARNESS_LANDING=owner git merge --no-ff <branch>`, also with `-C`, a pipe or a chain, becomes a permission prompt that shows the landing verdict (the owner key, [§8](#the-standing-grant)); a remote change is one ask. A project's own rules go in the bindings' `guard`. **Limits:** written for honest mistakes, so a crafted bypass is a known limit. It fails open and logs, and the git side is the backstop. v14 removed the 829-line parser, `credential-read` and the fail-closed machinery ([§13](#13-guards-merge-and-push)) |
-| `edit-guard` | Before an agent's file edit | Refuses env files (except `.example`, `.sample`, `.template`) and installed packages, case-insensitively and through symlinks |
+| `.githooks/pre-commit`, `.githooks/pre-merge-commit`, `.githooks/reference-transaction`, `.githooks/pre-push` | Every commit, merge, ref move and push, by anyone | Commit guard: refuses a rewind or delete of the mainline, and at `pre-push` a force push or delete of a protected branch and an update of the remote mainline with anything but merges and record-only commits of the local mainline. Each stub is at most 16 lines and hands its hook to `harness git-hook <name>`. With `.agents/harness.json` in none of the working tree, `HEAD` and the mainline, `pre-commit`, `pre-merge-commit` and `pre-push` run only the project's `.githooks/<name>.local`, while `reference-transaction` still guards a mainline move with the template's defaults. Without the runtime, or with no node the shim finds, a commit, move or push of the mainline is refused (`harness: install the harness runtime: harness install`), and any other hook runs only the `.local`, after one line, `harness runtime missing: ran .githooks/<name>.local only; run harness install` (no `.local`: it passes). The bindings come from the committed mainline (`refs/heads/<mainline>`), else `HEAD`, else, on a first install, the working tree, so an edit to `.agents/harness.json` takes effect from the commit after it lands on the mainline; with no mainline named there, the stub's baked name counts, then `main`. It refuses a task-id branch with no row, a commit by a non-owner while a row locks, and a merge of a branch that holds a row. A commit, merge or any other move of mainline (a fast-forward, reset, pull or `update-ref`) also runs the landing check on its result, and refuses unless `HARNESS_LANDING=owner`; without `node`, or when git runs outside the working tree, it refuses. No registry at all exits 0; bad markers or a bad `SCOPE` refuse. Under the default `SCOPE=checkout`, a held row whose `Worktree` cell names no checkout `git worktree list` shows refuses every commit |
+| `command-guard`, the generic guard | Before a shell command on Claude Code, Codex and ZCode | At most 400 lines and 100 ms: eight built-in rules, each citing a real command (`runtime/guard/cites.json`). Refuses the hooks-off words (`--no-verify` or commit's `-n`, `HUSKY=`, the husky CLI, a `core.hooksPath` other than the absolute `.githooks`, `--remove-section core`: `no-verify`, `hooks-path-override`), an agent that sets, reads into or clears `HARNESS_LANDING` (`landing-override`), a git line that sets or clears a host variable (`host-override`), a background wait that no `timeout` bounds (`unbounded-wait`), a FULL `run-gates.sh` inside a subagent (`full-verify-executor`) and a Codex or Claude run sent to the background with `&` (`codex-background`). Two owner-class hits are asked, `Owner key: <reason> Approve to run it as the owner.`: the owner form, `HARNESS_LANDING=owner git [-C <dir>] merge\|commit\|push …` (the owner key, [§8](#the-standing-grant)), and a remote URL change (`remote-change`). A project's own rules are data, `bindings.command-guard.EXTRA_RULES`, checked after the built-ins; it reads no push, which is `pre-push`'s. **Limits:** written for honest mistakes, so a crafted bypass is a known limit (`runtime/guard/known-limits.md`). It fails open and logs, and the git side is the backstop. v14 removed the 2,256-line guard's parser, `credential-read`, its push rules and the fail-closed machinery ([§13](#13-guards-merge-and-push)) |
+| `edit-guard` | Before an agent's file edit | Refuses env files (except `.example`, `.sample`, `.template`) and installed packages, case-insensitively and through symlinks: its `BUILT_IN` patterns always, plus a project's `bindings.edit-guard.PROTECTED`, which can only add |
 | `context-budget`* | `UserPromptSubmit`, `PostToolUse`, on Claude Code only | Gives the model a one-line context figure in 25K bands. Silent after a compaction until the next reply, and on `Stop`. Never blocks |
 | `session-resume`* | `SessionStart`: startup, resume, clear, compact; `UserPromptSubmit` | At `SessionStart`, for each held or parked unit, prints step, branch, worktree, the state file's `## Next`, open `Q-n` cards, the standing grant from `AGENTS.md`, a kickoff's narrowing and `Stop:` line, and the inbox, capped at 4,000 bytes. A session started in a linked worktree that a held row names sees only that checkout's rows in full, first the line `in <checkout> (the unit's): do not re-enter`, and each other held row as one `HELD ELSEWHERE` line it never continues; the main checkout sees every row. At `UserPromptSubmit`, one line of what other sessions did since this one's last turn (`[other sessions] since your last turn: main +2 (…) · <unit> claimed · …`), compared with its own tmp file; the first run of a session says nothing. Writes only that file; any failure says nothing |
 | `leftover-processes` | `SessionStart`, `Stop`, `UserPromptSubmit`, on every Claude Code host | **Reaps** (SIGTERM, then SIGKILL a second later) an orphan of the hook's own uid: parent 1, no TTY, 10 minutes old, nothing in its subtree listening (so `npm run dev &`, whose server is npm's child, stays, but only until 6 hours old, the `LISTEN_HOURS` binding, or until its directory is gone, so a finished unit's server never keeps its worktree from the sweep) and no match for the `KEEP` binding, its process group's leader gone, and no service manager runs it (a launchd job, a systemd service other than the hook's own). It must run in this checkout or its worktrees, or be a shell on `-c` using 30% of a CPU anywhere. A failed reading reaps nothing. **Reports**, once and on `Stop` only, a tool shell of the session 30 minutes old with no CPU and no listener, so the session stops it. The reaped line says how to keep a job running (the host's background option, not a shell `&`); a `Stop` with nothing stuck keeps it for the next prompt. Lists this checkout's listeners to the model at most once an hour, and notifies the desktop once a day under 5 GB free. No memory notice, and nothing to the owner on `Stop`. **Limits:** a process in its own live group, or one a service manager runs, is never touched; a gate's grandchild that starts its own session is the gate's to stop |
@@ -1060,11 +1070,13 @@ Small only.
 **The owner key** is for `GUARDS` diffs and harness upgrades only. The session asks in chat first, in
 one line at the end of the run, after running the merge hook's checks itself. On the owner's yes it
 runs `HARNESS_LANDING=owner git merge --no-ff <branch>`, alone on one line, and the command guard
-turns it into a permission prompt that shows the landing verdict; the owner approves it with one key.
-It never prints a command for the owner to type. A push to mainline under `Push deploys: yes` asks
-the same way. In `bypassPermissions` or `dontAsk` mode, and on Codex, ZCode and Kimi, the guard
-refuses both and the owner types `! <the command>`. Any other line that sets `HARNESS_LANDING` is
-refused. Upgrading to v11 was the one landing typed by hand, since the guard that reads the line was
+turns it into a permission prompt, `Owner key: <reason> Approve to run it as the owner.` (since v14
+it runs no landing check and shows no verdict); the owner approves it with one key. It never prints
+a command for the owner to type. A push to mainline under `Push deploys: yes` is the owner's Ops
+step, asked in chat: since v14 no guard asks for a plain push, and the owner form also takes `git
+push`. In `bypassPermissions` or `dontAsk` mode, and on Codex, ZCode and Kimi, the guard refuses the
+owner form and the owner types `! <the command>`. Any other line that sets, reads into or clears
+`HARNESS_LANDING` is refused. Upgrading to v11 was the one landing typed by hand, since the guard that reads the line was
 still the older one ([§16](#16-distribution-and-rollout)). 30 owner-typed landing merges in three days were
 96% approved as proposed, and none changed (measured).
 
@@ -1538,33 +1550,47 @@ the same way; a machine without `node` is refused. `HARNESS_LANDING=owner` is th
 the refusal never names it, and it is for a `GUARDS` diff or a harness upgrade only. The session asks
 in chat first, after running the merge hook's checks itself, and never prints a command for the owner
 to type. On the owner's yes on Claude Code it runs `HARNESS_LANDING=owner git merge --no-ff
-<branch>` (or `git commit`) itself, as one command (since v14 also with `-C`, a pipe or a chain),
-and the generic guard turns it into a prompt (`landing-override`, owner-class)
-whose text carries the landing verdict; the owner approves it with one key. Every other line that sets
-the variable is refused, the reason ending with the one-line form to run. The guard also refuses a git
-command that changes a host variable, and a fast-forward merge onto mainline, which the ref hook would
-refuse less cleanly.
+<branch>` (or `git commit`, or `git push`) itself, as one command (since v14 also with `-C <dir>`,
+in a pipe or a chain, but never inside a substitution or a loop), and the generic guard turns it
+into a prompt (`landing-override`, owner-class), `Owner key: HARNESS_LANDING=owner is the owner's
+key past the landing check: the owner turns it, never an agent. Approve to run it as the owner.`;
+the owner approves it with one key. Since v14 the prompt runs no landing check of its own. Every
+other line that sets, reads into or clears the variable is refused, `BLOCKED (landing-override):
+HARNESS_LANDING is the owner's key past the landing check: an agent never sets, reads into or clears
+it. Fix what the landing check reports, or ask the owner.` The guard also refuses a git line that
+sets or clears a host variable (`host-override`).
 
 **The generic guard (v14).** The text guard is at most 400 lines and 100 ms, and written for honest
-mistakes: a crafted bypass is a known limit, never a P1. It refuses the hooks-off words
-(`--no-verify`, `HUSKY=`, the husky CLI, `core.hooksPath`, `--remove-section core`) and three
-habits: `unbounded-wait`, a background `while`, `until`, `tail -f` or `watch` that no `timeout <n>`
-encloses (96 orphaned shells spun for about 9.5 hours after a probe killed only its direct child,
-measured); `full-verify-executor`, a FULL `run-gates.sh` inside a subagent; and a Codex run sent to
-the background. It accepts the owner form and asks once for a remote change (`push-deploys`, where
-the `merge` block says `Push deploys: yes`). It fails open and logs to `$HARNESS_HOME/guard-log/`;
-the git side is the backstop: the landing check, a refused rewind of the mainline, and the
-`pre-push` stub. The owner-class prompt appears only in the modes that ask; elsewhere it refuses
-and names the `! <command>` the owner types. **Why it shrank:** the template guard had reached
-2,256 lines and the installs' copies 31.5k; in 131,525 commands it made 5 real catches and 63
-useful habit corrections, and `credential-read` made 97 refusals, none of them a real secret read
-(measured, 2026-11-25). v14 removed the 829-line parser, `credential-read` (the sandbox's
-`denyRead` covers secrets where it is tested), the fail-closed machinery and every install's own
-guard code. Its limits are tests in this repository: the size and time budget, a template lint that
-fails an install that edits guard code, and a real transcript command behind each new rule. The
-`guard-audit` skill runs the plain-hole matrix (44 commands plus the P-list), counts each week's
-refusals by class (real catch, habit, false alarm, self-failure) and checks that every install's
-hooks are intact; a rule with no real catch in four weeks and any false alarm goes.
+mistakes: a crafted bypass is a known limit, never a P1. Its eight built-in rules each cite a real
+command (`runtime/guard/cites.json`). It refuses the hooks-off words (`no-verify`:
+`--no-verify` or commit's `-n`, `HUSKY=`, the husky CLI; `hooks-path-override`: a `core.hooksPath`
+set by `-c`, `GIT_CONFIG_*`, a relative or foreign value, or `--remove-section core`),
+`landing-override` and `host-override` as above, and three habits: `unbounded-wait`, a background
+loop, `tail -f` or `watch` that no `timeout <n>` encloses (96 orphaned shells spun for about 9.5
+hours after a probe killed only its direct child, measured); `full-verify-executor`, a FULL
+`run-gates.sh` inside a subagent; and `codex-background`, a Codex or Claude run sent to the
+background with `&`. Two hits are the owner's and asked: the owner form, and `remote-change`, a
+`git remote set-url|add|remove|rm|rename` or a `remote.<name>.url` or `.pushurl` write. A refusal exits 2 with
+`BLOCKED (<rule>): <reason>`. The prompt appears only in the modes that ask; elsewhere an owner hit
+is refused, ending `` The owner runs it: `! <command>`. `` It fails open: any error of its own lets
+the command through, and it logs each ask, refusal and error to `$HARNESS_HOME/guard-log/`. The git
+side is the backstop: the landing check, a refused rewind or delete of the mainline, and the
+`pre-push` stub, which alone refuses a force push or delete of a protected branch. Those branches
+are `bindings.command-guard.MAINLINE` when bound, else the `mainline` field's names with `main` and
+`master`, the mainline always among them; the command guard itself reads no push. **Why it shrank:**
+the template guard had reached 2,256 lines and the installs' copies 31.5k; in 131,525 commands it
+made 5 real catches and 63 useful habit corrections, and `credential-read` made 97 refusals, none of
+them a real secret read (measured, 2026-11-25). v14 removed the 829-line parser, `credential-read`
+(the sandbox's `denyRead` covers secrets where it is tested), the push rules (`push-deploys`, the
+force-push and delete rules, `merge-ff-mainline`), the fail-closed machinery and every install's
+own guard code. Its limits are tests in this repository: the size and time budget, a template lint
+that fails an install that edits guard code, and a real transcript command behind each new rule.
+`harness guard matrix` runs `runtime/guard/matrix.json`, 76 rows: 26 command rows (3 of them asks),
+2 edit rows, 22 git rows (5 of them allowed) and 26 known limits, each limit with its backstop in
+`runtime/guard/known-limits.md`. `harness guard audit`, which the `guard-audit` skill runs, checks
+each rule against its cite, counts the week's refusals by kind (real catch, habit, false alarm,
+self-failure) and checks that every install's hooks are intact (`harness guard check` for one
+repository); a rule with no real catch in four weeks and any false alarm goes.
 
 **`SCOPE`.** `SCOPE=checkout` is the default from v13. With one checkout it behaves as `repo` did:
 every row locks the main checkout. With worktrees, a held row locks only its own checkout, and the
@@ -1585,16 +1611,20 @@ script restores it if a tool in a worktree rewrote it. A session started in a un
 | Merge | The session, when green and the landing check passes | The same | The same, with the `Never-auto:` trailer; the owner reads it at deploy, on the deploy list | The owner, with the owner key, asked in chat first |
 | Push | The grant (`push after merge`) | The same | The same | The owner: `push after merge` reaches only a merge the policy or grant made |
 
-Where a push deploys (`Push deploys: yes`), it is the owner's Ops step, whatever the tier, and one key press.
+Where a push deploys (`Push deploys: yes`), it is the owner's Ops step, whatever the tier, asked in chat;
+since v14 no guard turns it into a prompt.
 
 **Failure handling.** The generic guard fails open if it errors, and no rule refuses a plain `git
-push` of a branch other than the mainline. This is a recorded choice with a cost ([§19](#verified-disagreements-in-the-skills)).
+push` of a branch that is not protected. This is a recorded choice with a cost ([§19](#verified-disagreements-in-the-skills)).
 Bypasses happened in five projects, where a rule lived only in prose (self-reported); this document does
 not describe how. v10 moved the landing rule into the hook for that reason.
 
-**What a project may add:** its own rules in the bindings' `guard` (at most 50 lines), each citing a
-real command, and
-`CODEOWNERS` with branch protection where the platform has it. Project rules tighten, never loosen.
+**What a project may add:** its own command rules as data in `bindings.command-guard.EXTRA_RULES`,
+`{name, re, flags?, reason, cite?, owner?}`, each citing a real command and matched against each
+command of a line after the built-ins (an entry that does not read is dropped and logged as a
+`guard-error`); its own protected paths in `bindings.edit-guard.PROTECTED`, which add to the
+built-in ones; its protected branches in `bindings.command-guard.MAINLINE`; and `CODEOWNERS` with
+branch protection where the platform has it. Project rules tighten, never loosen.
 
 **What the skill refuses to adopt** ([`reference/gate-design.md`](../skills/harness-bootstrap/reference/gate-design.md)
 › Do not adopt): `orch-*` pipelines; reviewers that edit inside a review; self-evaluation; multi-model
@@ -1752,7 +1782,8 @@ link, the host file, the registry (moved to schema 2, an entry homed on another 
 unchanged <n>`, Claude Code's `EnterWorktree` allow entry, Codex's agent files), the schedule and the
 old retro job's removal, both `SKIP` in a home that is not the account's. The first failing step
 ends it, `INSTALL FAIL <step> <why>`. `harness doctor` prints `DOCTOR OK`, `WARN` or `FAIL` per check
-(the runtime, the shim and PATH, the host file, the registry and each repository's home, each agent
+(the runtime, the shim and PATH, the node the shim finds (on PATH, else from the login shell: a FAIL with
+none or below v18, a WARN without zlib.zstdDecompressSync or node:sqlite), the host file, the registry and each repository's home, each agent
 host's wiring and the `EnterWorktree` entry, Codex's agents and hook trust, a hook's median no-op time
 outside a harness repository, a `FAIL` over 50 ms, and, inside a harness repository homed here that
 `repos.json` lacks, `DOCTOR WARN repo-unregistered <top>: harness migrate --apply`) and ends `DOCTOR
@@ -1760,6 +1791,14 @@ OK` when nothing fails. `harness rollback [--to <version>]` points `current` bac
 <to>`). `harness uninstall` unwires each host and removes the schedule, the shim, its PATH link and
 `current`, keeps the runtime versions (unless `--purge-runtime`) and the data, and ends
 `UNINSTALLED`.
+
+**Which node runs it.** No install bakes a node path or version. The shim runs the first `node` on
+`PATH`, else the one the user's login shell finds, `"${SHELL:-/bin/sh}" -lc 'command -v node'`
+(an absolute executable path only). With neither it prints `harness: no node on PATH or from the
+login shell <shell>; install node 18 or later` and exits 127, and a git stub takes that as a missing
+runtime. `harness.mjs` refuses only a node below 18, and runs `install` and `doctor` even then: `harness:
+node <path> is v<n>, below v18; install node 18 or later`, exit 127. The schedule sets `SHELL` to the user's login shell, in the
+launchd plist and in the crontab block alike, so a scheduled run finds node the way a terminal does.
 
 **The caller's `NODE_*`.** A command that spawns product code gives it the caller's `NODE_*` back
 (`harness run`, `harness gates`, `harness tests time`); a harness check never does (review-gate,
@@ -2141,7 +2180,7 @@ for the next round. Eight items and one stale line that v10 resolved are gone.
 |---|---|---|
 | **Who commits a slice?** The main session owns "the commits"; the implementer is told to "commit the slice"; and `delegate-tasks` says "Executors never commit" | `reference/runner.md:33`, `reference/runner.md:507`, `skills/delegate-tasks/SKILL.md:276` | Pick one. The session committing fits the "commands decide" idea; implementer commits fit what installs do. Then fix all three |
 | **Stop line between units.** With no row held, no file holds a kickoff's stop line, so it survives a compaction only in the summary. The grant itself now sits in `AGENTS.md`. v13 did not change it | `reference/scope-guard.md:185` holds it per unit | Persist it in the registry |
-| **The generic guard fails open,** by design since v14, with the git side as the backstop; no rule refuses a plain push of a branch other than the mainline | `reference/commit-guard.md` | Keep it, and read `guard-audit`'s weekly counts: a real mistake it let through becomes a git-side rule |
+| **The generic guard fails open,** by design since v14, with the git side as the backstop; no rule refuses a plain push of a branch that is not protected | `reference/commit-guard.md` | Keep it, and read `guard-audit`'s weekly counts: a real mistake it let through becomes a git-side rule |
 | **Cold fix rounds of 2 and later are read by nobody on Small.** `review-gate` says `skip`; the claim auditor covers those commits only on Full, and Small skips it; meanwhile a fix commit "is new code" | `templates/scripts/lib/review-gate-core.mjs:621` (the review branch), `reference/claim-auditor.md:118`, `reference/rules.md:127` | Decide whether regression tests are enough, then say so in the rule |
 
 **These are wording or binding mismatches.**
@@ -2219,7 +2258,10 @@ Both versions are shown here rather than one being picked.
   install picks. The first core `.mjs` template that runs a script by path needs the closure to read them.
 - **A repository on two machines had two registries; v14 closes it with `home`.** The bindings name the one
   host a repository lives on, `harness doctor` checks it (`registry-home`), and `harness install` keeps a
-  `repos.json` entry only on its home host, so the daily note reads each repository once. The registry, the
+  `repos.json` entry only on its home host, so the daily note reads each repository once. The git hooks refuse a
+  mainline commit, or a push of it, on any other host, and let the mainline move there only to what a remote
+  mainline holds (`home-host`); `HARNESS_LANDING=owner` skips it, and a host with no name in `host.json` is not
+  checked. The registry, the
   ledgers, the gate cache and the worktrees still stay where they were written: moving a home is still a handoff.
 - **ZCode has no user agents.** A ZCode install keeps per-repository copies of the own agents, which
   `harness migrate` does not delete and which can drift as the copies did. Codex's user agents are its `.toml`
@@ -2430,7 +2472,7 @@ harness version [--json]                                      # the runtime in u
 harness rollback [--to <v>] [--dry-run]                       # point current at the previous version
 harness uninstall [--hosts claude,codex,zcode] [--purge-runtime] [--dry-run]   # unwire the host, remove the shim: UNINSTALLED
 harness host [--json]                                         # this host's name and models, from host.json
-harness migrate --dry-run | --apply | --check [--json] [--accept <key>]   # move a repository onto the runtime and register it: MIGRATE READY
+harness migrate --dry-run | --apply | --check [--json] [--accept <file>]   # move a repository onto the runtime and register it: MIGRATE READY
 harness bindings --check | --json | --sh <module> [NAME...]   # BINDINGS OK <source>, or BINDINGS FAIL <n>
 harness run <script> [args...]                                # a template script at the repository top; --help lists them
 harness hook <name> | harness git-hook <name>                 # an agent host's hook; what each .githooks stub runs

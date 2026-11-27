@@ -290,7 +290,7 @@ const SWALLOWED = [
   ['after a class on its line', ['class K {} export const CRITICAL = [/a/];'], 2, STMT],
   ['inside an if block', ['if (a) {', 'export const CRITICAL = [/a/];', '}'], 3, STMT],
   ['inside an unclosed function', ['function f() {', 'export const CRITICAL = [/a/];', '}'], 3, FN],
-  ['after a template with a substitution', ['function f() { return `${"}"}`; }', 'export const CRITICAL = [/a/];'], 3, FN],
+  ['after a private name, a lexical error', ['function f(o) { return #x in o; }', 'export const CRITICAL = [/a/];'], 3, FN],
 ];
 
 test('DEC-71: a const swallowed into a nameless statement is refused by its NAME; the nameless entry stays in lines', async () => {
@@ -345,9 +345,44 @@ test('DEC-71: every declarator of a const is named, split or swallowed, across a
     assert.deepStrictEqual(atEnd.x.unparsed.map((u) => [u.name, u.line, u.error, u.refused]), [['A', 2, atEnd.first.why, true], ['B', 3, same, true]], first);
   }
 
-  const k = extractBindings(block('function f() { return `${"}"}`; }', 'export const CRITICAL = [/a/];'), { kind: 'js', module: 'shop' });
+  const k = extractBindings(block('function f(o) { return #x in o; }', 'export const CRITICAL = [/a/];'), { kind: 'js', module: 'shop' });
   assert.strictEqual(k.lines.length, 2, 'strictB gives two nameless entries on the function line');
   assert.strictEqual(k.unparsed.filter((u) => u.name === 'CRITICAL').length, 1, 'a NAME is added once per file');
+});
+
+// C (v14 dry run): three [B] shapes the installs hold ended strictB's reading, and every const after them was
+// refused as joined to them. Each value after the shape is carried now; the function PHASE_OF stays refused.
+test('C: a regex after && in a helper, a function PHASE_OF with a template, a CRITICAL with a template and a commented regex: the values after them are carried', async () => {
+  const { extractBindings } = await load('extract.mjs');
+  const of = (module, ...decl) => {
+    const x = extractBindings(block(...decl), { kind: 'js', module });
+    return [x.values, x.unparsed.map((u) => [u.name, u.line, u.error, u.rule])];
+  };
+  const fn = 'joined to a function statement';
+  assert.deepStrictEqual(of('harness-due-core',
+    'function rowId(line) {',
+    '  const m = line && /^\\|\\s*`?(T-[A-Z0-9]+-[0-9]+[A-Za-z]?)`?\\s*\\|/i.exec(line);',
+    '  return m ? m[1] : null;',
+    '}',
+    'export const CADENCE = 7;',
+    "export const STATE_DIR = 'docs/state';",
+  ), [{ CADENCE: 7, STATE_DIR: 'docs/state' }, [['m', 3, fn, 'scanner']]]);
+  assert.deepStrictEqual(of('harness-due-core',
+    'export const PHASE_OF = (id) => { const m = /^T(\\d+)\\.\\d{2}$/.exec(id); return m ? `P-${m[1]}` : null; };',
+    'export const OWED_DAYS = 3;',
+    'export const DIGEST_LINES = 40;',
+  ), [{ OWED_DAYS: 3, DIGEST_LINES: 40 }, [['PHASE_OF', 2, 'holds a function', 'strictB'], ['m', 2, 'declared in the same const as PHASE_OF', 'scanner']]]);
+  assert.deepStrictEqual(of('review-gate-core',
+    "export const ADVISORY = ['a', 'b'].join('|');",
+    'export const CRITICAL = [',
+    '  /^apps\\//, // hot paths',
+    '  new RegExp(`^\\\\.claude\\\\/(?!(?:${ADVISORY})\\\\.mjs$)`),',
+    '];',
+    'export const TESTS = [/\\.test\\.mjs$/];',
+    'export const FIX_LINES = 40;',
+  ), [{ TESTS: [{ re: '\\.test\\.mjs$', flags: '' }], FIX_LINES: 40 }, [['ADVISORY', 2, 'not a literal value', 'strictB'], ['CRITICAL', 3, 'not a literal value', 'strictB']]]);
+  // a substitution that holds a `}` no longer ends the reading: the function ends where JS ends it
+  assert.deepStrictEqual(of('review-gate-core', 'function f() { return `${"}"}`; }', 'export const CRITICAL = [/a/];'), [{ CRITICAL: [{ re: 'a', flags: '' }] }, []]);
 });
 
 test('R1: every b() call counts, with a comment before its first argument; a module it cannot read is refused', async () => {
@@ -385,7 +420,7 @@ test('B-3: an entry drops only a whole comment-only tail; a line with code after
   assert.strictEqual(marker.source, comma.join('\n'), 'the marker source holds both lines');
   assert.deepStrictEqual(x.unparsed.filter((u) => u.name === 'REGISTRY').map((u) => [u.line, u.error, u.rule]), [[3, 'declared in the same const as marker', 'scanner']]);
 
-  const tpl = ["function helper() { return `${'}'}`; }", "/* owner note */ export const REGISTRY = 'docs/custom-registry.md';"];
+  const tpl = ['function helper(o) { return #x in o; }', "/* owner note */ export const REGISTRY = 'docs/custom-registry.md';"];
   const t = extractBindings(block(...tpl), { kind: 'js', module: 'session-resume' });
   assert.ok(t.lines.length >= 1, JSON.stringify(t.lines));
   for (const l of t.lines) assert.strictEqual(l.source, tpl.join('\n'), 'the nameless source keeps both lines');

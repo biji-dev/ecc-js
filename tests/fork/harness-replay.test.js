@@ -1623,6 +1623,70 @@ async function main() {
       assert.deepStrictEqual(verdicts("export const A = 'x'", '.length'), [['A', false, 'statement after the declaration']]);
     });
 
+    // C (v14 dry run): a regex is lexed wherever the JS lexer reads one, and a template with a substitution is
+    // one token that is never a Value, so neither is a lexical error that ends the region's reading
+    await test('C lexer: a regex after && or return or in a substitution, and a template with a substitution, are tokens; the declarations after them are read', async () => {
+      const read = await strictBOf();
+      const verdicts = (...ls) => read(region(...ls)).map((e) => [e.name, e.ok, e.why]);
+      assert.deepStrictEqual(verdicts(
+        'export function f(line) {',
+        "  const id = line && /^\\|\\s*`?(T-[0-9]+)`?\\s*\\|/i.exec(line)?.[1];",
+        '  return id ? `P-${id.split(/[-}]/)[0]}` : null;',
+        '}',
+        'export const AFTER = 3;',
+        'export const PHASE = (id) => { const m = /^T(\\d+)\\.\\d{2}$/.exec(id); return m ? `P-${m[1]}` : null; };',
+        "export const LIST = [new RegExp(`^(?:${'a'})$`), /^x\\//, // a comment",
+        '];',
+        'export const LAST = /^y\\//;',
+      ), [[null, false, 'not a const declaration'], ['AFTER', true, null], ['PHASE', false, 'holds a function'], ['LIST', false, 'not a literal value'], ['LAST', true, null]]);
+      // after `return` a `/` starts a regex; after `.in` (a property name) it is a division
+      assert.deepStrictEqual(verdicts('export function g(s) { return /\\}/.test(s); }', 'export const K = 1;'), [[null, false, 'not a const declaration'], ['K', true, null]]);
+      assert.deepStrictEqual(verdicts("export function h(o) { return o.in / 2 + '/'; }", 'export const Z = 2;'), [[null, false, 'not a const declaration'], ['Z', true, null]]);
+      // a template is no Value, with or without a substitution's value; one that does not close is still a lexical error
+      assert.deepStrictEqual(verdicts('export const T = `a${1}b`;', 'export const N = 4;'), [['T', false, 'not a literal value'], ['N', true, null]]);
+      assert.deepStrictEqual(verdicts('export const U = `${1'), [['U', false, 'unterminated substitution']]);
+    });
+
+    // C: what a Value may be is unchanged, so every entry the pre-C lexer read ok is read ok, to the same value
+    await test('C lexer: every shipped template [B] entry the pre-C strictB (9afa0fd8) read ok is ok with the same value, and an all-ok file reads the same entries', async () => {
+      const read = await strictBOf();
+      const { findRegions } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'migrate', 'extract.mjs')).href);
+      const shown = require('child_process').spawnSync('git', ['-C', ROOT, 'show', '9afa0fd8:skills/harness-bootstrap/runtime/replay/strict-b.mjs'], { encoding: 'utf8' });
+      assert.strictEqual(shown.status, 0, shown.stderr);
+      const oldFile = path.join(tmp('replay-pre-c-'), 'strict-b.mjs');
+      fs.writeFileSync(oldFile, shown.stdout);
+      const { strictB: before } = await import(pathToFileURL(oldFile).href);
+      const carried = (v) => JSON.stringify(v, (k, x) => (require('util').types.isRegExp(x) ? { re: x.source, flags: x.flags } : x));
+      const form = (e) => ('value' in e ? { ...e, value: carried(e.value) } : e);
+      const files = [];
+      const walk = (d) => {
+        for (const n of fs.readdirSync(d, { withFileTypes: true })) {
+          const p = path.join(d, n.name);
+          if (n.isDirectory()) walk(p);
+          else if (/\.(mjs|cjs|js)$/.test(n.name)) files.push(p);
+        }
+      };
+      walk(path.join(SKILL, 'templates'));
+      let allOk = 0;
+      let okEntries = 0;
+      for (const f of files) {
+        const text = fs.readFileSync(f, 'utf8');
+        const regions = findRegions(text, 'js');
+        if (regions.length === 0) continue;
+        const was = before(text, regions).map(form);
+        const now = read(text).map(form);
+        for (const e of was.filter((x) => x.ok)) {
+          okEntries += 1;
+          assert.ok(now.some((x) => x.name === e.name && x.line === e.line && x.ok && x.value === e.value), `${path.relative(SKILL, f)} ${e.name}: ${JSON.stringify(now.find((x) => x.name === e.name))}`);
+        }
+        if (was.length > 0 && was.every((x) => x.ok)) {
+          allOk += 1;
+          assert.deepStrictEqual(now, was, path.relative(SKILL, f));
+        }
+      }
+      assert.ok(allOk >= 10 && okEntries >= 100, `compared ${allOk} all-ok files, ${okEntries} ok entries`);
+    });
+
     await test('FX7: every probes/adv-replay.mjs case is refused, each read in under 200 ms', async () => {
       const read = await strictBOf();
       const { CORE_REL, readCore } = await import(pathToFileURL(GEN).href);

@@ -23,15 +23,18 @@
  *       LF, CR, U+2028 or U+2029; `/* ... *\/`) are skipped; a token records whether a line terminator
  *       precedes it (inside a skipped block comment too). A token is a string ('...' or "..." with
  *       backslash escapes, no raw line terminator, no legacy octal escape and no \8 or \9), a template
- *       (`...` without a substitution), a number (decimal with `_` separators, fraction and exponent;
- *       0x, 0o, 0b; an `n` suffix; no leading 0 before a digit, not directly followed by an identifier
- *       character or a backslash), an ASCII identifier (no backslash or non-ASCII character in or right
- *       after it), a regex (only right after `=` `[` `(` `,` `:` or `??`, where the JS lexer reads one
- *       too; body to an unescaped `/` outside a class, no line terminator, flags identifier characters,
- *       and `new RegExp(body, flags)` compiles here) or an ECMAScript punctuator by maximal munch
- *       (elsewhere `/` and `/=` are punctuators). Anything else is a lexical error (an unterminated
- *       comment, string, template or regex, a template with a substitution, an invalid regex, a `#`, `@`,
- *       a lone backslash, a non-ASCII character outside a string, template, regex or comment). A lexical
+ *       (`...`; one with `${...}` substitutions is one token, each substitution lexed as code by these
+ *       rules up to its own closing brace, and it is never a Value), a number (decimal with `_`
+ *       separators, fraction and exponent; 0x, 0o, 0b; an `n` suffix; no leading 0 before a digit, not
+ *       directly followed by an identifier character or a backslash), an ASCII identifier (no backslash or
+ *       non-ASCII character in or right after it), a regex (where the JS lexer reads one: at the start of
+ *       the text, after a punctuator other than `)` `]` `}` `++` `--`, or after `return` `typeof`
+ *       `instanceof` `in` `new` `delete` `void` `throw` `case` `do` `else` `yield` `await` when that word
+ *       does not follow `.` or `?.`; body to an unescaped `/` outside a class, no line terminator, flags
+ *       identifier characters, and `new RegExp(body, flags)` compiles here) or an ECMAScript punctuator by
+ *       maximal munch (elsewhere `/` and `/=` are punctuators). Anything else is a lexical error (an
+ *       unterminated comment, string, template, substitution or regex, an invalid regex, a `#`, `@`, a
+ *       lone backslash, a non-ASCII character outside a string, template, regex or comment). A lexical
  *       error refuses the declaration it falls in with its why, or is a null entry at its line outside
  *       one, and ends the region's reading; a declaration wholly before it keeps its verdict, unless its
  *       terminator would be the token at the error.
@@ -90,8 +93,9 @@
  *       `holds a symbol`.
  *
  * Why it is sound. In a region whose entries are all ok, every token sits where the JS lexer reads the
- * same token (regex only after a punctuator that cannot end an expression, no escapes or non-ASCII in a
- * name, no line terminator the two readers could split differently), and a Value holds no call but
+ * same token (a Value's regex only right after `=` `[` `(` `,` or `:`, which cannot end an expression;
+ * no template with a substitution, which is never a Value; no escapes or non-ASCII in a name, no line
+ * terminator the two readers could split differently), and a Value holds no call but
  * `b(...)` and `Object.freeze(...)`, no member access, no operator but `-` on a number literal, and no
  * assignment. Nothing in it can branch on where it runs or change anything else, so the real module
  * computes the value read here. This holds given that the module's code outside [B] does not rebind `b`,
@@ -115,7 +119,10 @@ const ID_PART = /[A-Za-z0-9_$]/;
 const nonAscii = (c) => c.charCodeAt(0) > 0x7f;
 const NUM = /0[xX][0-9a-fA-F](?:_?[0-9a-fA-F])*n?|0[oO][0-7](?:_?[0-7])*n?|0[bB][01](?:_?[01])*n?|(?:0|[1-9](?:_?[0-9])*)n|(?:(?:0|[1-9](?:_?[0-9])*)(?:\.(?:[0-9](?:_?[0-9])*)?)?|\.[0-9](?:_?[0-9])*)(?:[eE][+-]?[0-9](?:_?[0-9])*)?/y;
 const AFTER_NUMBER = /[A-Za-z0-9_$\\]|\p{ID_Continue}/u;
-const REGEX_AFTER = new Set(['=', '[', '(', ',', ':', '??']);
+// a regex starts where an expression can (C, the ECMAScript lexer's goal): never after these punctuators,
+// which can end one, and after an identifier only for these words, which cannot
+const NO_REGEX_AFTER = new Set([')', ']', '}', '++', '--']);
+const REGEX_WORDS = new Set(['return', 'typeof', 'instanceof', 'in', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else', 'yield', 'await']);
 const PUNCTUATORS = ['>>>=', '...', '===', '!==', '**=', '<<=', '>>=', '>>>', '&&=', '||=', '??=', '<=', '>=', '==', '!=', '**', '++', '--',
   '<<', '>>', '&&', '||', '??', '?.', '+=', '-=', '*=', '%=', '&=', '|=', '^=', '=>', '/=', '{', '}', '(', ')', '[', ']', '.', ';', ',',
   '<', '>', '+', '-', '*', '%', '&', '|', '^', '!', '~', '?', ':', '=', '/'];
@@ -131,17 +138,22 @@ const LITERAL_WORDS = new Set(['true', 'false', 'null', 'undefined']);
 const FUNCTION_WORDS = new Set(['function', 'class', 'async']);
 const ENV = /^[A-Z_][A-Z0-9_]*$/;
 
-/** A2: a string or template from `i` (its quote): { end } or { why }. */
+/** A2: a string or template from `i` (its quote): { end, sub } (sub: a template held a substitution) or { why }. */
 function quoted(src, i) {
   const q = src[i];
   const unterminated = q === '`' ? 'unterminated template' : 'unterminated string';
+  let sub = false;
   for (let p = i + 1; ;) {
     if (p >= src.length) return { why: unterminated };
     const d = src[p];
-    if (d === q) return { end: p + 1 };
+    if (d === q) return { end: p + 1, sub };
     if (q !== '`' && isLT(d)) return { why: 'line terminator in a string' };
-    if (q === '`' && d === '$' && src[p + 1] === '{') return { why: 'template with a substitution' };
-    if (d === '\\') {
+    if (q === '`' && d === '$' && src[p + 1] === '{') {
+      const r = substitution(src, p + 2);
+      if (r.why) return r;
+      sub = true;
+      p = r.end;
+    } else if (d === '\\') {
       const e = src[p + 1];
       if (e === undefined) return { why: unterminated };
       if (/[1-9]/.test(e) || (e === '0' && /[0-9]/.test(src[p + 2] || ''))) return { why: 'legacy octal escape' };
@@ -151,6 +163,38 @@ function quoted(src, i) {
     }
   }
 }
+
+/** A2: a template substitution's code from `i` (just after its `${`): { end } (after its closing `}`) or { why }. */
+function substitution(src, i) {
+  const toks = [];
+  let depth = 0;
+  for (let p = i; p < src.length;) {
+    if (isLT(src[p]) || isWS(src[p])) {
+      p += 1;
+    } else if (src.startsWith('//', p)) {
+      while (p < src.length && !isLT(src[p])) p += 1;
+    } else if (src.startsWith('/*', p)) {
+      const close = src.indexOf('*/', p + 2);
+      if (close < 0) return { why: 'unterminated comment' };
+      p = close + 2;
+    } else {
+      const r = token(src, p, toks[toks.length - 1], toks[toks.length - 2]);
+      if (r.why) return r;
+      const v = src.slice(p, r.end);
+      if (r.t === 'p' && v === '}' && depth === 0) return { end: r.end };
+      if (r.t === 'p' && v === '{') depth += 1;
+      else if (r.t === 'p' && v === '}') depth -= 1;
+      toks.push({ t: r.t, v });
+      p = r.end;
+    }
+  }
+  return { why: 'unterminated substitution' };
+}
+
+/** A2: whether a `/` after `prev` (and `before` it) starts a regex, as the JS lexer reads it. */
+const regexAllowed = (prev, before) => prev === undefined
+  || (prev.t === 'p' && !NO_REGEX_AFTER.has(prev.v))
+  || (prev.t === 'id' && REGEX_WORDS.has(prev.v) && !isP(before, '.') && !isP(before, '?.'));
 
 /** A2: a regex literal from `i` (its `/`): { end } or { why }. */
 function regex(src, i) {
@@ -202,16 +246,19 @@ function idToken(src, i) {
   return { t: 'id', end: p };
 }
 
-/** A2: one token's kind and end from `i`, a token's first character: { t, end } or { why }. */
-function token(src, i, prev) {
+/**
+ * A2: one token's kind and end from `i`, a token's first character, after tokens `prev` and `before`:
+ * { t, end } or { why }. A template with a substitution is kind 'tplx', which no Value accepts.
+ */
+function token(src, i, prev, before) {
   const c = src[i];
   if (c === '\'' || c === '"' || c === '`') {
     const r = quoted(src, i);
-    return r.why ? r : { t: c === '`' ? 'tpl' : 'str', end: r.end };
+    return r.why ? r : { t: c !== '`' ? 'str' : r.sub ? 'tplx' : 'tpl', end: r.end };
   }
   if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) return numberToken(src, i);
   if (ID_START.test(c)) return idToken(src, i);
-  if (c === '/' && prev && prev.t === 'p' && REGEX_AFTER.has(prev.v)) {
+  if (c === '/' && regexAllowed(prev, before)) {
     const r = regex(src, i);
     return r.why ? r : { t: 're', end: r.end };
   }
@@ -253,7 +300,7 @@ function tokenize(src) {
       for (let p = i + 2; p < close; p += 1) if (isLT(src[p])) nl = true;
       i = close + 2;
     } else {
-      const r = token(src, i, toks[toks.length - 1]);
+      const r = token(src, i, toks[toks.length - 1], toks[toks.length - 2]);
       if (r.why) {
         toks.push({ t: 'err', why: r.why, start: i, end: i, nl });
         return toks;

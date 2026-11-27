@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { BAD_COUNTERS, KINDS, NOT_RUNNER, SUMMARY_STREAM, explainNarrow, failedLines, failingTests, narrowArgv, nodeDirectiveMarkers, nodeOptionsProblem, parseArgs, parseSummary, stripAnsi, timingArgv, verdict } from './run-counted-core.mjs';
+import { BAD_COUNTERS, KINDS, NOT_RUNNER, SUMMARY_STREAM, TURBO_WHY, explainNarrow, failedLines, failingTests, narrowArgv, nodeDirectiveMarkers, nodeOptionsProblem, parseArgs, parseSummary, stripAnsi, timingArgv, verdict } from './run-counted-core.mjs';
 
 const WRAPPER = fileURLToPath(new URL('../run-counted.mjs', import.meta.url));
 const ESC = '\u001b';
@@ -38,6 +38,25 @@ test('parseArgs reads the kind, the floor and the command after --; anything els
   usage(['--kind', 'bun', '--min', '', '--', 'bun', 'test'], /--min needs a value/);
   for (const flag of ['--test-name-pattern=x', '--test-skip-pattern', '--test-only', '--test-shard=1/2']) usage(['--kind', 'node', '--min', '1', '--', 'node', '--test', flag, 'a.test.mjs'], /drops tests without counting them/);
   assert.equal(parseArgs(['--kind', 'vitest', '--min', '1', '--', 'vitest', 'run', '--test-name-pattern=x']).kind, 'vitest');
+});
+
+test('parseArgs reads the turbo-vitest kind and --max-skipped, an integer of 0 or more kept only when given; any other value is a usage error', () => {
+  assert.ok(KINDS.includes('turbo-vitest'), 'turbo-vitest is not in KINDS');
+  assert.equal(SUMMARY_STREAM['turbo-vitest'], 'stdout');
+  const args = (...opts) => ['--kind', 'turbo-vitest', '--min', '1', ...opts, '--', 'bun', 'run', 'test'];
+  assert.deepEqual(parseArgs(args('--max-skipped', '3')), { kind: 'turbo-vitest', min: 1, maxSkipped: 3, cmd: 'bun', args: ['run', 'test'] });
+  // not given: no key, and the verdict's default of 0 holds the skips
+  assert.equal(Object.hasOwn(parseArgs(args()), 'maxSkipped'), false);
+  assert.equal(parseArgs(args('--max-skipped', '0')).maxSkipped, 0);
+  assert.equal(parseArgs(args('--max-skipped', '57')).maxSkipped, 57);
+  assert.equal(parseArgs(['--max-skipped', '3', '--kind', 'bun', '--min', '1', '--', 'bun', 'test']).maxSkipped, 3);
+  const usage = (argv, re) => assert.throws(() => parseArgs(argv), (e) => e.usage === true && re.test(e.message));
+  for (const v of ['-1', '1.5', 'x', '01', ' 3', '3 ', '1e3', '0x10']) usage(args('--max-skipped', v), /--max-skipped must be an integer of 0 or more/);
+  usage(args('--max-skipped', ''), /--max-skipped needs a value/);
+  usage(args('--max-skipped', '1', '--max-skipped', '2'), /--max-skipped given twice/);
+  // node counts a skipped suite as a marker line, not a skip: only 0 applies to it
+  usage(['--kind', 'node', '--min', '1', '--max-skipped', '1', '--', 'node', '--test'], /--max-skipped above 0 does not apply to the node kind/);
+  assert.equal(parseArgs(['--kind', 'node', '--min', '1', '--max-skipped', '0', '--', 'node', '--test']).maxSkipped, 0);
 });
 
 test('NODE_OPTIONS with any --test flag stops the run, quoted or not', () => {
@@ -308,6 +327,235 @@ test("playwright: each count on its own line, the tests listed below; flaky, int
   // `--pass-with-no-tests` with a grep that matches nothing exits 0 and prints no summary
   assert.equal(parseSummary('playwright', 'Running 0 tests using 0 workers\n'), null);
   assert.equal(parseSummary('playwright', '    2 passed (1.0s)\n'), null);
+});
+
+// ---- turbo-vitest: one install's `bun run test --force` and `bun run test:bun --force`, cut to two
+// workspaces, its package names and paths scrubbed (@shop/web, @shop/api, @shop/db, /repo). Real output
+// of `bun run test --filter=<web> --filter=<api> --force` (and the other commands named on each
+// fixture), turbo 2.10.12 and vitest 3.2.7. Glyphs (U+2022 bullet, U+2713 tick, U+2193 arrow) are
+// built so none is in the file.
+const [BULLET, TICK, DOWN] = [0x2022, 0x2713, 0x2193].map((c) => String.fromCodePoint(c));
+const turboHead = (pkgs, task) => ['', `   ${BULLET} Packages in scope: ${pkgs}`, `   ${BULLET} Running ${task} in 2 packages`, `   ${BULLET} Remote caching disabled`, ''];
+const turboTail = (cached) => ['', ' Tasks:    2 successful, 2 total', `Cached:    ${cached} cached, 2 total`, '  Time:    1.031s ', ''];
+const turboRun = (pkgs, task, body, cached = 0) => [...turboHead(pkgs, task), ...body, ...turboTail(cached)].join('\n');
+const vitestBlock = (p, dir, file, n, extra = '') => [
+  `${p} `,
+  `${p}  RUN  v3.2.7 /repo/packages/${dir}`,
+  `${p} `,
+  `${p}  ${TICK} src/${file} (${n} test${n === 1 ? '' : 's'}) 1ms`,
+  `${p} `,
+  `${p}  Test Files  1 passed (1)`,
+  `${p}       Tests  ${n} passed (${n})${extra}`,
+  `${p}    Start at  13:00:52`,
+  `${p}    Duration  542ms (transform 27ms, setup 4ms, collect 15ms, tests 1ms, environment 0ms, prepare 130ms)`,
+  `${p} `,
+];
+const turboTwo = (task, status = 'cache bypass, force executing', cached = 0) => {
+  const [w, a] = [`@shop/web:${task}:`, `@shop/api:${task}:`];
+  const cmd = task === 'test' ? 'vitest run --passWithNoTests' : 'bun --no-env-file --config=/dev/null ../../node_modules/.bin/vitest run --passWithNoTests';
+  return turboRun('@shop/api, @shop/web', task, [
+    `${w} ${status} 7ea4e73c462babef`,
+    `${a} ${status} 6861259430cc6309`,
+    `${a} $ ${cmd}`,
+    `${w} $ ${cmd}`,
+    ...vitestBlock(a, 'api', 'index.test.ts', 1),
+    ...vitestBlock(w, 'web', 'index.test.ts', 20),
+  ], cached);
+};
+// `bun run test --filter=<web> --filter=<db> --force -- cart`: db ran 8 tests and web none
+// (`--passWithNoTests`); every exit was 0.
+const TURBO_ONE_ZERO = turboRun('@shop/db, @shop/web', 'test', [
+  '@shop/db:test: cache bypass, force executing b1e8d717abac7338',
+  '@shop/web:test: cache bypass, force executing 39bf9c3e5a9a323d',
+  '@shop/web:test: $ vitest run --passWithNoTests cart',
+  '@shop/db:test: $ vitest run --passWithNoTests cart',
+  '@shop/db:test: ',
+  '@shop/web:test: ',
+  '@shop/db:test:  RUN  v3.2.7 /repo/packages/db',
+  '@shop/db:test: ',
+  '@shop/web:test:  RUN  v3.2.7 /repo/packages/web',
+  '@shop/web:test: ',
+  '@shop/web:test: No test files found, exiting with code 0',
+  '@shop/web:test: ',
+  '@shop/web:test: filter: cart',
+  '@shop/web:test: include: **/*.{test,spec}.?(c|m)[jt]s?(x)',
+  '@shop/web:test: ',
+  `@shop/db:test:  ${TICK} src/cart.test.ts (8 tests) 4ms`,
+  '@shop/db:test: ',
+  '@shop/db:test:  Test Files  1 passed (1)',
+  '@shop/db:test:       Tests  8 passed (8)',
+  '@shop/db:test:    Start at  13:05:30',
+  '@shop/db:test: ',
+]);
+// `bun run test --filter=<web> --filter=<api> --force -- -t placeholder`: a name filter that
+// matched no test; vitest skipped them all and exited 0.
+const TURBO_SKIPPED = turboRun('@shop/api, @shop/web', 'test', [
+  '@shop/web:test: cache bypass, force executing 5984b1a93702607a',
+  '@shop/api:test: cache bypass, force executing d189345970fbb95a',
+  `@shop/api:test:  ${DOWN} src/index.test.ts (1 test | 1 skipped)`,
+  '@shop/api:test:  Test Files  1 skipped (1)',
+  '@shop/api:test:       Tests  1 skipped (1)',
+  `@shop/web:test:  ${DOWN} src/index.test.ts (20 tests | 20 skipped)`,
+  '@shop/web:test:  Test Files  1 skipped (1)',
+  '@shop/web:test:       Tests  20 skipped (20)',
+]);
+// Skips in both workspaces: api 2 of 3, web 1 of 20; 20 passed in all. A workspace is named in the
+// order turbo first prints it (web's cache line comes first).
+const TURBO_SOME_SKIPS = turboTwo('test')
+  .replace('Tests  1 passed (1)', 'Tests  1 passed | 2 skipped (3)')
+  .replace('Tests  20 passed (20)', 'Tests  19 passed | 1 skipped (20)');
+// One workspace with a failing test: the captured run with web's vitest lines made to fail (a FAIL
+// line, its Test Files and Tests lines) and turbo's Tasks line counting one success.
+const TURBO_FAILING = turboTwo('test')
+  .replace('@shop/web:test:  Test Files  1 passed (1)', '@shop/web:test:  FAIL  src/index.test.ts > formats > a price\n@shop/web:test:  Test Files  1 failed (1)')
+  .replace('Tests  20 passed (20)', 'Tests  1 failed | 19 passed (20)')
+  .replace(' Tasks:    2 successful, 2 total', ' Tasks:    1 successful, 2 total');
+
+test('turbo-vitest: counts every workspace of one turbo run, on either arm; the vitest kind reads none of it', () => {
+  for (const task of ['test', 'test:bun']) {
+    const s = parseSummary('turbo-vitest', turboTwo(task));
+    assert.deepEqual(s, { passed: 21, unknown: [], problems: [] }, task);
+    assert.deepEqual(verdict({ kind: 'turbo-vitest', min: 21, exitCode: 0, summary: s }).lines, ['COUNTED turbo-vitest 21 passed (min 21)']);
+  }
+  // turbo's prefix is on every line: the single-runner kind finds no summary, so it fails closed
+  assert.equal(parseSummary('vitest', turboTwo('test')), null);
+  assert.equal(parseSummary('turbo-vitest', '      Tests  3 passed (3)\n'), null);
+  assert.equal(parseSummary('turbo-vitest', turboTwo('test').replace(/ Tasks:.*\n/, '')), null);
+});
+
+test('turbo-vitest: one workspace that ran nothing fails the run, whatever the others passed', () => {
+  const s = parseSummary('turbo-vitest', TURBO_ONE_ZERO);
+  assert.deepEqual(s.problems, ['@shop/web: no vitest summary line for test: nothing ran in this workspace']);
+  assert.equal(s.passed, 8);
+  assert.deepEqual(verdict({ kind: 'turbo-vitest', min: 8, exitCode: 0, summary: s }).lines, ['run-counted: FAIL @shop/web: no vitest summary line for test: nothing ran in this workspace']);
+  // a workspace whose summary reads zero passes nothing either
+  const zero = parseSummary('turbo-vitest', turboTwo('test').replace('Tests  1 passed (1)', 'Tests  0 passed (0)'));
+  assert.deepEqual(zero.problems, ['@shop/api: 0 passed']);
+});
+
+test('turbo-vitest: one workspace with a failing test fails the run; no failing test is named, so it ends with FAILED ?', () => {
+  const s = parseSummary('turbo-vitest', TURBO_FAILING);
+  assert.deepEqual([s.passed, s.failed, s.unknown, s.problems], [20, 1, [], ['@shop/web: 1 failed']]);
+  assert.deepEqual(verdict({ kind: 'turbo-vitest', min: 20, exitCode: 1, summary: s }), {
+    ok: false,
+    lines: ['run-counted: FAIL the command exited 1', 'run-counted: FAIL @shop/web: 1 failed', 'run-counted: FAIL 1 failed (must be 0)'],
+  });
+  // turbo exiting 0 changes nothing, and a ceiling on skips does not cover a failure
+  assert.equal(verdict({ kind: 'turbo-vitest', min: 20, exitCode: 0, summary: s }).ok, false);
+  assert.equal(verdict({ kind: 'turbo-vitest', min: 20, maxSkipped: 1000, exitCode: 0, summary: s }).ok, false);
+  // the vitest FAIL line sits in one workspace's prefixed output: no id, so no red of the run is known
+  const ids = failingTests('turbo-vitest', TURBO_FAILING, { cwd: '/repo', top: '/repo' });
+  assert.deepEqual(ids, []);
+  assert.deepEqual(failedLines({ ok: false, min: 20, summary: s, ids }), ['run-counted: FAILED ?']);
+});
+
+test('turbo-vitest: a skip in any workspace is counted and listed by workspace; one that only skipped passed nothing', () => {
+  const s = parseSummary('turbo-vitest', TURBO_SKIPPED);
+  assert.deepEqual(s, {
+    passed: 0,
+    skipped: 21,
+    unknown: [],
+    problems: ['@shop/web: 0 passed', '@shop/api: 0 passed'],
+    skippedBy: [
+      ['@shop/web', 20],
+      ['@shop/api', 1],
+    ],
+  });
+  assert.ok(verdict({ kind: 'turbo-vitest', min: 1, exitCode: 0, summary: s }).lines.includes('run-counted: FAIL 21 skipped (must be 0): @shop/web 20, @shop/api 1'));
+  const mixed = parseSummary('turbo-vitest', turboTwo('test').replace('Tests  20 passed (20)', 'Tests  19 passed | 1 skipped (20)'));
+  assert.deepEqual([mixed.passed, mixed.skipped, mixed.problems, mixed.skippedBy], [20, 1, [], [['@shop/web', 1]]]);
+});
+
+test('--max-skipped: under or at the ceiling passes and says the count; over it fails naming each workspace; the default is 0', () => {
+  const s = parseSummary('turbo-vitest', TURBO_SOME_SKIPS);
+  assert.deepEqual([s.passed, s.skipped, s.problems], [20, 3, []]);
+  const at = (maxSkipped) => verdict({ kind: 'turbo-vitest', min: 20, maxSkipped, exitCode: 0, summary: s });
+  // under the ceiling: the count and each workspace, the lower hint, then COUNTED last
+  assert.deepEqual(at(5), {
+    ok: true,
+    lines: ['run-counted: 3 skipped (max 5): @shop/web 1, @shop/api 2', "run-counted: 5 → 3: lower --max-skipped on the gate's line", 'COUNTED turbo-vitest 20 passed (min 20)'],
+  });
+  // at the ceiling: no hint
+  assert.deepEqual(at(3), { ok: true, lines: ['run-counted: 3 skipped (max 3): @shop/web 1, @shop/api 2', 'COUNTED turbo-vitest 20 passed (min 20)'] });
+  // over it
+  assert.deepEqual(at(2), { ok: false, lines: ['run-counted: FAIL 3 skipped (must be 2 or fewer: --max-skipped): @shop/web 1, @shop/api 2'] });
+  // the default, with one skip, is the old rule: any skip fails
+  const one = parseSummary('turbo-vitest', turboTwo('test').replace('Tests  20 passed (20)', 'Tests  19 passed | 1 skipped (20)'));
+  assert.deepEqual(verdict({ kind: 'turbo-vitest', min: 1, exitCode: 0, summary: one }), { ok: false, lines: ['run-counted: FAIL 1 skipped (must be 0): @shop/web 1'] });
+  assert.deepEqual(verdict({ kind: 'turbo-vitest', min: 1, maxSkipped: 0, exitCode: 0, summary: one }).ok, false);
+  // a ceiling of 0 and no skip prints no count: COUNTED alone, as before
+  assert.deepEqual(verdict({ kind: 'turbo-vitest', min: 21, maxSkipped: 0, exitCode: 0, summary: parseSummary('turbo-vitest', turboTwo('test')) }).lines, ['COUNTED turbo-vitest 21 passed (min 21)']);
+  // a single-runner kind: the same ceiling, no workspace to name; the raise hint comes first
+  const v = parseSummary('vitest', '      Tests  2 passed | 1 skipped (3)\n');
+  assert.deepEqual(verdict({ kind: 'vitest', min: 2, maxSkipped: 1, exitCode: 0, summary: v }).lines, ['run-counted: 1 skipped (max 1)', 'COUNTED vitest 2 passed (min 2)']);
+  assert.deepEqual(verdict({ kind: 'vitest', min: 1, maxSkipped: 2, exitCode: 0, summary: v }).lines, [
+    "run-counted: 1 → 2: raise --min on the gate's line",
+    'run-counted: 1 skipped (max 2)',
+    "run-counted: 2 → 1: lower --max-skipped on the gate's line",
+    'COUNTED vitest 2 passed (min 1)',
+  ]);
+  assert.deepEqual(verdict({ kind: 'vitest', min: 2, exitCode: 0, summary: v }).lines, ['run-counted: FAIL 1 skipped (must be 0)']);
+  const two = parseSummary('pytest', '2 passed, 2 skipped in 0.01s\n');
+  assert.deepEqual(verdict({ kind: 'pytest', min: 2, maxSkipped: 1, exitCode: 0, summary: two }).lines, ['run-counted: FAIL 2 skipped (must be 1 or fewer: --max-skipped)']);
+});
+
+test('--max-skipped moves the skipped limit alone: a failure, an unknown counter, a cache hit, no summary and a workspace that passed nothing still fail', () => {
+  const big = 1000;
+  const failing = parseSummary('turbo-vitest', TURBO_SOME_SKIPS.replace('Tests  19 passed | 1 skipped (20)', 'Tests  1 failed | 18 passed | 1 skipped (20)'));
+  for (const exitCode of [0, 1]) {
+    const r = verdict({ kind: 'turbo-vitest', min: 1, maxSkipped: big, exitCode, summary: failing });
+    assert.equal(r.ok, false);
+    assert.ok(r.lines.includes('run-counted: FAIL @shop/web: 1 failed'), r.lines.join('\n'));
+    assert.ok(r.lines.includes('run-counted: FAIL 1 failed (must be 0)'), r.lines.join('\n'));
+    assert.ok(!r.lines.some((l) => l.startsWith('COUNTED')));
+  }
+  // every other bad counter's limit stays 0 under a ceiling
+  const all = Object.fromEntries(BAD_COUNTERS.map((c) => [c, 1]));
+  assert.deepEqual(verdict({ kind: 'bun', min: 1, maxSkipped: big, exitCode: 0, summary: { passed: 1, unknown: [], problems: [], ...all } }).lines, BAD_COUNTERS.filter((c) => c !== 'skipped').map((c) => `run-counted: FAIL 1 ${c} (must be 0)`));
+  const odd = parseSummary('turbo-vitest', TURBO_SOME_SKIPS.replace('Tests  1 passed | 2 skipped (3)', 'Tests  1 passed | 2 skipped | 1 odd (4)'));
+  assert.ok(verdict({ kind: 'turbo-vitest', min: 1, maxSkipped: big, exitCode: 0, summary: odd }).lines.includes('run-counted: FAIL unknown counter in the summary: "@shop/api: 1 odd"'));
+  const hit = parseSummary('turbo-vitest', turboTwo('test', 'cache hit, replaying logs', 2).replace('Tests  20 passed (20)', 'Tests  19 passed | 1 skipped (20)'));
+  assert.ok(verdict({ kind: 'turbo-vitest', min: 1, maxSkipped: big, exitCode: 0, summary: hit }).lines.includes("run-counted: FAIL turbo's cache answered 2 of 2 tasks: run it with --force"));
+  assert.equal(verdict({ kind: 'turbo-vitest', min: 1, maxSkipped: big, exitCode: 0, summary: null }).ok, false);
+  // every workspace only skipped: the ceiling covers the skips, never the empty workspaces
+  assert.deepEqual(verdict({ kind: 'turbo-vitest', min: 1, maxSkipped: big, exitCode: 0, summary: parseSummary('turbo-vitest', TURBO_SKIPPED) }).lines, [
+    'run-counted: FAIL @shop/web: 0 passed',
+    'run-counted: FAIL @shop/api: 0 passed',
+    'run-counted: FAIL 0 passed, below --min 1',
+  ]);
+  assert.equal(verdict({ kind: 'turbo-vitest', min: 1, maxSkipped: big, exitCode: 0, summary: parseSummary('turbo-vitest', TURBO_ONE_ZERO) }).ok, false);
+});
+
+test("turbo-vitest: turbo's cache never answers -- a replayed log, a Cached count or a missing Cached line fails", () => {
+  // the same two-workspace command run twice: the second replayed both logs
+  const hit = parseSummary('turbo-vitest', turboTwo('test', 'cache hit, replaying logs', 2));
+  assert.deepEqual(hit.problems, [
+    "turbo's cache answered 2 of 2 tasks: run it with --force",
+    '@shop/web: turbo did not execute test (cache hit, replaying logs 7ea4e73c462babef)',
+    '@shop/api: turbo did not execute test (cache hit, replaying logs 6861259430cc6309)',
+  ]);
+  assert.equal(hit.passed, 21);
+  assert.deepEqual(parseSummary('turbo-vitest', turboTwo('test', 'cache miss, executing')).problems, []);
+  assert.deepEqual(parseSummary('turbo-vitest', turboTwo('test').replace(/Cached:.*\n/, '')).problems, ["turbo's Cached line is missing: a cached task cannot be ruled out"]);
+});
+
+test('turbo-vitest: tasks are told apart by their full name; every task turbo ran must have printed', () => {
+  // a dependency's build task prints too, and counts toward Tasks, but needs no summary
+  const withBuild = turboTwo('test:bun')
+    .replace(' Tasks:    2 successful, 2 total', ' Tasks:    3 successful, 3 total')
+    .replace('Cached:    0 cached, 2 total', 'Cached:    0 cached, 3 total')
+    .replace(`${BULLET} Remote caching disabled\n`, `${BULLET} Remote caching disabled\n\n@shop/site:build: cache bypass, force executing 0123abcd\n@shop/site:build: $ astro build\n`);
+  assert.deepEqual(parseSummary('turbo-vitest', withBuild), { passed: 21, unknown: [], problems: [] });
+  // a test task's lines are not the test:bun task's: the run names test:bun, so test's summary is not read
+  const other = turboTwo('test:bun').replaceAll('@shop/api:test:bun:', '@shop/api:test:');
+  assert.deepEqual(parseSummary('turbo-vitest', other).problems, []);
+  assert.equal(parseSummary('turbo-vitest', other).passed, 20);
+  // a task that printed nothing at all
+  const silent = turboTwo('test').split('\n').filter((l) => !l.startsWith('@shop/api:')).join('\n');
+  assert.deepEqual(parseSummary('turbo-vitest', silent).problems, ['turbo ran 2 tasks, but 1 printed output']);
+  // two turbo runs in one command
+  assert.deepEqual(parseSummary('turbo-vitest', `${turboTwo('test')}\n${turboTwo('test')}`).problems.slice(0, 1), ['2 turbo runs in the output (one expected)']);
+  assert.deepEqual(parseSummary('turbo-vitest', turboTwo('test').replace('Tests  1 passed (1)', 'Tests  1 passed | 1 odd (2)')).unknown, ['@shop/api: 1 odd']);
 });
 
 test('counter words are own keys only, and colour is the one escape stripped', () => {
@@ -719,6 +967,18 @@ test('failedLines: nothing for a pass; `FAILED ?` unless the named tests are the
   assert.deepEqual(failedLines({ ok: false, min: 1, summary: s({ failed: 0 }), ids: [] }), ['run-counted: FAILED ?']);
 });
 
+test('failedLines: skips under --max-skipped are no failure, so the named tests can be the whole of it; over the ceiling they are not', () => {
+  const s = parseSummary('vitest', '      Tests  1 failed | 2 passed | 2 skipped (5)\n');
+  const ids = ['src/a.test.ts :: t'];
+  assert.deepEqual(failedLines({ ok: false, min: 2, maxSkipped: 2, summary: s, ids }), ['run-counted: FAILED src/a.test.ts :: t']);
+  assert.deepEqual(failedLines({ ok: false, min: 2, maxSkipped: 3, summary: s, ids }), ['run-counted: FAILED src/a.test.ts :: t']);
+  for (const maxSkipped of [undefined, 0, 1]) {
+    assert.deepEqual(failedLines({ ok: false, min: 2, maxSkipped, summary: s, ids }), ['run-counted: FAILED src/a.test.ts :: t', 'run-counted: FAILED ?'], String(maxSkipped));
+  }
+  // the ceiling is the skipped counter's alone: a todo still makes the failure more than its tests
+  assert.deepEqual(failedLines({ ok: false, min: 2, maxSkipped: 5, summary: { ...s, todo: 1 }, ids }).at(-1), 'run-counted: FAILED ?');
+});
+
 // ---- narrowing a retry to its failing files (RUN_COUNTED_ONLY), timing a run
 
 test("narrowArgv: each kind's own argv keeps its flags and their values, and its test files become the given ones", () => {
@@ -804,6 +1064,16 @@ test('timingArgv: a JUnit reporter to the given file per kind, the reporter flag
   assert.deepEqual(timingArgv('pytest', ['python', '-m', 'pytest', '-q', 'tests'], o), { argv: ['python', '-m', 'pytest', `--junitxml=${o}`, '-o', 'junit_family=xunit1', '-q', 'tests'], env: {} });
   assert.deepEqual(timingArgv('playwright', ['npx', 'playwright', 'test', '--reporter', 'list'], o), { argv: ['npx', 'playwright', 'test', '--reporter=junit'], env: { PLAYWRIGHT_JUNIT_OUTPUT_NAME: o } });
   for (const [kind, argv] of [['node', ['npm', 'test']], ['vitest', ['pnpm', 'test']], ['bun', ['bun', 'run', 'test']], ['pytest', ['make', 'test']], ['playwright', ['yarn', 'e2e']]]) assert.equal(timingArgv(kind, argv, o), null, kind);
+});
+
+test("turbo-vitest: never narrowed for a retry and never timed, whatever its argv: turbo runs each workspace's script", () => {
+  const files = ['packages/web/src/index.test.ts'];
+  for (const argv of [['bun', 'run', 'test', '--force'], ['npx', 'turbo', 'run', 'test', '--force'], ['npx', 'vitest', 'run', 'src/a.test.ts']]) {
+    assert.equal(narrowArgv('turbo-vitest', argv, files), null, argv.join(' '));
+    assert.deepEqual(explainNarrow('turbo-vitest', argv, files), { why: TURBO_WHY }, argv.join(' '));
+    assert.equal(timingArgv('turbo-vitest', argv, '/t/out.xml'), null, argv.join(' '));
+  }
+  assert.match(TURBO_WHY, /turbo runs each workspace's own script/);
 });
 
 // ---- the wrapper
@@ -930,6 +1200,56 @@ test('the wrapper over two node runs in one command: the first failed, the last 
   assert.match(r.stdout, /^# fail 1$/m);
   assert.match(r.stdout, /^run-counted: FAIL 2 node summaries in the output \(one expected\)$/m);
   assert.doesNotMatch(r.stdout, /^COUNTED/m);
+});
+
+test('the wrapper over turbo: a workspace that ran nothing or failed fails the gate, ending with FAILED ?; a retry is never narrowed', () => {
+  const d = tmp();
+  const zero = wrap(['--kind', 'turbo-vitest', '--min', '8', '--', ...fakeRunner(d, TURBO_ONE_ZERO)]);
+  assert.equal(zero.status, 1, zero.stdout + zero.stderr);
+  assert.match(zero.stdout, /^run-counted: FAIL @shop\/web: no vitest summary line for test: nothing ran in this workspace$/m);
+  assert.doesNotMatch(zero.stdout, /^COUNTED/m);
+  const ok = wrap(['--kind', 'turbo-vitest', '--min', '21', '--', ...fakeRunner(d, turboTwo('test:bun'))]);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.equal(ok.stdout.trim().split('\n').at(-1), 'COUNTED turbo-vitest 21 passed (min 21)');
+  const failing = wrap(['--kind', 'turbo-vitest', '--min', '20', '--', ...fakeRunner(d, TURBO_FAILING, { code: 1 })], { RUN_GATES_TOP: d }, d);
+  assert.equal(failing.status, 1, failing.stdout + failing.stderr);
+  assert.match(failing.stdout, /^run-counted: FAIL @shop\/web: 1 failed$/m);
+  assert.equal(failing.stdout.trim().split('\n').at(-1), 'run-counted: FAILED ?');
+  const only = path.join(d, 'only');
+  fs.writeFileSync(only, 'packages/web/src/index.test.ts\n');
+  const retry = wrap(['--kind', 'turbo-vitest', '--min', '21', '--', ...fakeRunner(d, turboTwo('test'))], { RUN_GATES_TOP: d, RUN_COUNTED_ONLY: only }, d);
+  assert.equal(retry.stdout.split('\n')[0], `run-counted: cannot narrow (${TURBO_WHY}); the whole command runs`);
+  assert.equal(retry.status, 0, retry.stdout + retry.stderr);
+  assert.equal(retry.stdout.trim().split('\n').at(-1), 'COUNTED turbo-vitest 21 passed (min 21)');
+});
+
+test('the wrapper: --max-skipped lets skips pass up to the ceiling, names each workspace over it, and a bad value exits 2', () => {
+  const d = tmp();
+  const runner = fakeRunner(d, TURBO_SOME_SKIPS);
+  const under = wrap(['--kind', 'turbo-vitest', '--min', '20', '--max-skipped', '3', '--', ...runner]);
+  assert.equal(under.status, 0, under.stdout + under.stderr);
+  assert.deepEqual(under.stdout.trim().split('\n').slice(-2), ['run-counted: 3 skipped (max 3): @shop/web 1, @shop/api 2', 'COUNTED turbo-vitest 20 passed (min 20)']);
+  const over = wrap(['--kind', 'turbo-vitest', '--min', '20', '--max-skipped', '2', '--', ...runner]);
+  assert.equal(over.status, 1);
+  assert.match(over.stdout, /^run-counted: FAIL 3 skipped \(must be 2 or fewer: --max-skipped\): @shop\/web 1, @shop\/api 2$/m);
+  assert.doesNotMatch(over.stdout, /^COUNTED/m);
+  const unset = wrap(['--kind', 'turbo-vitest', '--min', '20', '--', ...runner]);
+  assert.equal(unset.status, 1);
+  assert.match(unset.stdout, /^run-counted: FAIL 3 skipped \(must be 0\): @shop\/web 1, @shop\/api 2$/m);
+  const failed = wrap(['--kind', 'vitest', '--min', '1', '--max-skipped', '5', '--', ...fakeRunner(d, '      Tests  1 failed | 1 passed | 1 skipped (3)\n', { code: 1 })]);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout, /^run-counted: FAIL 1 failed \(must be 0\)$/m);
+  // a failing test beside skips under the ceiling: the named test is the run's whole failure
+  const named = (ceiling) => wrap(['--kind', 'vitest', '--min', '1', '--max-skipped', ceiling, '--', ...fakeRunner(d, ' FAIL  src/a.test.ts > t\n      Tests  1 failed | 1 passed | 1 skipped (3)\n', { code: 1 })], { RUN_GATES_TOP: d }, d);
+  assert.equal(named('1').stdout.trim().split('\n').at(-1), 'run-counted: FAILED src/a.test.ts :: t');
+  assert.deepEqual(named('0').stdout.trim().split('\n').slice(-2), ['run-counted: FAILED src/a.test.ts :: t', 'run-counted: FAILED ?']);
+  for (const v of ['-1', 'x', '2.0', '']) {
+    const bad = wrap(['--kind', 'turbo-vitest', '--min', '1', '--max-skipped', v, '--', ...runner]);
+    assert.equal(bad.status, 2, `--max-skipped '${v}': ${bad.stdout}${bad.stderr}`);
+    assert.match(bad.stderr, /^run-counted: --max-skipped (must be an integer of 0 or more|needs a value)[^\n]*\nusage: .*\[--max-skipped <s>\]/);
+  }
+  // a command that cannot recurse: a bare `node --test` here, had the guard gone, would find this file again
+  assert.equal(wrap(['--kind', 'node', '--min', '1', '--max-skipped', '1', '--', process.execPath, '-e', '']).status, 2);
 });
 
 test('the wrapper: a --test flag in its own NODE_OPTIONS fails before the command runs; a usage error exits 2', () => {

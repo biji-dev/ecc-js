@@ -193,7 +193,8 @@
 #   A requeue (this one, and the in-lock re-check's below) waits RUN_GATES_REQUEUE_SECS seconds
 #   (default 30; 0 = no pause; not a number: 30) before admission runs again.
 #   Exit 130 or 143 (the CLI's 128 + SIGINT or SIGTERM: interrupted) ends the run as INT does: exit
-#   130, the EXIT trap releasing the lock, the lease and the snapshot. Any other non-zero exit (a
+#   130, the EXIT trap putting core.hooksPath back and releasing the lock, the lease and the
+#   snapshot. Any other non-zero exit (a
 #   broken ADMIT: usage 2, a missing script) prints "run-gates: the admission command failed (exit
 #   <n>): <ADMIT>" on stderr and exits 99: fail closed, never a loop. After a wait or a requeue the
 #   changed files, the mode, the variant and the tree are worked out again and the cache is read
@@ -255,6 +256,12 @@
 #   the new mode's lock (waiting as usual), then makes these checks again. A lock whose pid is dead
 #   is taken over (only while it still names that pid); a lock is removed only by its owner;
 #   after the wait limit the run goes ahead without the lock.
+# Hooks path: the repository's local core.hooksPath, set or not, is read once at the start, and the
+#   EXIT trap (after INT and TERM too) first puts it back when it changed, printing "run-gates: WARN a
+#   gate changed core.hooksPath (<new or unset>); restored <old or unset>" on stderr; the exit status
+#   is unchanged. Worktrees share the config, so a package's prepare script that sets it from `git
+#   rev-parse --show-toplevel` in the snapshot or a linked worktree would else leave it naming a
+#   directory that goes away, and git would run no hook from then on.
 # Exit status = number of FAIL lines, 98 for 97 or more (KNOWN lines do not count); 97 is not used (a
 #   refused admission requeues in-process); 99 = usage error (including no gates bound, a refused --snapshot,
 #   a snapshot that could not be built, a failed admission command and a FULL run under
@@ -962,7 +969,7 @@ stop_jobs() {
   done
 }
 # INT or TERM: the admission, the running gate and any parallel workers are stopped first, then the
-# EXIT trap removes the snapshot, releases the lock and the lease.
+# EXIT trap puts core.hooksPath back, removes the snapshot, releases the lock and the lease.
 # shellcheck disable=SC2329 # called from the gates block, an eval or a trap
 on_signal() {
   trap '' INT TERM
@@ -986,8 +993,41 @@ release_lease() {
   LEASE_PATH=""
   return 0
 }
+# A gate's package install can run a prepare script that sets core.hooksPath from `git rev-parse
+# --show-toplevel`. In a snapshot or a linked worktree that names a directory of its own, and every
+# worktree shares the repository's config: once that directory is gone, git runs no hook at all and
+# says nothing. So the local value, set or not, is read here once, before any gate or snapshot runs.
+HOOKS_PATH_RC=0
+HOOKS_PATH_WAS=$(git -C "$TOP" config --local --get core.hooksPath 2>/dev/null) || HOOKS_PATH_RC=$?
+# Puts back the core.hooksPath read above when it changed during the run (another value, set where it
+# was unset, or removed), with one WARN line on stderr; when nothing changed it prints nothing. It
+# returns 0 always: a git error is a WARN line, never a failed run.
+# shellcheck disable=SC2329 # called from the gates block, an eval or a trap
+restore_hooks_path() {
+  local now rc=0 set_rc=0 is='unset' was='unset'
+  now=$(git -C "$TOP" config --local --get core.hooksPath 2>/dev/null) || rc=$?
+  if [ "$HOOKS_PATH_RC" -gt 1 ] || [ "$rc" -gt 1 ]; then
+    echo "run-gates: WARN could not read core.hooksPath (git config exit $HOOKS_PATH_RC at the start, $rc now); a change to it is not put back" >&2
+    return 0
+  fi
+  [ "$rc" -ne "$HOOKS_PATH_RC" ] || [ "$now" != "$HOOKS_PATH_WAS" ] || return 0
+  [ "$rc" -ne 0 ] || is=$now
+  if [ "$HOOKS_PATH_RC" -eq 0 ]; then
+    was=$HOOKS_PATH_WAS
+    git -C "$TOP" config --local --replace-all core.hooksPath "$was" >/dev/null 2>&1 || set_rc=$?
+  else
+    git -C "$TOP" config --local --unset-all core.hooksPath >/dev/null 2>&1 || set_rc=$?
+  fi
+  if [ "$set_rc" -eq 0 ]; then
+    echo "run-gates: WARN a gate changed core.hooksPath ($is); restored $was" >&2
+  else
+    echo "run-gates: WARN a gate changed core.hooksPath ($is); could not restore $was (git config exit $set_rc)" >&2
+  fi
+  return 0
+}
 # INT or TERM during the cleanup is ignored: on_signal's exit would end the trap before the lock and lease go.
-trap 'trap "" INT TERM; remove_snapshot; release_lock; release_lease' EXIT
+# core.hooksPath goes back first, so a cleanup step that hangs or is KILLed cannot keep it from going back.
+trap 'trap "" INT TERM; restore_hooks_path; remove_snapshot; release_lock; release_lease' EXIT
 trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 

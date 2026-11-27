@@ -44,11 +44,28 @@ does the rest once:
   so a ZCode install keeps its per-repository agent files; the project's
   `.zcode/config.json` keeps only its own entries.
 
+`[M]` **The guards are the runtime's; a project adds data.** In
+`.agents/harness.json`, `bindings.edit-guard.PROTECTED` adds path patterns
+(`{re, flags?}`) to the edit guard's built-in ones, and
+`bindings.command-guard.EXTRA_RULES` adds command rules
+(`{name, re, flags?, reason, cite?, owner?}`), checked after the built-in ones; an
+entry that is not usable is dropped and logged as a `guard-error`. `pre-push` alone
+refuses a force push or delete of a protected branch: `bindings.command-guard.MAINLINE`
+when bound, else the `mainline` field's names with `main` and `master`, the mainline
+always among them. `harness guard matrix` runs the 76 rows of
+`runtime/guard/matrix.json` with the default bindings. The guards' known limits, each
+with its backstop, are in `runtime/guard/known-limits.md`.
+
 `[M]` **`harness migrate --check` is the test.** It passes when the page is at most 80
 lines and names the plan file, the ids and the product rules, `AGENTS.md` holds the
 pointer block, no harness copy is left, the stubs and `core.hooksPath` are current,
 and each value migrate refused is still bound or named on the page (`upgrade.md` ›
-Upgrading to v14). `harness doctor` checks the host side:
+Upgrading to v14). It fails while the old command guard's function rules are not
+rewritten as `bindings.command-guard.EXTRA_RULES` (`MIGRATE check FAIL
+command-guard.EXTRA_RULES: the old install's function rules (<names>) are not
+rewritten: …`) and on a guard list entry that is not usable (`MIGRATE check FAIL
+bindings bindings.<module>.<NAME>[<i>]: <why>; the guard drops it`). `harness doctor`
+checks the host side:
 the runtime, the shim and its PATH link, the node it finds (PATH, then the login shell; 18 or later), the host file, the registry (schema 2, each
 entry homed here), each agent host's wiring, Claude Code's `EnterWorktree` allow entry,
 Codex's agent files and a hook's no-op time outside a repository. Inside a harness

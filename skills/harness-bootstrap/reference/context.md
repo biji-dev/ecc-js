@@ -377,7 +377,9 @@ under it prints `run-counted: <n> skipped (max <s>)`, each workspace's share for
 lower --max-skipped on the gate's line`). A `turbo-vitest` workspace with no summary
 or no pass fails, and so does a task turbo's cache answered (run it with `--force`);
 its failing tests are not named (`FAILED ?`), nor is its retry narrowed or its run
-timed.
+timed. A vitest run (each `turbo-vitest` workspace too) whose `Test Files` line counts
+a skipped or todo file fails unless `--max-skipped` is above 0: a `describe.skip` with
+an empty body adds nothing to `Tests` and shows only there.
 
 `[M]` **A retry runs only the failing files when it can.** `RUN_COUNTED_ONLY=<file>`
 (top-relative test files, one per line) narrows a readable runner argv to those files

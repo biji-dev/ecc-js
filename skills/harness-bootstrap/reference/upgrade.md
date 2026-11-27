@@ -927,7 +927,9 @@ worktree takes the migration when it merges <mainline>`.
   starts its script at the repository top and passes the gate's own directory as
   `HARNESS_RUN_CWD`, where run-counted runs its command, so a gate that ran `cd <dir> &&
   node ../../scripts/run-counted.mjs … -- <cmd>` keeps its `cd` and still counts the
-  tests of `<dir>`. A gate whose whole command is `node --test` over the harness's
+  tests of `<dir>`. The runtime's run-counted takes `--kind turbo-vitest` and
+  `--max-skipped <n>`, and fails a vitest run whose `Test Files` line counts a skipped
+  or todo file unless `--max-skipped` is above 0, so a copy kept only for those can go. A gate whose whole command is `node --test` over the harness's
   self-tests (each test file the manifest lists), alone or after `node
   scripts/run-counted.mjs --kind node --min <n> --`, is dropped: `MIGRATE gates DROP
   <name> (harness self-test, T7): <k> test files, <N> tests` (`tests not counted`

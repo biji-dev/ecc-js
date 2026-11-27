@@ -73,7 +73,30 @@ const VITEST = [
   '   Duration  92ms (transform 48%, import 27%, tests 14%, worker 11%)',
 ].join('\n');
 
-test('vitest: the Tests line and every counter; Test Files and words elsewhere count for nothing; Errors counts', () => {
+test('vitest: a skipped or todo file on the Test Files line fails the run unless --max-skipped allows skips; a failed file, a passed one and no line read as before', () => {
+  // a file whose describe.skip has an empty body adds nothing to Tests and shows only on Test Files
+  const hidden = ' Test Files  3 passed | 1 skipped (4)\n      Tests  40 passed (40)\n';
+  const s = parseSummary('vitest', hidden);
+  assert.equal(s.filesSkipped, 1);
+  assert.deepEqual(verdict({ kind: 'vitest', min: 40, exitCode: 0, summary: s }).lines, [
+    'run-counted: FAIL 1 test file(s) skipped or todo on the Test Files line (must be 0: a skipped file adds nothing to Tests; --max-skipped allows skips)',
+  ]);
+  assert.equal(parseSummary('vitest', ' Test Files  2 passed | 1 todo (3)\n      Tests  4 passed (4)\n').filesSkipped, 1);
+  const allowed = verdict({ kind: 'vitest', min: 40, maxSkipped: 2, exitCode: 0, summary: s });
+  assert.equal(allowed.ok, true);
+  assert.equal(allowed.lines.at(-1), 'COUNTED vitest 40 passed (min 40)');
+  // the Test Files line nearest above the Tests line is the one read
+  assert.equal(parseSummary('vitest', ' Test Files  1 skipped (1)\nlater output\n Test Files  4 passed (4)\n      Tests  40 passed (40)\n').filesSkipped, undefined);
+  assert.equal(parseSummary('vitest', '      Tests  40 passed (40)\n').filesSkipped, undefined);
+  assert.deepEqual(parseSummary('vitest', ' Test Files  4 passed | 1 weird (5)\n      Tests  40 passed (40)\n').problems, ['unknown word on the Test Files line: "1 weird" in "Test Files  4 passed | 1 weird (5)"']);
+  // a failing run beside a skipped file is not its failing tests' whole failure, unless skips are allowed
+  const red = parseSummary('vitest', ' Test Files  1 failed | 1 skipped (2)\n      Tests  1 failed | 3 passed (4)\n');
+  const ids = ['t/a.test.mjs :: x'];
+  assert.deepEqual(failedLines({ ok: false, min: 3, summary: red, ids }), ['run-counted: FAILED t/a.test.mjs :: x', 'run-counted: FAILED ?']);
+  assert.deepEqual(failedLines({ ok: false, min: 3, maxSkipped: 1, summary: red, ids }), ['run-counted: FAILED t/a.test.mjs :: x']);
+});
+
+test('vitest: the Tests line and every counter; a failed or passed Test Files count and words elsewhere count for nothing; Errors counts', () => {
   assert.deepEqual(parseSummary('vitest', ` ✓ t/a.test.mjs (3 tests) 4ms\n   ✓ says 5 passed (5)\n${VITEST}\n`), { passed: 1, failed: 1, skipped: 1, todo: 1, unknown: [], problems: [] });
   assert.equal(parseSummary('vitest', ' Test Files  9 passed (9)\nTests 5 passed\n'), null);
   const errors = ' Test Files  1 passed (1)\n      Tests  2 passed (2)\n     Errors  1 error\n   Start at  19:23:49\n';
@@ -460,6 +483,8 @@ test('turbo-vitest: a skip in any workspace is counted and listed by workspace; 
       ['@shop/web', 20],
       ['@shop/api', 1],
     ],
+    // each workspace's Test Files line says its one file skipped
+    filesSkipped: 2,
   });
   assert.ok(verdict({ kind: 'turbo-vitest', min: 1, exitCode: 0, summary: s }).lines.includes('run-counted: FAIL 21 skipped (must be 0): @shop/web 20, @shop/api 1'));
   const mixed = parseSummary('turbo-vitest', turboTwo('test').replace('Tests  20 passed (20)', 'Tests  19 passed | 1 skipped (20)'));

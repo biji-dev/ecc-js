@@ -17,7 +17,7 @@ const CORE_REL = path.join('lib', 'run-counted-core.mjs');
 const CLI_REL = 'run-counted.mjs';
 
 // The number of tests in the shipped suite. Adding or removing a test changes this on purpose.
-const EXPECTED_TESTS = 56;
+const EXPECTED_TESTS = 57;
 
 let passed = 0;
 let failed = 0;
@@ -122,6 +122,9 @@ mutantFails('waiting for close forever after a forwarded signal', 'if (!interrup
 mutantFails('forwarding a second stop signal instead of SIGKILL', "if (interrupted) return signalCommand('SIGKILL');", 'if (interrupted) return signalCommand(sig);', CLI_REL);
 mutantFails('letting a skip through', "  'skipped',\n  'todo',", "  'todo',");
 mutantFails('letting a flaky test through', "  'flaky',\n", '');
+mutantFails('letting a skipped file on the Test Files line through', 'if ((summary.filesSkipped ?? 0) > 0 && maxSkipped === 0) reasons.push(', 'if (false) reasons.push(');
+mutantFails('reading the first Test Files line, not the one nearest the summary', 'const line = above.findLast((l) => VITEST_FILES_LINE.test(l));', 'const line = above.find((l) => VITEST_FILES_LINE.test(l));');
+mutantFails('naming the ids whole beside a skipped file', '    ((summary.filesSkipped ?? 0) === 0 || maxSkipped > 0) &&\n', '');
 mutantFails('ignoring the node skip and todo markers', 'for (const m of summary.markers ?? [])', 'for (const m of [])');
 mutantFails('reading the escapes instead of the text', 'const lines = (text) => stripAnsi(text).split(/\\r?\\n/);', 'const lines = (text) => String(text).split(/\\r?\\n/);');
 mutantFails('trusting bun counters that do not add up to its Ran count', 'if (ran !== Number(hit[1])) counts.problems.push(', 'if (false) counts.problems.push(');

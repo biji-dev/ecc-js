@@ -31,7 +31,12 @@
  * sequence never runs across a line. The node kind's TAP is read as printed: the TAP reporter
  * writes no colour, and a test title holding `ESC [` would otherwise swallow the ` # SKIP` after it.
  * - vitest: the whole line `Tests  <n> <word> | … (<total>)`, anchored at both ends; its parts
- *   must add up to `<total>`. An `Errors  <n> error(s)` line after it counts as errors.
+ *   must add up to `<total>`. An `Errors  <n> error(s)` line after it counts as errors. The
+ *   `Test Files  <n> <word> | … (<total>)` line nearest above it is read too: a file that skipped
+ *   or is todo there (`filesSkipped`) fails the run unless `--max-skipped` is above 0, since a
+ *   `describe.skip` with an empty body adds nothing to `Tests` and shows only there (one install's
+ *   own check, 2026-11). A failed file is the command's exit and its failed tests; an unknown word
+ *   there is a problem. A run with no such line reads as before.
  * - node: the TAP reporter (the binding passes `--test-reporter=tap`). The summary is the
  *   top-level `# <word> <n>` lines after the last top-level `1..N` plan line; `tests`, `pass`,
  *   `fail`, `cancelled`, `skipped` and `todo` must each be there, and `tests` must equal pass +
@@ -192,6 +197,21 @@ function oneHit(ls, re, kind, trim) {
 const VITEST_LINE = /^\s*Tests\s{2,}(\d+ [a-z]+(?: \| \d+ [a-z]+)*) \((\d+)\)\s*$/;
 const VITEST_WORDS = { passed: 'passed', failed: 'failed', skipped: 'skipped', todo: 'todo' };
 const VITEST_ERRORS = /^\s*Errors\s{2,}(\d+) errors?\b/;
+const VITEST_FILES_LINE = /^\s*Test Files\s{2,}(\d+ [a-z]+(?: \| \d+ [a-z]+)*) \(\d+\)\s*$/;
+
+/** The `Test Files` line nearest above the Tests line: its skipped and todo files, and its unknown words. */
+function vitestFiles(above) {
+  const line = above.findLast((l) => VITEST_FILES_LINE.test(l));
+  if (line === undefined) return { skipped: 0, problems: [] };
+  let skipped = 0;
+  const problems = [];
+  for (const part of VITEST_FILES_LINE.exec(line)[1].split(' | ')) {
+    const [n, word] = part.split(' ');
+    if (word === 'skipped' || word === 'todo') skipped += Number(n);
+    else if (word !== 'passed' && word !== 'failed') problems.push(`unknown word on the Test Files line: "${part}" in "${line.trim()}"`);
+  }
+  return { skipped, problems };
+}
 
 // pytest: `1 passed, 1 skipped, 1 xfailed in 0.01s`, bare (-q) or between `=` rules, any order.
 const PYTEST_LINE = /^=*\s*(\d+ [a-z]+(?:, \d+ [a-z]+)*) in \d+(?:\.\d+)?s(?: \(\d+:\d{2}:\d{2}\))?\s*=*$/;
@@ -405,13 +425,14 @@ function parseTurboVitest(text) {
       if (c === 'skipped') (counts.skippedBy ??= []).push([g.pkg, s[c]]);
       else counts.problems.push(`${g.pkg}: ${s[c]} ${c}`);
     }
+    if (s.filesSkipped > 0) counts.filesSkipped = (counts.filesSkipped ?? 0) + s.filesSkipped;
     if (s.passed === 0) counts.problems.push(`${g.pkg}: 0 passed`);
     counts.passed += s.passed;
   }
   return counts;
 }
 
-/** The summary of `kind` in `text` as counters (`passed`, the bad counters, `unknown`, `problems`, `markers` for node, `skippedBy` for turbo-vitest), or null when there is none. */
+/** The summary of `kind` in `text` as counters (`passed`, the bad counters, `unknown`, `problems`, `markers` for node, `skippedBy` for turbo-vitest, `filesSkipped` for the vitest kinds), or null when there is none. */
 export function parseSummary(kind, text) {
   if (kind === 'vitest') {
     const ls = lines(text);
@@ -419,7 +440,9 @@ export function parseSummary(kind, text) {
     if (!hit) return null;
     const parts = hit[1].split(' | ');
     const counts = countParts(parts, VITEST_WORDS);
-    counts.problems.push(...problems);
+    const files = vitestFiles(ls.slice(0, hit.index));
+    counts.problems.push(...problems, ...files.problems);
+    if (files.skipped > 0) counts.filesSkipped = files.skipped;
     const sum = parts.reduce((t, p) => t + Number(p.trim().split(' ')[0]), 0);
     if (sum !== Number(hit[2])) counts.problems.push(`the vitest parts add up to ${sum}, not the total (${hit[2]})`);
     const errors = ls.slice(hit.index + 1).map((l) => VITEST_ERRORS.exec(l)).find(Boolean);
@@ -488,6 +511,7 @@ export function verdict({ kind, min, maxSkipped = 0, exitCode, signal = null, sp
   else {
     for (const p of summary.problems ?? []) reasons.push(p);
     reasons.push(...counterReasons(summary, maxSkipped));
+    if ((summary.filesSkipped ?? 0) > 0 && maxSkipped === 0) reasons.push(`${summary.filesSkipped} test file(s) skipped or todo on the Test Files line (must be 0: a skipped file adds nothing to Tests; --max-skipped allows skips)`);
     for (const u of summary.unknown) reasons.push(`unknown counter in the summary: "${u}"`);
     for (const m of summary.markers ?? []) reasons.push(`skip, todo or expected-failure marker in the output: "${m}"`);
     if (summary.passed < min) reasons.push(`${summary.passed} passed, below --min ${min}`);
@@ -725,6 +749,7 @@ export function failedLines({ ok, min, maxSkipped = 0, summary, ids, signal = nu
     (summary.unknown ?? []).length === 0 &&
     (summary.markers ?? []).length === 0 &&
     BAD_COUNTERS.every((c) => c === 'failed' || (summary[c] ?? 0) <= (c === 'skipped' ? maxSkipped : 0)) &&
+    ((summary.filesSkipped ?? 0) === 0 || maxSkipped > 0) &&
     (summary.failed ?? 0) > 0 &&
     summary.failed === ids.length &&
     ids.every((id) => !id.startsWith('? :: ')) &&

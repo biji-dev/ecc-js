@@ -923,12 +923,16 @@ worktree takes the migration when it merges <mainline>`.
   `$HARNESS_HOME/bin` first. Run outside `harness gates`, it needs `~/.local/bin` on
   PATH (`harness install` prints `INSTALL path NOTE` when it is not), as does any gate
   that begins with `harness run`. A script quoted, in `$(…)` or backticks, after an
-  option, or after the `--` of a command that is not node, still blocks. A gate whose
-  whole command is `node --test` over the harness's self-tests (each test file the
-  manifest lists), alone or after `node scripts/run-counted.mjs --kind node --min <n>
-  --`, is dropped: `MIGRATE gates DROP <name> (harness self-test, T7): <k> test files,
-  <N> tests` (`tests not counted` without a `--min`). A test of a deleted copy goes
-  with it: `MIGRATE files DELETE <f> (tests a deleted copy <p>)`.
+  option, or after the `--` of a command that is not node, still blocks. `harness run`
+  starts its script at the repository top, whatever directory the gate is in, so a gate
+  that ran `cd <dir> && node ../../scripts/run-counted.mjs … -- <cmd>` is bound by hand
+  with the `cd` inside the counted command: `harness run run-counted … -- sh -c 'cd
+  <dir> && exec <cmd>'`. A gate whose whole command is `node --test` over the harness's
+  self-tests (each test file the manifest lists), alone or after `node
+  scripts/run-counted.mjs --kind node --min <n> --`, is dropped: `MIGRATE gates DROP
+  <name> (harness self-test, T7): <k> test files, <N> tests` (`tests not counted`
+  without a `--min`). A test of a deleted copy goes with it: `MIGRATE files DELETE <f>
+  (tests a deleted copy <p>)`.
 - **Blocks name their fix.** A gate that names self-tests in any other form, or beside
   product tests in one command or one glob, blocks: move the product files to a product
   gate with a recounted `--min`, or rewrite it to the plain form, then run migrate

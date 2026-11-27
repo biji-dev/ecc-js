@@ -256,6 +256,16 @@ skills, the agents and the runtime.
   whatever the round changed. `tests/fork/harness-doc.test.js` fails when the
   stated skills version falls behind, and a round that keeps the number relies on
   this line. `docs/` does not ship, so the doc needs no bump of its own.
+- `skills/harness-bootstrap/runtime/replay/releases.json` is generated, never
+  hand-edited: run `node skills/harness-bootstrap/runtime/replay/releases-gen.mjs
+  --write` in a full clone (not a shallow one) that has `main` or `origin/main`,
+  and commit the file. It finds the releases itself (first-parent history over
+  SKILL.md and the template core, each version from SKILL.md's `version:`), so no
+  commit list is kept. `tests/fork/harness-replay.test.js` pins its newest entry
+  to SKILL.md's version, the template core's bytes, its bound values and its
+  masked code digest, so the version-bump commit and any change to
+  `review-gate-core.mjs`, a module it imports, or their `[B]` values regenerate
+  it in the same commit.
 - No tags. `fork/state.json` (`lastUpstreamTag`, `lastUpstreamRef`) and the
   `chore(sync): merge upstream vX.Y.Z` merge commits are the record of each
   sync. Never push the `upstream/v*` tags to origin (never `git push --tags`).

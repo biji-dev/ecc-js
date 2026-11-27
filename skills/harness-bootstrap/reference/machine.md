@@ -129,8 +129,14 @@ category's directory; any other process.
 > matched on the whole command line, it named a test session's own shell.
 
 `[M]` **Admission holds a FULL verify** until the machine has `MEM_RESERVE_GB`
-available, `DISK_FLOOR_GB` free and a load under `LOAD_PER_CPU` per CPU, for up to
-`WAIT_S`; past it `run-gates.sh` exits 97, `NOT ADMITTED`, no gate run (`context.md`).
+available, `DISK_FLOOR_GB` free and a load under `LOAD_PER_CPU` per CPU; a refusal at
+an install's own bound requeues inside `run-gates.sh` (`run-gates: requeued (<reason>)`
+on stderr, admission again after `RUN_GATES_REQUEUE_SECS`, 30 s); with no bound the run
+waits in the host queue, so nothing exits on a short machine (`context.md`). `WAIT_S`
+is null by default (no bound): the run waits in the host queue, and a disk shortage
+starts the approved sweep once per wait. A ticket names run-gates' pid; its EXIT trap
+removes `<lease dir>/queue/*-<pid>`, and a ticket whose holder is dead is removed by
+any run that reads the queue.
 **A refusal is never a stop:** the run re-queues, and a disk refusal first starts the
 approved sweep categories (› The machine sweep), with no owner line.
 > Origin, the v13 week: one install lost 16.5 h to disk stops.

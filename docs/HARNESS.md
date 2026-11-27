@@ -575,7 +575,7 @@ and `harness claude-run`, `review-gate.mjs` as `harness review-gate`, `harness-d
 | `scripts/intake.mjs` | Intake | `--check` holds a drafted request to the owner sheet; `--gate1` makes unit 1's Gate 1 automatic while its approval still matches |
 | `scripts/review-gate.mjs` | Each slice, step 8, each fix round, step 9 | Names the reviewers from facts about the diff ([§9](#who-reviews-what)); `--tier harness` names one cross-family reviewer over harness paths only; `--kind fix --state <state file>` counts the fix round from the ledger; `--landing <result>` is the landing check ([§9](#the-landing-check)). A golden matrix in its suite pins one decision per case |
 | `scripts/docs-drift.mjs` | Step 8a | Lists docs that may have gone stale against the diff |
-| `scripts/run-gates.sh`*, `scripts/run-counted.mjs`*, `scripts/lib/admission.mjs` + `admission-core.mjs` | Verification | Runs every gate and never bails; prints PASS, FAIL or SKIP and a summary; reuses a result by tree (`REUSED`); waits for another run's lock, 30 minutes by default, then goes ahead without it. A FULL run first passes admission: it waits up to an hour for 4 GB of memory, 5 GB of disk and a load under 3 per CPU, else `NOT ADMITTED` and exit 97 with no gate run. Each gate runs in its own process group and fails after `GATE_TIMEOUT` (60 minutes). Under `HARNESS_ROLE=executor` a FULL run exits 99, and so does a `--since` run that a change outside `SCOPED_PATHS` promotes to FULL (`PROMOTED to FULL by <path>`). A clean FULL run on `MAINLINE` records each gate's failing tests; elsewhere a gate that fails only on those, in files the branch left alone, prints `KNOWN` and does not count ([§9](#what-counts-as-proof)). Counted gates pass only with no failed, skipped, todo or flaky test and at least the minimum count. From v13: a gate in `paths` mode skips on a branch that changed nothing outside `PRODUCT_PATHS`, and always runs on the mainline; `RECORDS` paths (the state and steps files by default) stay out of the cache key, so the land commit and the merge reuse the unit's FULL; under `RETRY_FLAKY` (on in the template) a counted gate whose failures all sit in files the branch left alone runs once more, and a pass prints `(flaky: …, retried)` and goes into a flakes register the worktrees share; a FULL run passes admission with `--holder` and holds one slot of a host-wide lease under the user's home (`LEASE_SLOTS`, by default one per 8 GB of memory and at most two), so installs on one machine take turns, and its exit releases the slot; `GATE_JOBS` runs gates side by side, except the `SERIAL` ones, with results in the same order and the same summary ([`reference/upgrade.md`](../skills/harness-bootstrap/reference/upgrade.md) › Upgrading to v13). **Limits:** a gate's child that starts its own session outlives it; admission is checked at the start, so a machine that turns short mid-run still runs short |
+| `scripts/run-gates.sh`*, `scripts/run-counted.mjs`*, `scripts/lib/admission.mjs` + `admission-core.mjs` | Verification | Runs every gate and never bails; prints PASS, FAIL or SKIP and a summary; reuses a result by tree (`REUSED`); waits for another run's lock, 30 minutes by default, then goes ahead without it. A FULL run first passes admission: it waits in a host queue, first come first served, for 4 GB of memory, 5 GB of disk and a load under 3 per CPU; a refusal at an install's own bound requeues, so no FULL run exits on a short machine. Each gate runs in its own process group and fails after `GATE_TIMEOUT` (60 minutes). A gate running long prints `HEARTBEAT <gate> <m> min` on stderr every 5 minutes (`RUN_GATES_HEARTBEAT_SECS`). Under `HARNESS_ROLE=executor` a FULL run exits 99, and so does a `--since` run that a change outside `SCOPED_PATHS` promotes to FULL (`PROMOTED to FULL by <path>`). A clean FULL run on `MAINLINE` records each gate's failing tests; elsewhere a gate that fails only on those, in files the branch left alone, prints `KNOWN` and does not count ([§9](#what-counts-as-proof)). Counted gates pass only with no failed, skipped, todo or flaky test and at least the minimum count. From v13: a gate in `paths` mode skips on a branch that changed nothing outside `PRODUCT_PATHS`, and on the mainline's tip is measured against `HEAD^1` only when HEAD is a merge commit and the mainline's reflog says `HEAD^1` was its previous tip, else runs; `RECORDS` paths (the state and steps files by default) stay out of the cache key, so the land commit and the merge reuse the unit's FULL; under `RETRY_FLAKY` (on in the template) a counted gate whose failures all sit in files the branch left alone runs once more, only the failing tests' files when run-counted can narrow the command, and a pass prints `(flaky: …, retried)` and goes into a flakes register the worktrees share; a FULL run passes admission with `--holder` and holds one slot of a host-wide lease under the user's home (`LEASE_SLOTS`, by default one per 8 GB of memory and at most two), so installs on one machine take turns, and its exit releases the slot; `GATE_JOBS` runs gates side by side, except the `SERIAL` ones, with results in the same order and the same summary ([`reference/upgrade.md`](../skills/harness-bootstrap/reference/upgrade.md) › Upgrading to v13). **Limits:** a gate's child that starts its own session outlives it; admission is checked at the start, so a machine that turns short mid-run still runs short |
 | `scripts/unit-record.mjs` | Step 8b, step 9 | Record fields and the log row, from git, state and steps. `--trailer` prints the land commit's `Unit:` and `Never-auto:` trailers from the state file |
 | `scripts/deploy-list.mjs` + `lib/deploy-list-core.mjs` | Before each deploy | Lists the never-auto lands between the live commit and the one to deploy, each with its landing verdict, reviews and audit, and the critical paths for one adversarial pass ([§8](#the-deploy-list)). Read-only; a list is not a gate |
 | `scripts/unit-cost.mjs` | Step 8b, retro | The log's Cost cell; `--times` and `--by-step` show where time and money went |
@@ -824,8 +824,8 @@ step 9: 190 times in three days, 77 of them while a product unit was held (measu
 After a land, the runner announces the next unit in one line and starts it, in the order of
 [§7](#the-task-type-comes-first). It stops only when all that is left waits on the owner, at the
 stop line, at the host's usage limit, or when nothing passes the relevance test. An admission
-refusal for memory re-queues the run with no owner message; two in a row go into the state line as
-a fact, never a question. **Asks are the run's last action:** a unit whose landing needs the owner
+refusal requeues inside run-gates with no owner message; a wait past 30 minutes goes into the state
+line as a fact, never a question. **Asks are the run's last action:** a unit whose landing needs the owner
 key (a `GUARDS` diff or an upgrade) parks with its merge ready, and the run goes on. Before asking,
 the session runs what the merge hook will run, on a branch that holds the mainline's tip. At the end
 it asks in one chat line, and on the owner's yes it runs each owner-key merge itself, one at a time,
@@ -1166,12 +1166,12 @@ model family writes, the other reviews.**
 | Fix, cold, P2 only | Any | None (`defer`): the unit review reads it when one is still to come, its regression tests otherwise |
 | Fix, cold, P1 or P0, round 1 | Main or bounded model | The second family |
 | Fix, cold, P1 or P0, round 1 | Second family | The Opus code-reviewer |
-| Fix, cold, round 2 or later | Any | None: "its regression tests prove it" |
+| Fix, cold, round 2 or later | Any | Round 2: none, "its regression tests prove it"; round 3 or later with a P1 or P0 fixed: `cut` (below) |
 | Fix, critical, P2 (rounds 1 and 2), or P1 within 40 lines | Opus | The second family |
 | Fix, critical, P1 over 40 lines | Opus | The second family and Opus, at most two Opus rounds |
 | Fix, critical | Anyone but Opus | Opus |
 | Fix, critical, P2 only, round 3 or later | Any | None (`defer`): no ladder; the landing check re-reads every critical path it changed beyond reviewed content |
-| Fix, critical, P1 or P0, round 3 / 4+ | Any | `redesign`: the judgment model re-plans the area once, and the second family's adversarial pass reads the new approach / `cut`: the area goes behind a flag or out, the unit lands what is green, one follow-up. None is asked |
+| Fix, P1 or P0, round 3 or later, cold or critical | Any | `cut`: the open area goes behind a flag or out of the diff, the unit lands what is green, the rest becomes the next ready row. None is asked |
 | A new P2 a re-review finds | Any | A follow-up, never another round |
 | Fix, harness lane | Any | Round 1: the other family; round 2: `adversarial`; round 3: `drop` the change, one line in `upstream-notes.md` |
 
@@ -1196,8 +1196,8 @@ matrix in the gate's suite, `review-gate.golden.json`, pins one decision per cas
 the routing shows as a diff of that file.
 
 **Fix rounds are counted and capped.** Rounds 1 and 2 are re-reviews of the fix diff by the
-reviewer whose finding was fixed. Round 3 is the redesign the adversarial pass reads, and round 4
-the cut. `review-gate.mjs --kind fix --state <state file>` counts the round from the ledger's fix
+reviewer whose finding was fixed. Round 3 cuts the open area when it fixed a P1 or P0.
+`review-gate.mjs --kind fix --state <state file>` counts the round from the ledger's fix
 rows, and a `--round` below the highest recorded exits 2, so a ladder cannot restart at 1. In the
 v12 study one unit's fix rounds reached round 10 (measured).
 
@@ -1297,7 +1297,7 @@ prompt, not checked.
 - **Mutation has rules:** restore with `cp` and check with `cmp`; confirm the mutant applied; mutate
   operands as well as branches; a kill belongs to the tree it was measured on. One pass over call
   arguments found 18 survivors that branch mutants had missed (self-reported).
-- **FULL is the session's, once per unit, last, at step 8d.** Executors and reviewers run `bash scripts/run-gates.sh
+- **FULL is the session's, once per unit, last, at step 8d.** Executors and reviewers run `harness gates
   --since <the slice's base>`: the command guard refuses FULL inside a subagent and `run-gates.sh` exits 99
   under `HARNESS_ROLE=executor`, which both wrappers set. 128 of 324 FULL runs in three days ran inside
   subagents (measured). FULL waits for admission and a lease slot, and a gate past 60 minutes fails with
@@ -1412,11 +1412,11 @@ Build, Fix, Control, Check and Plan. Specs are written to `.claude/tasks/<run-id
 3. Its file fence is checked with git (`git status --porcelain -uall`), not from its report.
 4. Its gates run as separate commands, never one `&&` chain, so that the first failure does not hide
    the others.
-5. At most three fix rounds standalone; in a harness, `review-gate.mjs` names round 3 the redesign the
-   adversarial pass reads and round 4 the cut, none asked. A slice reads `verified` only when green.
+5. At most three fix rounds standalone; in a harness, `review-gate.mjs` cuts at round 3 when the round
+   fixed a P1 or P0, none asked. A slice reads `verified` only when green.
    Inside a harness the runner's step 8d FULL verify is the strongest check, and nothing extra runs on
    the same tree.
-6. Every brief runs the scoped tier only (`run-gates.sh --since <the slice's base>`, never FULL), and tells
+6. Every brief runs the scoped tier only (`harness gates --since <the slice's base>`, never FULL), and tells
    a script that starts a shell or a server to give it its own process group (`detached: true`) and kill
    the group (`process.kill(-pid)`) on timeout or when done. One review's probes killed only their direct
    child, and about 96 shells spun for 9.5 hours (measured).
@@ -1760,6 +1760,23 @@ OK` when nothing fails. `harness rollback [--to <version>]` points `current` bac
 <to>`). `harness uninstall` unwires each host and removes the schedule, the shim, its PATH link and
 `current`, keeps the runtime versions (unless `--purge-runtime`) and the data, and ends
 `UNINSTALLED`.
+
+**The caller's `NODE_*`.** A command that spawns product code gives it the caller's `NODE_*` back
+(`harness run`, `harness gates`, `harness tests time`); a harness check never does (review-gate,
+guard, check, due, replay's comparisons, the hooks). The shim moves each `NODE_*` to
+`HARNESS_CALLER_NODE_*`, and runPrecommit passes the env as the shim left it, so a precommit command
+run from the git hook gets no caller `NODE_*`.
+
+**The golden replay.** `harness replay --old <dir> [--last 20] [--release <k>] [--accept <file>]
+[--json]` compares an old copy with the runtime: the gates half runs both `run-gates.sh` copies with
+the gates stubbed, and the cells half runs both review-gate cores over the golden matrix and compares
+each side's bound values. A DIFF a rule names prints `INTENDED <rule>` and does not fail; a DIFF an
+`--accept` file lists for that old core ends `ACCEPTED`. `release-v<k>` is in force only when the
+old core's code, with its `[B]` blocks masked, is what release k shipped, and only for k below the
+previous release. Exit 0 when every DIFF is INTENDED or ACCEPTED, 1 when one is neither, 2 for a usage
+error. `harness migrate --apply` runs it before anything is deleted. The lines, the rules and the
+accept file: [`reference/upgrade.md`](../skills/harness-bootstrap/reference/upgrade.md) › Upgrading to
+v14.
 
 **Versions.** The plugin version is `<upstream>-js.<build>`, and hosts cache by it, so a change that
 ships needs `npm run fork:bump`. A session opened before an update keeps the older skill. The skills'
@@ -2217,6 +2234,27 @@ Both versions are shown here rather than one being picked.
   to migrate, and `harness doctor` warns about a harness repository the registry lacks (`repo-unregistered`).
   `retro-weekly.mjs --register` writes only schema 1 and refuses schema 2; on a host with no `repos.json` it
   still creates schema 1, and migrate's register then fails until `harness install` runs again.
+- **Known limits of replay and run-gates (v14).** Found in review and kept, as none has a one-line fix:
+  - Replay never compares a `[B]` const that is not exported, and masking hides it from the digest.
+  - For `Number(process.env.X ?? v)` replay compares only the fallback `v`; an install's env value is not seen.
+  - A `[B]` value nested 5000 or more brackets deep overflows the reader: replay exits 1 with no `REPLAY` line.
+  - An old core that exists but cannot be read digests as the empty closure.
+  - The old closure is read once before the cells half; a file swapped in meanwhile runs but is never digested.
+  - A v13 install shows its masked digest only in `--json`; no refusal line names it.
+  - A core whose `[B]` block holds more than values has no digest, so no accept file can name it.
+  - The global names the `[B]` reader refuses come from the running node at load, so they vary with its version.
+  - The reader refuses `<!--` and `-->` anywhere in a `[B]` region, inside a comment or a string too.
+  - The reader's walk over hidden built-ins is a fixed list; a patch outside it passes. No shipped gate reads one.
+  - On the mainline's tip the reflog shows that `HEAD^1` was the previous tip, not that it was gated (a reset
+    then a fast-forward, or a product commit on the mainline then a `--no-ff` docs merge); both need a guard
+    bypass.
+  - A bound pattern that matches every real path (`.`, `^.`) passes the empty-path check.
+  - pytest-split, pytest-shard and a playwright config's `shard` are still narrowed for the flaky retry.
+  - A requeued run takes a new ticket at the back of the queue.
+  - A queue ticket left by a killed run whose pid is reused blocks admission while a slot is free.
+  - An admission left running by a KILL of run-gates keeps waiting, with no bound.
+  - Migrate gives replay 600 s and then a KILL: a slow replay on a large repository is a `FAIL` and leaves its
+    temp clone.
 - **Least-validated component:** the segment runner, with 2 runs and one halt. It is not installed by default.
 
 ### What v13 must show
@@ -2396,7 +2434,7 @@ harness migrate --dry-run | --apply | --check [--json] [--accept <key>]   # move
 harness bindings --check | --json | --sh <module> [NAME...]   # BINDINGS OK <source>, or BINDINGS FAIL <n>
 harness run <script> [args...]                                # a template script at the repository top; --help lists them
 harness hook <name> | harness git-hook <name>                 # an agent host's hook; what each .githooks stub runs
-harness gates [--since <ref>] [--list]                        # the repository's gates, run-gates.sh
+harness gates [--since <ref> | --snapshot] [--no-cache] | --list   # the repository's gates, run-gates.sh
 harness review-gate | codex-run | claude-run [args...]        # the review gate and the two wrappers, as below
 harness replay | harness tests time [--top 10]                # REPLAY SAME or REPLAY DIFF; the slowest test files
 harness guard matrix | audit | check                          # the generic guard's matrix, weekly counts, one command
@@ -2428,6 +2466,19 @@ RUN_GATES_GATE_JOBS=2 RUN_GATES_SERIAL='db e2e' harness gates   # gates side by 
 RUN_GATES_PRODUCT_PATHS='^src/' harness gates                 # overrides PRODUCT_PATHS for the paths gate mode
 RUN_GATES_RECORDS='' harness gates                            # overrides RECORDS; empty puts the state files back in the key
 RUN_GATES_RETRY_FLAKY=0 harness gates                         # no retry of a flaky counted gate
+RUN_GATES_HEARTBEAT_SECS=0 harness gates                      # no HEARTBEAT line (default every 300 s)
+RUN_GATES_REQUEUE_SECS=60 harness gates                       # pause before admission runs again after a refusal (default 30; 0 is none)
+RUN_GATES_LIGHT_PATHS='' harness gates                        # overrides LIGHT_PATHS; empty: never a light run
+RUN_GATES_DOCS_ONLY='' harness gates                          # overrides DOCS_ONLY; empty: no docs-only reuse
+RUN_GATES_BUDGET_FULL_MIN=20 RUN_GATES_BUDGET_SCOPED_MIN=5 harness gates   # minutes before the BUDGET line (defaults 15 and 3)
+RUN_GATES_KEY_EXTRA='<cmd>' harness gates                     # overrides KEY_EXTRA, a command whose output joins the cache key
+RUN_GATES_NO_CACHE=1 harness gates                            # as --no-cache: no reuse; a pass still refreshes the cache
+RUN_GATES_LOCK_WAIT=600 RUN_GATES_LOCK_POLL=5 harness gates   # wait for another run's lock, in seconds (defaults 1800 and 5)
+RUN_GATES_INSTANT_SECS=10 harness gates                       # a FAIL faster than this gets the instant note (default 10)
+RUN_GATES_LOG_DIR=<dir> harness gates                         # the gates' logs (default .review-work/verify/<stamp>-<pid>)
+RUN_GATES_CACHE_DIR=<dir> harness gates                       # the cache (default run-gates-cache in the git common dir)
+RUN_GATES_SNAPSHOT_COPY='node_modules' harness gates --snapshot   # overrides SNAPSHOT_COPY
+# run-gates sets RUN_GATES_MODE, RUN_GATES_SINCE, RUN_GATES_CHANGED_FILE (scoped) and RUN_GATES_TOP for each gate
 HARNESS_LEASE_DIR=<dir> harness gates                         # where the host-wide FULL lease keeps its slots
 HARNESS_LIVE_REF=<ref> harness due                            # overrides LIVE_REF for the lands-not-deployed line
 harness run unit-cost --session <id> --by-step <steps file> --unit <unit>   # where the money went
@@ -2438,7 +2489,7 @@ harness run check-agent-docs --base                           # lists the always
 Up to v13 each of these ran from the repository's own copy, as `node scripts/<name>.mjs` or `bash
 scripts/run-gates.sh`. The `--help` of each `.mjs` CLI under `templates/scripts/` is authoritative
 (`tests/fork/harness-cli-help.test.js` holds this); `harness run <script> --help` prints it.
-`run-gates.sh` has no `--help`: it refuses the flag with a one-line usage, and its header comment has the detail.
+`run-gates.sh --help` prints its one usage line and exits 0; its header comment has the detail.
 
 **In this fork:**
 

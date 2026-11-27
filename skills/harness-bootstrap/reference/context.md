@@ -303,10 +303,11 @@ never stops at the first red**; its exit status is the number of failed gates.
 > Origin: an `&&` chain of suites stopped at the first failure, and four suites
 > behind it never ran — the report read as one failure, not five.
 
-`templates/run-gates.sh` is that runner — bash, so always `bash scripts/run-gates.sh`.
+`templates/run-gates.sh` is that runner, run as `harness gates` (a v13 copy: `bash scripts/run-gates.sh`).
 Its gate list sits between `# >>> harness:gates` and `# <<< harness:gates` as one
 `gate <name> <always|full|paths> '<command>'` line per gate; each gate's output goes to its
-own log; the last line is `SUMMARY <p> passed, <f> failed, <s> skipped (<mode>)`. It
+own log; then `SUMMARY <p> passed, <f> failed, <s> skipped (<mode>)`. Its exit is the
+number of FAIL lines, 98 for 97 or more; 97 is never an exit. It
 ships with every example gate commented out, and a run with none bound exits 99 —
 never a green summary of nothing.
 
@@ -314,7 +315,11 @@ never a green summary of nothing.
 `[B] PRODUCT_PATHS` bound (an extended regex of the product's paths), a `paths` gate
 is skipped when every path changed since the merge base (a FULL run) or the `--since`
 commit (a scoped run) matches it: `SKIP <name> (no path outside PRODUCT_PATHS changed
-since <commit>)`. It always runs on the mainline's tip, with no merge base, on an
+since <commit>)`. On the mainline's tip it compares against `HEAD^1` only when HEAD is
+a merge commit and the mainline's reflog says `HEAD^1` was its previous tip
+(`refs/heads/<MAINLINE>@{1}`); a fast-forward onto a branch that had merged the
+mainline, or no such reflog entry (a fresh clone, CI, `core.logAllRefUpdates` false),
+leaves nothing to compare against, and every gate runs. It always runs with no merge base, on an
 empty diff and on a git error; unbound, it is a `full` gate. The harness's own
 self-tests are the usual one: a product unit no longer pays for them.
 
@@ -326,8 +331,9 @@ only records reuses the step 8d FULL (`runner.md` › Step 9).
 `[B]` **`GATE_JOBS` and `SERIAL`.** `GATE_JOBS` gates run at once; 1, the default,
 is the sequential loop. A gate `SERIAL` names runs alone. Lines print in registration
 order, so the SUMMARY, the records and the exit status are those of a sequential run.
-A registry with a gate twice, a `SERIAL` name that is no gate, or a `PRODUCT_PATHS`
-or `RECORDS` regex that is invalid or matches every path exits 99.
+A registry with a gate twice, a `SERIAL` name that is no gate, or a `PRODUCT_PATHS`,
+`RECORDS`, `LIGHT_PATHS` or `DOCS_ONLY` regex that `grep -E` cannot read or that
+matches an empty path (`.*`) exits 99.
 
 `[M]` **A test gate counts its cases.** `gate_counted <name> <always|full> '<regex>'
 '<command>'` passes only when the command exits 0 **and** its output, colour codes
@@ -338,7 +344,7 @@ and prints `COUNTED <kind> <n> passed (min <m>)` only when nothing failed, was
 skipped, was left out by a filter or went unrun, and the passes reach the floor:
 
 ```bash
-gate_counted test always '^COUNTED vitest [1-9][0-9]* passed' 'node scripts/run-counted.mjs --kind vitest --min 412 -- pnpm -s --filter web test'
+gate_counted test always '^COUNTED vitest [1-9][0-9]* passed' 'harness run run-counted --kind vitest --min 412 -- pnpm -s --filter web test'
 ```
 
 `--min` is today's count. A run above it prints the raise (`run-counted: 412 → 418:
@@ -359,17 +365,30 @@ flag (2026-10-26).
 > (86ede40); a third grepped its bun output for skips. run-counted is the first one's wrapper
 > with the other runners' summaries, each read from real output.
 
-- `bash scripts/run-gates.sh` — the FULL run, the session's alone: under
+`[M]` **A retry runs only the failing files when it can.** `RUN_COUNTED_ONLY=<file>`
+(top-relative test files, one per line) narrows a readable runner argv to those files
+(`run-counted: narrowed to <n> file(s)`, `--min` becomes n); a package-manager script
+or a shell is never narrowed (`run-counted: cannot narrow (<why>); the whole command
+runs`). run-gates' flaky retry sets it, so the retry runs only the failing tests'
+files when run-counted can narrow the command. A vitest or playwright command with
+`--shard` (or `--shard=`) is never narrowed: the whole command runs, why `--shard
+drops tests without counting them` (node's `--test-shard` is already a usage error).
+
+- `harness gates` — the FULL run, the session's alone: under
   `HARNESS_ROLE=executor` (the wrappers set it) one without `--since`, or with
   `--snapshot`, exits 99, and the command guard refuses FULL in a subagent. Admission
-  (`ADMIT`, `machine.md`) holds it, else `NOT ADMITTED (exit <n>)` and exit 97. A gate
+  (`ADMIT`, `machine.md`) holds it; a refusal requeues in the run (97 is not used); an
+  admission command that fails (usage, missing) exits 99, and one ended by a signal
+  exits 130. A gate
   in its own process group past `GATE_TIMEOUT` (3600 s) is `FAIL <name> <secs>s <log> (timeout after <n>s)`.
-- `bash scripts/run-gates.sh --since <ref>` — the SCOPED run: it computes the
+  A gate running long prints `HEARTBEAT <gate> <m> min` on stderr every 5 minutes
+  (`RUN_GATES_HEARTBEAT_SECS`, 0 = off).
+- `harness gates --since <ref>` — the SCOPED run: it computes the
   changed files itself, **untracked files included** (package-manager "changed
   since" filters ignore uncommitted edits), skips `full` gates, and promotes itself
   to FULL when a change falls outside `SCOPED_PATHS`. Gates read the list from
   `$RUN_GATES_CHANGED_FILE`.
-- `bash scripts/run-gates.sh --snapshot` — the FULL run on the commit. The gates run
+- `harness gates --snapshot` — the FULL run on the commit. The gates run
   in a throwaway worktree of HEAD that holds a copy of each `SNAPSHOT_COPY` entry the
   commit lacks (`node_modules`, the untracked `.env*`), copy-on-write where the disk
   can, so no scratch file, note or untracked doc reaches a gate. A copy, never a
@@ -383,7 +402,18 @@ flag (2026-10-26).
   > guideline doc, `lint` on a reviewer's scratch under `.review-work/` (2026-10-19).
   > Its fix copies `node_modules` too: "Turbopack refuses a node_modules symlinked out
   > of the root".
-- `bash scripts/run-gates.sh --list` — the gates and their modes.
+- `harness gates --list` — the gates and their modes.
+
+`[M]` **A run past its budget says so.** After the SUMMARY, `BUDGET <mode> <m> min over
+<budget> min` prints when a run took longer than `budgets.fullMin` (15; a FULL or
+`--snapshot` run) or `budgets.scopedMin` (3; a scoped run); a light run has no budget.
+It is never a failure and the exit is unchanged; a `REUSED` run prints its record's
+`BUDGET` line again. Each run that ran a gate (never `REUSED`, never `--list`) adds one
+row to `<cache dir>/runs.jsonl`.
+
+`harness tests time [--top <n>] [--json]` runs each bound gate that is one run-counted
+call once with a JUnit reporter and prints `TESTTIME <ms> <file>`, slowest first, the
+total, and the gates it skipped.
 
 `[M]` Quote this run's lines, not a previous run's. **Attribute each red against the
 merge base, working tree included** (`git diff --quiet $(git merge-base <main> HEAD) -- <files>`)

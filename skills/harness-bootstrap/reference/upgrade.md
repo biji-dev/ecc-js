@@ -880,6 +880,94 @@ worktree takes the migration when it merges <mainline>`.
   retro's `REPORTS.retro` is dropped, since the digest is no longer committed.
 - It ends with the checklist, then `MIGRATE READY`.
 
+`[M]` **The golden replay.** `--apply` runs it against the old copy; it also runs alone:
+
+- `harness replay --old <dir> [--last 20] [--release <k>] [--accept <file>] [--json]`.
+  A missing `--old` dir, or one that is not a directory, exits 2; so does a flag given
+  twice or with no value.
+- **Two halves.** Gates: the old copy's `run-gates.sh` and the runtime's, each run with
+  the gates stubbed, compared per gate; a run is ok only when it exits 0 and prints a
+  SUMMARY, else a `run` DIFF that carries what each side printed. Cells: the old
+  review-gate core and the runtime's over the golden matrix, plus each side's own bound
+  values compared per name: the lists as sets, and the scalars `FIX_LINES` and `NOTES`
+  as values (`REPLAY DIFF bindings <name> old=<sha8> new=<sha8>`, `ABSENT` for a name
+  the runtime no longer exports; a name only the runtime has is not compared).
+- An existing dir with neither half prints a SKIP line for each and `REPLAY SAME 0`,
+  exit 0. An old core lacking a half's exports skips only that half: `REPLAY SKIP cells
+  <decide|landing> (old core has no <names>; core = shipped v<k>)` (or a range,
+  `shipped v6..v8`, when several releases shipped the same bytes), or `…; core differs
+  from every shipped release: read migrate's localfix line)`, or with no readable
+  release table `…; core unchecked: no release table)`.
+- **A DIFF that a rule names** prints `INTENDED <rule>` and does not fail the replay.
+  Rules: `fix-round-cap`, `trivial-tier`, `guard-bindings`, `gate-rewrite`,
+  `light-run`, `t7-self-test` (the closed self-test command shape only),
+  `guard-additions` (`GUARDS` gaining v14's two entries), `template-default` (an old
+  list that was a shipped template default, and a new one that is the current default,
+  from the generated `runtime/replay/releases.json`), and `release-v<k>` (a cell whose
+  old outcome is what release k shipped and whose new outcome is the template's stock
+  one; k is `--release <k>` when given, else the old dir's
+  `.agents/harness-manifest.json` skillVersion, else the best-matching release among
+  those whose code the old core has, ties to the newer; only for k below the previous
+  release; and only when the old core's code, the core and every module it imports
+  with their `[B]` blocks masked, is what release k shipped, so an install whose only
+  edits are its inline `[B]` values keeps the rule and any other edit loses it). When
+  `release-v<k>` is in force, `REPLAY RELEASE v<k> manifest|best-match|flag` comes just
+  before `REPLAY SAME <n>`.
+- A `--release` or manifest k the code does not back prints `REPLAY SKIP releases
+  (release-v<k> <flag|manifest> not in force: the old core's code is not v<k>'s:
+  <files>; it is shipped v<runs> | it differs from every shipped release; core
+  <sha256>)`: `<files>` are the install paths whose code differs
+  (`scripts/lib/review-gate-core.mjs`; `<path> missing` for a file v<k> shipped that the
+  old copy lacks; when every file is one v<k> shipped but no single v<k> commit shipped
+  them together, all of them and then `(no v<k> commit shipped them together)`), and
+  `<sha256>` is the old closure's masked digest, the one an `--accept` file names. Or
+  `…: the old core's closure has a linked file: <files>` (a symlinked core, module or
+  directory between: node would run files replay never masked), or `…: the old core's
+  [B] block holds more than values: <files>`. The cells it would have covered stay
+  DIFFs, so the dry run shows where the edit sits before the localfix diff is opened.
+- **"Holds more than values"** means a `[B]` region holds anything but comments and
+  `[export] const NAME = <literal value>` declarations: strings, templates without a
+  `${`, numbers, regexes, arrays and object literals of them, `Object.freeze(…)` and
+  `b('<module>', '<NAME>', …)` over them, an earlier ok NAME, or
+  `Number(process.env.<ENV> ?? <value>)` as the whole initializer (its value the
+  fallback); a NAME that is a language or node global (`Object`, `setTimeout`,
+  `fetch`, …), `b` or `process`, or declared twice; a value that is not plain data; or
+  a lone CR, U+2028, U+2029, `<!--` or `-->`. No call, operator (but `-` on a number),
+  member access, function or import passes. The one reader is
+  `runtime/replay/strict-b.mjs`. A release table or golden that does not read prints
+  `REPLAY SKIP releases (<why>)`, and neither table rule fires.
+- **`--accept <file>`** is a reviewed exception for one old core: a JSON object with
+  exactly `schema` 1, `release` "v<k>", `core` (the 64-hex masked digest from the
+  refusal line or `--json`'s `closure`), `diffs` (REPLAY DIFF lines exactly as printed,
+  without INTENDED or ACCEPTED) and `why` (not empty). A line for a comparison that
+  never ran (`cells old|new`, `gates parse`, `<merge> checkout|run`, `merges
+  clone|rev-list`) cannot be accepted: listing one makes the file unreadable. It is in
+  force only when it reads, its release is the claim (`--release`, else the manifest's
+  skillVersion) and its core is the old closure's digest: then `release-v<k>` is in
+  force per cell (`REPLAY RELEASE v<k> accepted <first 12 hex>`; the rule's other
+  bounds stand, so a v13 or v6 claim gets no RELEASE line) and each listed DIFF that no
+  rule names ends with `ACCEPTED` and does not fail. Otherwise `REPLAY SKIP accept
+  (unreadable | release v<k> does not match the manifest/flag | core differs from the
+  accepted one)` after the other SKIP lines, and the run is the run without it. Any
+  edit to the core's code after the file was written changes the digest, so the file
+  stops counting. `--json` gains `closure` (64 hex or null), `accepted: true` on an
+  accepted diff and `core` on an accepted release.
+- Accept files are written by whoever runs the release's dry runs, after reading that
+  install's local-fix diff and its DIFF lines; an install's own session never writes
+  one. Migrate copies a file that was in force to `.agents/harness/migrate-accept.json`,
+  and the judgment checklist lists each ACCEPTED line: re-create it as a binding or a
+  project rule, or let v14 stand, and say which on the project page.
+- A refused named `[B]` binding is never carried; `harness migrate --check` fails until
+  that NAME is bound explicitly in `.agents/harness.json` (an explicit binding is the
+  acknowledgement, even when it equals the default); a refused unnamed region is
+  acknowledged on the project page by `<file>:<line>`.
+- **Exit** 0 when every DIFF is INTENDED or ACCEPTED, 1 when one is neither (a side
+  that fails to run is such a DIFF: `run`, or `cells old|new` error), 2 for a usage
+  error (unknown argument, a flag twice or without its value, no `--old`, `--last`
+  outside 1..200, `--release` outside 1..999), an `--old` path that is missing or not a
+  directory, or outside a repository with `.agents/harness.json`. A SIGTERM, SIGINT or
+  SIGHUP kills its children, removes its temp dir and ends it by that signal.
+
 `[M]` **The judgment half: the checklist.** Each `MIGRATE checklist <item>` line is
 the session's, in the same change:
 

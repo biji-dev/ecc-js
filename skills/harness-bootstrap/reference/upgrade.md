@@ -886,6 +886,20 @@ worktree takes the migration when it merges <mainline>`.
   expression: `MIGRATE bindings LOCALFIX <file> line <n> (<why>)`. Both reach the
   checklist, and `--check` fails until the project page names each one. A file whose
   regions cannot be read at all blocks: `unparsed <module> at <file>[:<line>]: <why>`.
+- **A function value.** strictB refuses every function, with two exceptions. A
+  function whose whole body is `null` (`() => null`, `function () { return null; }`)
+  carries as `null` when v14 reads that NAME and a `null` binding takes effect there.
+  A `harness-due-core.PHASE_OF` function never blocks: it is a page line, `MIGRATE
+  bindings LOCALFIX <file> line <n> (PHASE_OF holds a function, which v14 does not
+  take …)`. Its fix is to bind `harness-due-core.PHASE_OF` as a RegExp `{re, flags}`
+  (the first group is the phase), `null` (no phases) or `{match: {re, flags}, phase:
+  'P-$1'}`, or to let v14's default stand.
+- **The size budget.** Migrate never trims `.agents/harness.json`. A file over 150
+  lines pretty-printed is `MIGRATE bindings WARN <n> lines, over the 150-line budget:
+  drop values that restate a default or that the project no longer uses`, plus a
+  checklist item, `trim .agents/harness.json: … ; largest: <name> <k> lines, …`. It
+  never blocks. Over 1000 lines, or a guard part over 50, is a validation error and
+  blocks.
 - **A one-branch `command-guard.MAINLINE`** from v13 becomes the `mainline` field
   (`MIGRATE bindings OK carry command-guard.MAINLINE -> mainline`; one that another
   module's mainline outvotes stays `bindings.command-guard.MAINLINE`), so v14's
@@ -901,17 +915,39 @@ worktree takes the migration when it merges <mainline>`.
   <file> to .agents/harness/migrate-accept.json (<n> accepted)`; one that is not prints
   `MIGRATE accept SKIP not in force (<why>)`.
 - **Gates.** A gate that runs `node scripts/<x>.mjs` for a script the runtime holds
-  runs `harness run <x>`, any env prefix kept (`MIGRATE gates REWRITE <gate> <from> ->
-  <to>`). A gate whose whole command is `node --test` over the harness's self-tests
-  (each test file the manifest lists), alone or after `node scripts/run-counted.mjs
-  --kind node --min <n> --`, is dropped: `MIGRATE gates DROP <name> (harness self-test,
-  T7): <k> test files, <N> tests` (`tests not counted` without a `--min`). A test of a
-  deleted copy goes with it: `MIGRATE files DELETE <f> (tests a deleted copy <p>)`.
+  runs `harness run <x>`, a `NAME=value` prefix kept (`MIGRATE gates REWRITE <gate>
+  <from> -> <to>`); an `env -u …` prefix is not rewritten and blocks, naming `harness
+  run <x>`. So does a script after a node wrapper's unquoted `--` (`node
+  scripts/gate-scope.mjs <dir> -- node scripts/run-counted.mjs …`), wrapper after
+  wrapper. The wrapper then finds `harness` on PATH, where `harness gates` puts
+  `$HARNESS_HOME/bin` first. Run outside `harness gates`, it needs `~/.local/bin` on
+  PATH (`harness install` prints `INSTALL path NOTE` when it is not), as does any gate
+  that begins with `harness run`. A script quoted, in `$(…)` or backticks, after an
+  option, or after the `--` of a command that is not node, still blocks. `harness run`
+  starts its script at the repository top, whatever directory the gate is in, so a gate
+  that ran `cd <dir> && node ../../scripts/run-counted.mjs … -- <cmd>` is bound by hand
+  with the `cd` inside the counted command: `harness run run-counted … -- sh -c 'cd
+  <dir> && exec <cmd>'`. A gate whose whole command is `node --test` over the harness's
+  self-tests (each test file the manifest lists), alone or after `node
+  scripts/run-counted.mjs --kind node --min <n> --`, is dropped: `MIGRATE gates DROP
+  <name> (harness self-test, T7): <k> test files, <N> tests` (`tests not counted`
+  without a `--min`). A test of a deleted copy goes with it: `MIGRATE files DELETE <f>
+  (tests a deleted copy <p>)`.
 - **Blocks name their fix.** A gate that names self-tests in any other form, or beside
   product tests in one command or one glob, blocks: move the product files to a product
   gate with a recounted `--min`, or rewrite it to the plain form, then run migrate
   again. So does a kept file that imports or links to a deleted copy: rewrite it on the
-  runtime (`harness run <script>` or a `harness` command) or delete it.
+  runtime (`harness run <script>` or a `harness` command) or delete it. So does a
+  `package.json` script that sets `core.hooksPath` from `git rev-parse --show-toplevel`
+  without the main-worktree test: run in a linked worktree it points every checkout's
+  hooks at that worktree, and once the worktree is gone git runs no hook at all. Write
+  `git config core.hooksPath "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/<dir>"`,
+  or begin the script with the guard line from `commit-guard.md` › Installing.
+- **Every `core.hooksPath` fix names the main checkout's absolute `.githooks`**, since
+  the one value is shared by every worktree; `--dry-run` and `--apply` refuse a linked
+  worktree, so `<top>` in their lines below is the main checkout. A value outside the repository
+  blocks with the hooks to copy there, and one whose directory is gone says `git runs
+  no hook at all, so nothing is guarded`.
 - **Husky.** With `core.hooksPath` at husky's `.husky/_`, migrate keeps it, reads the
   project's hooks from `.husky/`, writes the stubs to `.githooks/`, rewrites the
   documented guard line (`sh .githooks/harness-guard.sh "$@" || exit 1`) to
@@ -1128,7 +1164,8 @@ record on this host, from another host or a cleaned `$HARNESS_HOME`, `MIGRATE ch
 SKIP refused-bindings (no migrate record on this host)`, exit unchanged); the manifest
 is gone; the four stubs are current; `core.hooksPath` is the absolute `.githooks`
 (`MIGRATE check FAIL core.hooksPath is .githooks, a relative path: …: git config
-core.hooksPath <top>/.githooks`, `MIGRATE check FAIL core.hooksPath is unset, not
+core.hooksPath <main>/.githooks`, `<main>` the main checkout even when the check runs
+in a linked worktree, `MIGRATE check FAIL core.hooksPath is unset, not
 .githooks`), or husky's with each hook husky runs calling its stub (`MIGRATE check FAIL
 husky .husky/<name> does not run .githooks/<name>`); every own hook carried from the
 git dir's hooks still runs through its forwarder; no harness copy, hook entry of ours,

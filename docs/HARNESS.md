@@ -532,7 +532,7 @@ CODEOWNERS                never-auto paths as required review, where the platfor
   skills/task-runner      committed relative symlink to the project page
   rules/<area>.md         the project's path-scoped rules
 .agents/
-  harness.json            the bindings: only the values that differ from the defaults, at most 150 lines
+  harness.json            the bindings: only the values that differ from the defaults; 150 lines a budget, 1000 the cap
   skills/task-runner/SKILL.md     the project page, at most 80 lines
   harness/daily/          the daily note's copy; gitignored
   harness/migrate-accept.json   the replay accept file migrate --apply held in force, when it was given one
@@ -1809,8 +1809,11 @@ ends it, `INSTALL FAIL <step> <why>`. `harness doctor` prints `DOCTOR OK`, `WARN
 (the runtime, the shim and PATH, the node the shim finds (on PATH, else from the login shell: a FAIL with
 none or below v18, a WARN without zlib.zstdDecompressSync or node:sqlite), the host file, the registry and each repository's home, each agent
 host's wiring and the `EnterWorktree` entry, Codex's agents and hook trust, a hook's median no-op time
-outside a harness repository, a `FAIL` over 50 ms, and, inside a harness repository homed here that
-`repos.json` lacks, `DOCTOR WARN repo-unregistered <top>: harness migrate --apply`) and ends `DOCTOR
+outside a harness repository, a `FAIL` over 50 ms, inside a harness repository homed here that
+`repos.json` lacks, `DOCTOR WARN repo-unregistered <top>: harness migrate --apply`, and, for each
+harness repository homed here whose `core.hooksPath` names no directory, `DOCTOR FAIL hooks-off
+<project>: core.hooksPath <value> names no directory, so git runs no hook at all: <fix>`, the fix being
+the main checkout's absolute `.githooks`, or husky's prepare script for `.husky/_`) and ends `DOCTOR
 OK` when nothing fails. `harness rollback [--to <version>]` points `current` back (`ROLLBACK <from> ->
 <to>`). `harness uninstall` unwires each host and removes the schedule, the shim, its PATH link and
 `current`, keeps the runtime versions (unless `--purge-runtime`) and the data, and ends
@@ -2571,6 +2574,8 @@ harness run check-agent-docs --base                           # lists the always
 Up to v13 each of these ran from the repository's own copy, as `node scripts/<name>.mjs` or `bash
 scripts/run-gates.sh`. The `--help` of each `.mjs` CLI under `templates/scripts/` is authoritative
 (`tests/fork/harness-cli-help.test.js` holds this); `harness run <script> --help` prints it.
+`harness run admission` runs the machine and host-lease check under `templates/scripts/lib/`, the one
+library CLI it reaches, for a project script that waits for the machine as run-gates does.
 `run-gates.sh --help` prints its one usage line and exits 0; its header comment has the detail.
 
 **In this fork:**

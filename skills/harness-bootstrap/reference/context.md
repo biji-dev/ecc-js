@@ -231,7 +231,11 @@ full, and every other held row as one `HELD ELSEWHERE` line it never continues
 held row, since it may drive a unit in a linked worktree with `cd`. On
 `UserPromptSubmit` it says what other sessions did since this one's last turn, in one
 line, `[other sessions] since your last turn: <MAIN> +<n> (<subject>) · <unit> claimed
-· … released · … parked`; a session's first run prints nothing.
+· … released · … parked`; a session's first run prints nothing. A session start whose
+`core.hooksPath` names no directory (a worktree it pointed at is gone, or husky's
+directory was never made) says so first, inside the cap: `[session-resume] hooks off:
+core.hooksPath <value> names no directory, so git runs no hook and nothing guards a
+commit or a merge: <fix>`.
 
 - reads files only, plus `git rev-parse` for the main checkout and `git show` for a
   state file on a branch the shared checkout has left; writes only its own tmp file,

@@ -21,7 +21,7 @@ read it:
 
 | Path | Holds |
 |---|---|
-| `.agents/harness.json` | the bindings: only the values that differ from the defaults, at most 150 lines |
+| `.agents/harness.json` | the bindings: only the values that differ from the defaults; over 150 lines is a warning to trim, over 1000 an error |
 | `.githooks/pre-commit`, `pre-merge-commit`, `reference-transaction`, `pre-push` | four stubs of at most 16 lines that hand each hook to `harness git-hook <name>`, with `core.hooksPath` set to `.githooks` (absolute); a project's own hook is `<name>.local` beside its stub. When the runtime or a node is missing, a commit, move or push of the mainline is refused, and `pre-commit`, `pre-merge-commit` and `pre-push` run only that `.local`. Under husky `core.hooksPath` stays at `.husky/_`, and each `.husky/<name>` calls its stub first |
 | `.agents/skills/task-runner/SKILL.md` | the project page, at most 80 lines: the plan or change documents, the id shape, the product rules and one pointer to the runtime's runner |
 | the pointer block in `AGENTS.md` | one block, `harness:begin pointer` to `harness:end pointer`, that sends every agent to the page and the runtime's runner; beside it only the `rules`, `policy`, `risk-map`, `merge` and `earned` blocks |

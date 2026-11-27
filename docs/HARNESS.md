@@ -1809,8 +1809,11 @@ ends it, `INSTALL FAIL <step> <why>`. `harness doctor` prints `DOCTOR OK`, `WARN
 (the runtime, the shim and PATH, the node the shim finds (on PATH, else from the login shell: a FAIL with
 none or below v18, a WARN without zlib.zstdDecompressSync or node:sqlite), the host file, the registry and each repository's home, each agent
 host's wiring and the `EnterWorktree` entry, Codex's agents and hook trust, a hook's median no-op time
-outside a harness repository, a `FAIL` over 50 ms, and, inside a harness repository homed here that
-`repos.json` lacks, `DOCTOR WARN repo-unregistered <top>: harness migrate --apply`) and ends `DOCTOR
+outside a harness repository, a `FAIL` over 50 ms, inside a harness repository homed here that
+`repos.json` lacks, `DOCTOR WARN repo-unregistered <top>: harness migrate --apply`, and, for each
+harness repository homed here whose `core.hooksPath` names no directory, `DOCTOR FAIL hooks-off
+<project>: core.hooksPath <value> names no directory, so git runs no hook at all: <fix>`, the fix being
+the main checkout's absolute `.githooks`, or husky's prepare script for `.husky/_`) and ends `DOCTOR
 OK` when nothing fails. `harness rollback [--to <version>]` points `current` back (`ROLLBACK <from> ->
 <to>`). `harness uninstall` unwires each host and removes the schedule, the shim, its PATH link and
 `current`, keeps the runtime versions (unless `--purge-runtime`) and the data, and ends

@@ -911,7 +911,17 @@ worktree takes the migration when it merges <mainline>`.
   product tests in one command or one glob, blocks: move the product files to a product
   gate with a recounted `--min`, or rewrite it to the plain form, then run migrate
   again. So does a kept file that imports or links to a deleted copy: rewrite it on the
-  runtime (`harness run <script>` or a `harness` command) or delete it.
+  runtime (`harness run <script>` or a `harness` command) or delete it. So does a
+  `package.json` script that sets `core.hooksPath` from `git rev-parse --show-toplevel`
+  without the main-worktree test: run in a linked worktree it points every checkout's
+  hooks at that worktree, and once the worktree is gone git runs no hook at all. Write
+  `git config core.hooksPath "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/<dir>"`,
+  or begin the script with the guard line from `commit-guard.md` › Installing.
+- **Every `core.hooksPath` fix names the main checkout's absolute `.githooks`**, since
+  the one value is shared by every worktree; `--dry-run` and `--apply` refuse a linked
+  worktree, so `<top>` in their lines below is the main checkout. A value outside the repository
+  blocks with the hooks to copy there, and one whose directory is gone says `git runs
+  no hook at all, so nothing is guarded`.
 - **Husky.** With `core.hooksPath` at husky's `.husky/_`, migrate keeps it, reads the
   project's hooks from `.husky/`, writes the stubs to `.githooks/`, rewrites the
   documented guard line (`sh .githooks/harness-guard.sh "$@" || exit 1`) to
@@ -1128,7 +1138,8 @@ record on this host, from another host or a cleaned `$HARNESS_HOME`, `MIGRATE ch
 SKIP refused-bindings (no migrate record on this host)`, exit unchanged); the manifest
 is gone; the four stubs are current; `core.hooksPath` is the absolute `.githooks`
 (`MIGRATE check FAIL core.hooksPath is .githooks, a relative path: …: git config
-core.hooksPath <top>/.githooks`, `MIGRATE check FAIL core.hooksPath is unset, not
+core.hooksPath <main>/.githooks`, `<main>` the main checkout even when the check runs
+in a linked worktree, `MIGRATE check FAIL core.hooksPath is unset, not
 .githooks`), or husky's with each hook husky runs calling its stub (`MIGRATE check FAIL
 husky .husky/<name> does not run .githooks/<name>`); every own hook carried from the
 git dir's hooks still runs through its forwarder; no harness copy, hook entry of ours,

@@ -22,14 +22,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// DEC-63: the shim exports the major of the node harness install ran under. An older node refuses here with
-// one line and 127 (the git stubs read it as a missing runtime). install (the remedy) and doctor (the
-// diagnosis) still run. An unset or empty HARNESS_NODE_MAJOR (a direct run) is no check.
-const bakedMajor = process.env.HARNESS_NODE_MAJOR;
-if (typeof bakedMajor === 'string' && /^[1-9][0-9]*$/.test(bakedMajor) && !['install', 'doctor'].includes(process.argv[2])
-  && Number(process.versions.node.split('.')[0]) < Number(bakedMajor)) {
+// DEC-75: a node below v18 refuses here with one line and 127 (the git stubs read it as a missing runtime).
+// install (the remedy) and doctor (the diagnosis) still run. The 18 is doctor's MIN_NODE_MAJOR, written as
+// a literal because this file imports only node: modules statically. HARNESS_NODE_MAJOR, which an older
+// shim still exports, is not read.
+if (Number(process.versions.node.split('.')[0]) < 18 && !['install', 'doctor'].includes(process.argv[2])) {
   try {
-    fs.writeSync(2, `harness: node ${process.execPath} is v${process.versions.node}, older than the v${bakedMajor} harness install used; run harness install\n`);
+    fs.writeSync(2, `harness: node ${process.execPath} is v${process.versions.node}, below v18; install node 18 or later\n`);
   } catch { /* stderr is gone */ }
   process.exit(127);
 }

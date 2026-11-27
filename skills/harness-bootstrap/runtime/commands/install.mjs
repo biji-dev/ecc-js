@@ -15,7 +15,6 @@ import path from 'node:path';
 import { parseCommandArgs, parseHosts, usageExit } from '../install/args.mjs';
 import { OWN_AGENTS } from '../install/copy.mjs';
 import { install } from '../install/index.mjs';
-import { nodeToBake } from '../install/shim.mjs';
 
 const USAGE = 'usage: harness install [--host <name>] [--hosts claude,codex,zcode] [--from <skillDir>] [--dry-run]';
 const FLAGS = { host: 'string', hosts: 'string', from: 'string', 'dry-run': 'boolean' };
@@ -67,7 +66,6 @@ export async function run(argv, ctx) {
     skillDir,
     agentsDir: agentsDirOf(skillDir),
     hostFlag: values.host,
-    node: nodeToBake({ pathEnv: process.env.PATH, execPath: process.execPath }),
     pluginVersion: pluginVersionOf(skillDir),
     sha: shaOf(skillDir),
     from: skillDir,

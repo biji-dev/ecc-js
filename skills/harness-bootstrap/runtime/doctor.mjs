@@ -11,7 +11,7 @@ import { OWN_AGENTS, currentVersion, verifyRuntime } from './install/copy.mjs';
 import { readHost, validateHost } from './install/hostfile.mjs';
 import { findRepoEntry, readHomeOf, readRegistry } from './install/registry.mjs';
 import { findTop } from './lib/bindings.mjs';
-import { SHIM_HEADER, onPath, shimText } from './install/shim.mjs';
+import { NODE_LOOKUP, SHIM_HEADER, onPath, shimText } from './install/shim.mjs';
 import { GENERATED, codexAgentsDir } from './wire/agents.mjs';
 import { claudeSettingsPath } from './wire/claude.mjs';
 import { codexHooksPath } from './wire/codex.mjs';
@@ -75,33 +75,6 @@ function checkRuntime(harnessHome) {
   return [ok('runtime-current')];
 }
 
-/** The node path baked into a shim's n='...' line, or null. */
-export function bakedNode(text) {
-  const m = String(text).match(/^n='((?:[^']|'\\'')*)'$/m);
-  return m ? m[1].replace(/'\\''/g, "'") : null;
-}
-
-/** The node major baked into a shim's HARNESS_NODE_MAJOR export line: a positive integer, or null when empty or absent. */
-export function bakedNodeMajor(text) {
-  const m = String(text).match(/^export HARNESS_NODE_MAJOR='([1-9][0-9]*)'$/m);
-  return m ? Number(m[1]) : null;
-}
-
-function nodeProblems(node, major) {
-  const st = (() => { try { return fs.statSync(node); } catch { return null; } })();
-  if (!st || !st.isFile()) return [`the baked node ${node} does not exist`];
-  try { fs.accessSync(node, fs.constants.X_OK); } catch { return [`the baked node ${node} is not executable`]; }
-  const r = spawnSync(node, ['--version'], { env: envWithoutNode(), encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] });
-  const out = String(r.stdout || '').trim();
-  const m = out.match(/^v(\d+)\./);
-  if (r.status !== 0 || !m) return [`${node} --version gave ${JSON.stringify(out || String(r.error || r.status))}`];
-  if (Number(m[1]) < MIN_NODE_MAJOR) return [`the baked node ${node} is ${out}, below v${MIN_NODE_MAJOR}`];
-  if (major !== null && Number(m[1]) !== major) {
-    return [`the baked node ${node} is ${out}, not the v${major} harness install used; run harness install`];
-  }
-  return [];
-}
-
 // 2. shim
 function checkShim(harnessHome, shim) {
   const st = (() => { try { return fs.statSync(shim); } catch { return null; } })();
@@ -112,25 +85,49 @@ function checkShim(harnessHome, shim) {
   let text = '';
   try { text = fs.readFileSync(shim, 'utf8'); } catch (err) { problems.push(`unreadable: ${err.message}`); }
   if (!text.split('\n', 3).includes(SHIM_HEADER)) problems.push('no generated header');
-  const node = bakedNode(text);
-  if (!node) {
-    problems.push('no baked node path in the n= line');
-  } else {
-    let want = null;
-    try { want = shimText({ node, harnessHome, nodeMajor: bakedNodeMajor(text) }); } catch (err) { problems.push(err.message); }
-    if (want !== null && text !== want) problems.push('the text differs from the generated shim; run harness install');
-  }
+  let want = null;
+  try { want = shimText({ harnessHome }); } catch (err) { problems.push(err.message); }
+  if (want !== null && text !== want) problems.push('the text differs from the generated shim; run harness install');
   return [problems.length ? fail('shim', problems.join('; ')) : ok('shim')];
 }
 
-// 2b. node (DEC-63): the node the shim bakes runs, is new enough, and is the major install baked
-function checkNode(shim) {
-  let text;
-  try { text = fs.readFileSync(shim, 'utf8'); } catch { return [fail('node', `no baked node: cannot read ${shim}`)]; }
-  const node = bakedNode(text);
-  if (!node) return [fail('node', `no baked node path in ${shim}`)];
-  const problems = nodeProblems(node, bakedNodeMajor(text));
-  return [problems.length ? fail('node', problems.join('; ')) : ok('node')];
+// What doctor asks the found node: its version, and the two capabilities the review reads more sources with.
+const NODE_PROBE = "JSON.stringify({ v: process.versions.node, zstd: typeof require('node:zlib').zstdDecompressSync === 'function', "
+  + "sqlite: (() => { try { require('node:sqlite'); return true; } catch { return false; } })() })";
+
+/** The probe's last stdout line as {v, zstd, sqlite}, or null when it is not that JSON. */
+function probeResult(stdout) {
+  const last = String(stdout || '').trim().split('\n').pop();
+  try {
+    const o = JSON.parse(last);
+    if (isObject(o) && typeof o.v === 'string' && /^\d+\.\d+\.\d+/.test(o.v) && typeof o.zstd === 'boolean' && typeof o.sqlite === 'boolean') return o;
+  } catch { /* not JSON */ }
+  return null;
+}
+
+// 2b. node (DEC-75): the node the shim would run, found by the shim's own NODE_LOOKUP (PATH, then the login
+// shell), runs and is at least MIN_NODE_MAJOR; without the review's two capabilities it is a WARN.
+function checkNode() {
+  const opts = { env: envWithoutNode(), encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] };
+  const script = [...NODE_LOOKUP, `printf '%s\\n%s\\n%s' "$src" "\${SHELL:-/bin/sh}" "$n"`].join('\n');
+  const look = spawnSync('/bin/sh', ['-c', script], opts);
+  if (look.error || look.status !== 0) {
+    return [fail('node', `the node lookup gave ${JSON.stringify(String(look.stdout || '').trim() || String(look.error || look.status))}`)];
+  }
+  const [src, shell, ...rest] = String(look.stdout).split('\n');
+  const node = rest.join('\n');
+  if (!node) return [fail('node', `no node on PATH or from the login shell ${shell}; install node ${MIN_NODE_MAJOR} or later`)];
+  const from = src === 'PATH' ? 'PATH' : `the login shell ${shell}`;
+  const r = spawnSync(node, ['-p', NODE_PROBE], opts);
+  const got = r.status === 0 && !r.error ? probeResult(r.stdout) : null;
+  if (!got) {
+    const out = String(r.stdout || '').trim();
+    return [fail('node', `${node} (${from}) gave ${JSON.stringify(out || String(r.error || r.status))}`)];
+  }
+  if (Number(got.v.split('.')[0]) < MIN_NODE_MAJOR) return [fail('node', `${node} (${from}) is v${got.v}, below v${MIN_NODE_MAJOR}`)];
+  const missing = [...(got.zstd ? [] : ['zlib.zstdDecompressSync']), ...(got.sqlite ? [] : ['node:sqlite'])];
+  if (missing.length) return [warn('node', `${node} v${got.v} (${from}) has no ${missing.join(' or ')}: the review reads fewer sources`)];
+  return [`${ok('node')} ${node} v${got.v} (${from})`];
 }
 
 // 3. path-link and path
@@ -325,7 +322,7 @@ export async function doctor({ home = os.homedir(), harnessHome, hosts, now, pro
   };
   guard('runtime-current', () => checkRuntime(hh));
   guard('shim', () => checkShim(hh, shim));
-  guard('node', () => checkNode(shim));
+  guard('node', () => checkNode());
   guard('path-link', () => checkPathLink(home, shim));
   let host = null;
   guard('host', () => { const r = checkHost(hh); host = r.host; return r.lines; });

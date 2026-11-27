@@ -42,7 +42,18 @@ function put(file, text, mode) {
   if (mode !== undefined) fs.chmodSync(file, mode);
 }
 
-/** The base env of every spawn: temp HOME and HARNESS_HOME, no NODE_*, git sees no user config or outer repo. */
+// The SHELL of every spawn: a fake login shell that prints nothing, so a shim's node lookup (DEC-75) never
+// reaches the caller's login shell.
+const QUIET_SHELL = (() => {
+  const p = path.join(tmpDir('quiet-shell'), 'login-shell');
+  put(p, '#!/bin/sh\nexit 1\n', 0o755);
+  return p;
+})();
+
+/**
+ * The base env of every spawn: temp HOME and HARNESS_HOME, no NODE_*, git sees no user config or outer repo,
+ * SHELL a fake login shell.
+ */
 function baseEnv(home, harnessHome, extra = {}) {
   const env = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -52,6 +63,7 @@ function baseEnv(home, harnessHome, extra = {}) {
   Object.assign(env, {
     HOME: home,
     HARNESS_HOME: harnessHome,
+    SHELL: QUIET_SHELL,
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CEILING_DIRECTORIES: TMP,
@@ -547,20 +559,20 @@ test('real git: the stubs under core.hooksPath hand commits to the shim and leav
   assert.ok(readRecord(record).includes('ARGV git-hook pre-commit\n'));
 });
 
-test('real git (A3): the node the shim bakes is gone: a feature commit and push pass with the shim line; a mainline commit, push and move refuse', async () => {
+test('real git (A3): no node on PATH and none from the login shell: a feature commit and push pass with the shim line; a mainline commit, push and move refuse', async () => {
   const { writeStubs } = await load();
   const { writeShim } = await import(pathToFileURL(SHIM_MJS).href);
   const top = tmpDir('gone-repo');
   const home = tmpDir('gone-home');
   const harnessHome = path.join(home, 'hh');
-  // no node on PATH: the shim's fallback (DEC-63) finds none, so a gone baked node stays the 127 path
-  const env = baseEnv(home, harnessHome, { PATH: noNodePath(['sh', 'git', 'env', 'sed', 'tr', 'cat']) });
+  // no node on PATH, and a login shell that prints none: the shim's lookup (DEC-75) finds none, the 127 path
+  const shell = path.join(tmpDir('gone-shell'), 'login-shell');
+  put(shell, '#!/bin/sh\nexit 0\n', 0o755);
+  const env = baseEnv(home, harnessHome, { PATH: noNodePath(['sh', 'git', 'env', 'sed', 'tr', 'cat']), SHELL: shell });
   const none = await run('/bin/sh', ['-c', 'command -v node'], { env });
   assert.notStrictEqual(none.status, 0, `node is on the test PATH: ${none.stdout}`);
-  const node = path.join(tmpDir('gone-node'), 'node');
-  fs.symlinkSync(process.execPath, node);
-  writeShim({ harnessHome, node });
-  put(path.join(harnessHome, 'runtime', 'current', 'runtime', 'harness.mjs'), '// the gone node never runs it\n');
+  writeShim({ harnessHome });
+  put(path.join(harnessHome, 'runtime', 'current', 'runtime', 'harness.mjs'), '// no node runs it\n');
   const origin = path.join(tmpDir('gone-origin'), 'origin.git');
   await gitOk(path.dirname(origin), ['init', '-q', '--bare', '-b', 'main', origin], env);
   await gitOk(top, ['init', '-q', '-b', 'main'], env);
@@ -572,8 +584,7 @@ test('real git (A3): the node the shim bakes is gone: a feature commit and push 
   await gitOk(top, ['push', '-q', 'origin', 'main'], env);
   await writeStubs({ top });
   await gitOk(top, ['config', 'core.hooksPath', '.githooks'], env);
-  fs.rmSync(node);
-  const gone = `harness: the node this shim runs, ${node}, is gone: run harness install\n`;
+  const gone = `harness: no node on PATH or from the login shell ${shell}; install node 18 or later\n`;
 
   await gitOk(top, ['checkout', '-q', '-b', 'feature'], env);
   put(path.join(top, 'b.txt'), 'b\n');

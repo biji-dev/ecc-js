@@ -2297,6 +2297,18 @@ Both versions are shown here rather than one being picked.
   - An admission left running by a KILL of run-gates keeps waiting, with no bound.
   - Migrate gives replay 600 s and then a KILL: a slow replay on a large repository is a `FAIL` and leaves its
     temp clone.
+  - run-gates reads `core.hooksPath` once, at its start, and puts it back at exit. Two runs at once in worktrees
+    of one repository can race: the second reads a value the first one's gate changed, and puts that back. A run
+    killed with KILL runs no trap and puts nothing back.
+- **Known limits of the runtime and migrate (v14).** Also found in review and kept:
+  - The shim runs the caller's `node`. With none on PATH it asks the login shell, and `zsh -lc` reads `.zprofile`,
+    not `.zshrc`. A login profile that blocks in the foreground blocks that lookup (`harness doctor` fails it
+    after 10 s). A host with no `mktemp` gets no lookup (exit 127). A signal during the lookup, or a host with
+    `mktemp` but no `rm`, can leave its temp file.
+  - A dry run can say `MIGRATE READY` where `--apply` then blocks on a linked directory: only apply checks that
+    it never writes through a link.
+  - The doctor test that starts a background child runs doctor in-process, so the child's sleep is stopped by
+    its pid only, not by its process group.
 - **Least-validated component:** the segment runner, with 2 runs and one halt. It is not installed by default.
 
 ### What v13 must show

@@ -28,8 +28,9 @@ import { dirname, join, resolve } from 'node:path';
 
 export const FILE = '.agents/harness.json';
 export const SCHEMA = 1;
-export const MAX_LINES = 150; // the whole file, pretty-printed
-export const MAX_GUARD_LINES = 50; // its `guard` part
+export const MAX_LINES = 150; // the whole file, pretty-printed: over it is a warning to trim (DEC-78)
+export const MAX_HARD_LINES = 1000; // the whole file: over it is a problem
+export const MAX_GUARD_LINES = 50; // its `guard` part: over it is a problem
 
 // One project fact that more than one module reads lives in one top-level field. A key is NAME or
 // module:NAME (the module form wins); `bindings[module][NAME]` is more specific than either.
@@ -68,6 +69,7 @@ const TOP_KEYS = new Set([
   'budgets', 'paths', 'dirs', 'log', 'guard', 'models', 'bindings',
 ]);
 const GATE_MODES = new Set(['always', 'full', 'paths']);
+const GATE_NAME = /^[a-z][a-z0-9_-]*$/; // DEC-82: v13 shell gates use _ too
 
 const cache = new Map();
 let errors = [];
@@ -182,6 +184,13 @@ export function revive(value) {
 // The guard lists whose every entry must be usable (DEC-44): the guard drops a bad entry and its hook
 // logs it as guard-error; harness bindings --check and harness migrate --check FAIL on it.
 export const GUARD_LISTS = { 'edit-guard': { PROTECTED: 'pattern' }, 'command-guard': { EXTRA_RULES: 'rule' } };
+
+// DEC-80: a binding whose value may be of another kind than its default. harness-due-core's PHASE_OF is a
+// RegExp by default; it may be bound to null (no phases) or {match: {re, flags}, phase: 'P-$1'}.
+const ANY_VALUE = new Set(['harness-due-core:PHASE_OF']);
+const isRegexJson = (v) => isPlain(v) && typeof v.re === 'string' && Object.keys(v).every((k) => k === 're' || k === 'flags');
+const phaseShapeOk = (v) => v === null || isRegexJson(v)
+  || (isPlain(v) && Object.keys(v).every((k) => k === 'match' || k === 'phase') && isRegexJson(v.match) && typeof v.phase === 'string' && v.phase !== '');
 
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 /** The entry kind of module:NAME when it is a guard list, else null. */
@@ -318,7 +327,7 @@ export function bindingFrom(data, module, name, fallback) {
       value = [...new Set([...value.filter((v) => typeof v === 'string'), ...fallback])];
     }
   }
-  if (alias && alias.kind === 'any') return value;
+  if ((alias && alias.kind === 'any') || ANY_VALUE.has(`${module}:${name}`)) return value;
   if (fallback === null || fallback === undefined || kindOf(value) === kindOf(fallback)) return value;
   errors.push(`${where} (${module}:${name}): expected ${kindOf(fallback)}, got ${kindOf(value)}; the default stands`);
   return fallback;
@@ -383,9 +392,11 @@ export function validateBindings(obj, text = null) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return ['not a JSON object'];
   if (obj.schema !== SCHEMA) p.push(`schema must be ${SCHEMA}`);
   for (const k of Object.keys(obj)) if (!TOP_KEYS.has(k)) p.push(`unknown key ${k}`);
-  for (const k of ['project', 'home', 'runtime', 'mainline', 'registry', 'idPattern']) {
+  for (const k of ['project', 'home', 'runtime', 'mainline', 'registry']) {
     if (obj[k] !== undefined && (typeof obj[k] !== 'string' || !obj[k])) p.push(`${k} must be a non-empty string`);
   }
+  // DEC-79: '' is change mode's "no id matching", as the commit guard's ID_PATTERN=''
+  if (obj.idPattern !== undefined && typeof obj.idPattern !== 'string') p.push('idPattern must be a string');
   if (obj.idPattern !== undefined && !regexOk(obj.idPattern)) p.push('idPattern does not compile');
   if (obj.gates !== undefined) {
     if (!Array.isArray(obj.gates)) p.push('gates must be an array');
@@ -393,7 +404,7 @@ export function validateBindings(obj, text = null) {
       const seen = new Set();
       obj.gates.forEach((g, i) => {
         if (!g || typeof g !== 'object') return p.push(`gates[${i}] must be an object`);
-        if (typeof g.name !== 'string' || !/^[a-z][a-z0-9-]*$/.test(g.name)) p.push(`gates[${i}].name must match [a-z][a-z0-9-]*`);
+        if (typeof g.name !== 'string' || !GATE_NAME.test(g.name)) p.push(`gates[${i}].name must match [a-z][a-z0-9_-]*`);
         else if (seen.has(g.name)) p.push(`gates[${i}].name ${g.name} is listed twice`);
         else seen.add(g.name);
         if (!GATE_MODES.has(g.mode)) p.push(`gates[${i}].mode must be always, full or paths`);
@@ -437,6 +448,10 @@ export function validateBindings(obj, text = null) {
         }
       }
     }
+    const due = obj.bindings['harness-due-core'];
+    if (isPlain(due) && hasOwn(due, 'PHASE_OF') && !phaseShapeOk(due.PHASE_OF)) {
+      p.push('bindings.harness-due-core.PHASE_OF: a RegExp {re, flags}, null, or {match: {re, flags}, phase}');
+    }
     // A6: the commit guard takes only these two scopes and refuses every commit on any other
     const hg = obj.bindings['harness-guard'];
     if (isPlain(hg) && hasOwn(hg, 'SCOPE') && hg.SCOPE !== 'repo' && hg.SCOPE !== 'checkout') {
@@ -459,12 +474,25 @@ export function validateBindings(obj, text = null) {
       }
     }
   }
-  const pretty = JSON.stringify(obj, null, 2);
-  const lines = (text && text.trim() ? text.trimEnd() : pretty).split('\n').length;
-  if (lines > MAX_LINES) p.push(`${lines} lines, over the ${MAX_LINES}-line budget`);
+  const lines = lineCount(obj, text);
+  if (lines > MAX_HARD_LINES) p.push(`${lines} lines, over the ${MAX_HARD_LINES}-line cap`);
   if (obj.guard && typeof obj.guard === 'object') {
     const g = JSON.stringify(obj.guard, null, 2).split('\n').length;
     if (g > MAX_GUARD_LINES) p.push(`guard is ${g} lines, over the ${MAX_GUARD_LINES}-line budget`);
   }
   return p;
+}
+
+/** The lines of a bindings file: its text as written, else the object pretty-printed. */
+function lineCount(obj, text) {
+  return (text && text.trim() ? text.trimEnd() : JSON.stringify(obj, null, 2)).split('\n').length;
+}
+
+/** DEC-78: the size warnings for a bindings object (and its text); [] when it is within MAX_LINES. Never a problem. */
+export function sizeWarnings(obj, text = null) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return [];
+  const lines = lineCount(obj, text);
+  return lines > MAX_LINES
+    ? [`${lines} lines, over the ${MAX_LINES}-line budget: drop values that restate a default or that the project no longer uses`]
+    : [];
 }

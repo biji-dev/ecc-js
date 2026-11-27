@@ -59,7 +59,7 @@ Phase C refuses while the line says `DRAFT`, as always.
 |---|---|
 | `scripts/run-gates.sh` | installed with the gates that exist now — the agent-docs lint and the harness's own template tests (counted, at their pinned counts) at least; lint, format and type check only once the project has them — and **no** counted gate over the project's tests; those wait for the flip |
 | `scripts/check-agent-docs.mjs` CONFIG | `pathPrefixes` names only folders that exist; every planned path the harness file cites goes in `intentionallyAbsent` (an entry whose path later exists is harmless; the flip prunes them) |
-| setup | no `package.json` yet: the commands block gives `git config core.hooksPath .githooks` as the clone step; the flip adds the `prepare` line and fits the project's lint and format |
+| setup | no `package.json` yet: the commands block gives the `core.hooksPath` line of `commit-guard.md` › Installing as the clone step; the flip adds the `prepare` line and fits the project's lint and format |
 | coverage map (gate table) | one row: **uncovered — every path** |
 | tiers block | Trivial and Full only; Small is written in and marked *unlocked at the flip* |
 | merge block | first line: *Foundation stage: every merge is the owner's* |

@@ -363,7 +363,9 @@ install from v13 drops its lint block for them (a strict TypeScript lint with no
 globals, or `tseslint.configs.disableTypeChecked` scoped to their paths). Add `.review-work/`,
 `.codex-runs/` and `.claude-runs/` to the linter's ignores. Bind the commit-message
 style from `git log`, never a default. Add the `prepare` (or equivalent) line that
-sets `core.hooksPath`, and say in the commands block that a fresh clone is unguarded
+sets `core.hooksPath` to the main checkout's hooks directory (`commit-guard.md` ›
+Installing: never `--show-toplevel`, which names a linked worktree or a snapshot),
+and say in the commands block that a fresh clone is unguarded
 until it runs, and a host without the runtime until `harness install`.
 
 **Project rules tighten the defaults, never loosen them.** Where the project's

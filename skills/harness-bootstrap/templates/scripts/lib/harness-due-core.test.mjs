@@ -238,8 +238,10 @@ test('a phase report is named by any phase either form of PHASE_OF can give, a d
   assert.deepEqual(matchReports('docs/r/<date>.md', ['DATA.md', '2026-10-18.md']).map((r) => r.value), ['2026-10-18'], 'a date and a week keep their shapes');
 });
 
-test('PHASE_OF is a RegExp or a function, and phaseOf takes the binding as it is', () => {
-  assert.ok(PHASE_OF instanceof RegExp || typeof PHASE_OF === 'function', 'PHASE_OF is neither a RegExp nor a function');
+test('PHASE_OF is a RegExp, a function, null or {match, phase}, and phaseOf takes the binding as it is', () => {
+  const form = PHASE_OF === null || PHASE_OF instanceof RegExp || typeof PHASE_OF === 'function'
+    || (typeof PHASE_OF === 'object' && PHASE_OF.match instanceof RegExp && typeof PHASE_OF.phase === 'string');
+  assert.ok(form, 'PHASE_OF is none of a RegExp, a function, null or {match, phase}');
   for (const id of ['P2-16', 'EP-27.04', 'T-DATA-037', 'CR-021', '']) {
     const phase = phaseOf(id);
     assert.ok(phase === null || (typeof phase === 'string' && phase !== ''), `phaseOf(${JSON.stringify(id)}) is ${JSON.stringify(phase)}`);

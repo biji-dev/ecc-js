@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, test } from 'node:test';
 import {
-  ALIASES, FILE, b, bindingErrors, bindingFrom, findTop, loadBindings, resetBindings, revive, toShell, validateBindings,
+  ALIASES, FILE, b, bindingErrors, bindingFrom, findTop, loadBindings, resetBindings, revive, sizeWarnings, toShell, validateBindings,
 } from './bindings.mjs';
 import * as loader from './bindings.mjs';
 
@@ -393,18 +393,42 @@ test('validateBindings: the schema, unknown keys and gate modes', () => {
   assert.deepEqual(validateBindings([]), ['not a JSON object']);
 });
 
-test('validateBindings: 151 lines and a 51-line guard are over budget; 150 and 50 are not', () => {
+test('validateBindings: a 51-line guard and a 1001-line file are problems; 151 lines is only a size warning (DEC-78)', () => {
   const sized = (n) => ({ schema: 1, bindings: { m: Object.fromEntries(Array.from({ length: n - 7 }, (_, i) => [`N${i}`, i])) } });
   const guarded = (n) => ({ schema: 1, guard: Object.fromEntries(Array.from({ length: n - 2 }, (_, i) => [`k${i}`, i])) });
   const lines = (obj) => JSON.stringify(obj, null, 2).split('\n').length;
   assert.equal(lines(sized(151)), 151);
   assert.equal(lines(guarded(51).guard), 51);
-  assert.deepEqual(validateBindings(sized(151)), ['151 lines, over the 150-line budget']);
-  assert.deepEqual(validateBindings(sized(150)), []);
+  assert.deepEqual(validateBindings(sized(151)), []);
+  assert.match(sizeWarnings(sized(151))[0], /^151 lines, over the 150-line budget: /);
+  assert.deepEqual(sizeWarnings(sized(150)), []);
+  assert.deepEqual(validateBindings(sized(1001)), ['1001 lines, over the 1000-line cap']);
+  assert.deepEqual(validateBindings(sized(1000)), []);
   assert.deepEqual(validateBindings(guarded(51)), ['guard is 51 lines, over the 50-line budget']);
   assert.deepEqual(validateBindings(guarded(50)), []);
   // the text counts when given: the same object printed on one line is within budget
-  assert.deepEqual(validateBindings(sized(151), JSON.stringify(sized(151))), []);
+  assert.deepEqual(sizeWarnings(sized(151), JSON.stringify(sized(151))), []);
+  assert.deepEqual(validateBindings(sized(1001), JSON.stringify(sized(1001))), []);
+});
+
+test('validateBindings: idPattern "" (no id matching), gate names with _, and the three PHASE_OF shapes (DEC-79, DEC-80, DEC-82)', () => {
+  assert.deepEqual(validateBindings({ schema: 1, idPattern: '' }), []);
+  assert.deepEqual(validateBindings({ schema: 1, idPattern: 7 }), ['idPattern must be a string']);
+  assert.deepEqual(validateBindings({ schema: 1, gates: [{ name: 'test_py', mode: 'always', cmd: 'pytest' }] }), []);
+  assert.deepEqual(validateBindings({ schema: 1, gates: [{ name: 'Test', mode: 'always', cmd: 'x' }] }), ['gates[0].name must match [a-z][a-z0-9_-]*']);
+  const due = (v) => ({ schema: 1, bindings: { 'harness-due-core': { PHASE_OF: v } } });
+  for (const v of [null, { re: '^(P\\d+)-' }, { match: { re: '^T(\\d+)\\.\\d{2}$' }, phase: 'P-$1' }]) {
+    assert.deepEqual(validateBindings(due(v)), [], JSON.stringify(v));
+  }
+  for (const v of ['^(P\\d+)-', { match: '^T', phase: 'P' }, { match: { re: '^T' }, phase: '' }, { match: { re: '^T' }, phase: 'P', extra: 1 }]) {
+    assert.ok(validateBindings(due(v)).some((p) => p.startsWith('bindings.harness-due-core.PHASE_OF: ')), JSON.stringify(v));
+  }
+  // b() keeps a bound null or {match, phase} where the default is a RegExp, for this name only
+  const re = /^(x)/;
+  assert.equal(bindingFrom(due(null), 'harness-due-core', 'PHASE_OF', re), null);
+  const form = bindingFrom(due({ match: { re: '^T(\\d+)' }, phase: 'P-$1' }), 'harness-due-core', 'PHASE_OF', re);
+  assert.ok(form.match instanceof RegExp && form.phase === 'P-$1');
+  assert.equal(bindingFrom({ schema: 1, bindings: { other: { PHASE_OF: null } } }, 'other', 'PHASE_OF', re), re, 'another module keeps the kind rule');
 });
 
 test("bindingFrom: b() over a given object, never the loaded file: aliases, module keys and revive apply; null is the fallback", () => {

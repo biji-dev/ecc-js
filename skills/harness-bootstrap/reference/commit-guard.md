@@ -64,14 +64,19 @@ typo cannot disable the guard.
 
 - **No hook manager:** copy to `.githooks/pre-commit`, `.githooks/pre-merge-commit`
   **and** `.githooks/reference-transaction`, `chmod +x`, commit all three, and
-  `git config core.hooksPath "$(git rev-parse --show-toplevel)/.githooks"`. Each
-  clone runs that config once — put it in the project's setup script or `prepare`
-  step so a fresh clone is guarded, and say in the harness file that a clone is
-  unguarded until it has run. **It names the main checkout:** the config is shared
-  by every worktree, and run in a linked worktree `--show-toplevel` is that
-  worktree, whose removal leaves no hook running. A `prepare` step runs in each
-  worktree's install, so coordinate-sessions' worktree script puts the main
-  checkout's value back after it.
+  `git config core.hooksPath "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/.githooks"`.
+  Each clone runs that config once — put it in the project's setup script or
+  `prepare` step so a fresh clone is guarded, and say in the harness file that a
+  clone is unguarded until it has run. **It names the main checkout:** the config
+  is shared by every worktree, and `--git-common-dir` is the main checkout's
+  `.git` from any of them. `--show-toplevel` names the worktree the command runs
+  in, and a `prepare` step runs in each worktree's install and in run-gates'
+  snapshot: that form writes a directory whose removal leaves no hook running,
+  and git says nothing. A `prepare` line that keeps `--show-toplevel` first exits
+  outside the main checkout:
+  `[ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ] || exit 0`.
+  run-gates and coordinate-sessions' worktree script put back a value a
+  `prepare` step changed.
 - **husky:** keep the script at `.githooks/harness-guard.sh` (executable) and call
   it first in `.husky/pre-commit`, `.husky/pre-merge-commit` and
   `.husky/reference-transaction`, as the first line
@@ -85,7 +90,7 @@ typo cannot disable the guard.
   `printf '#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n' > .husky/_/reference-transaction`
   and `chmod +x` it. That hook needs the `"$@"`: its state is its first argument.
   The same step then re-sets the path husky wrote to an absolute one:
-  `git config core.hooksPath "$(git rev-parse --show-toplevel)/.husky/_"`.
+  `git config core.hooksPath "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/.husky/_"`.
 - **lefthook:** `pre-commit`, `pre-merge-commit` and `reference-transaction`
   commands running `sh .githooks/harness-guard.sh`; the last one passes the hook's
   arguments (`{0}`) and its stdin (`use_stdin: true`). lefthook installs into

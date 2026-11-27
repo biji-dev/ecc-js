@@ -177,11 +177,12 @@ function reboundRun(bindings, rewrites = []) {
   return { res, out: res.stdout + res.stderr };
 }
 
-// PHASE_OF stays code: an install's function form is a text rewrite, with the suite's own [B] block (how the
-// fixtures spell a row id, and an example of the phase PHASE_OF gives one).
+// PHASE_OF is read through b() (DEC-80): bound in harness.json as a RegExp, null or {match, phase}; a function form
+// stays code, a text rewrite, with the suite's own [B] block (how the fixtures spell a row id, and an example of
+// the phase PHASE_OF gives one).
 const DUE_CORE = path.join('lib', 'harness-due-core.mjs');
 const DUE_TEST = path.join('lib', 'harness-due-core.test.mjs');
-const PHASE_OF_LINE = 'export const PHASE_OF = /^([A-Za-z]+-?\\d+)[-.]\\w/;';
+const PHASE_OF_LINE = "export const PHASE_OF = b('harness-due-core', 'PHASE_OF', /^([A-Za-z]+-?\\d+)[-.]\\w/);";
 const INSTALL_REWRITES = [
   [DUE_CORE, PHASE_OF_LINE, 'export const PHASE_OF = (id) => /^(M\\d+)\\.\\d/.exec(id)?.[1] ?? null;'],
   [DUE_TEST, "const ROW = (p, n) => `P${p}-${String(n).padStart(2, '0')}`;", 'const ROW = (p, n) => `M${p}.${n}`;'],
@@ -318,6 +319,17 @@ test('the shipped suite passes for an install with no phases and no preflight re
 
 test('the shipped suite passes for an install with no phases and a preflight report path still bound', () => {
   passesRebound(null, NO_PHASES);
+});
+
+// DEC-80: the same two installs bound in harness.json alone, no code edit to the core
+const NO_PHASE_EXAMPLE = [DUE_TEST, "const PHASE_EXAMPLE = [ROW(2, 16), 'P2'];", 'const PHASE_EXAMPLE = [ROW(2, 16), null];'];
+
+test('the shipped suite passes for an install whose harness.json binds PHASE_OF to null (no phases)', () => {
+  passesRebound(dueBindings({ PHASE_OF: null }), [NO_PHASE_EXAMPLE]);
+});
+
+test('the shipped suite passes for an install whose harness.json binds PHASE_OF to {match, phase}', () => {
+  passesRebound(dueBindings({ PHASE_OF: { match: { re: '^M(\\d+)\\.\\d' }, phase: 'M$1' } }), INSTALL_REWRITES.filter(([rel]) => rel === DUE_TEST));
 });
 
 test('the core\'s PHASE_OF rebound alone fails the [B] PHASE_OF test', () => {

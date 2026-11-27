@@ -34,6 +34,8 @@ RUNTIME_DIR=""
 GIT_NO_REPLACE_OBJECTS=1
 GIT_GRAFT_FILE=/dev/null
 export GIT_NO_REPLACE_OBJECTS GIT_GRAFT_FILE
+# with GIT_GRAFT_FILE set, git prints an 8-line grafts deprecation hint on each read; the guard's own calls stay quiet
+git() { command git -c advice.graftFileDeprecated=false "$@"; }
 
 refuse() {
   echo "$LABEL: REFUSE - $1" >&2

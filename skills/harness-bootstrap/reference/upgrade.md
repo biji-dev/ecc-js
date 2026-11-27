@@ -433,8 +433,9 @@ same values; those re-pins are where its merge conflicts.
 `[M]` **Where else the merge conflicts.** Where the project set the binding: the
 commit guard's `SCOPE` (`MAINLINE` follows it) and its test's `MERGE_GUARD`
 (`HOOK_FILES` follows it); the edit guard's `PROTECTED` (its env pattern changed:
-keep the project's entries, take the pattern; since v14 the patterns are `BUILT_IN`,
-always checked, and a `PROTECTED` binding holds only the project's own, which add);
+keep the project's entries, take the pattern; since v14 the guard checks `PATTERNS`,
+the `BUILT_IN` patterns always and then the usable entries of a `PROTECTED` binding,
+which holds only the project's own and can only add);
 `check-agent-docs.mjs`'s `budgets`, `statePattern` and `pathPrefixes`; `docs-drift-core.mjs`'s
 `IGNORE_TOKENS` (`bun.lock`) and `GENERIC` (`decide`); `estimate-core.mjs`'s
 `TIERS`; `harness-due-core.mjs`'s `MAIN`, `PHASE_OF` and `COMMANDS` (whose defaults
@@ -828,9 +829,10 @@ moves `$HARNESS_HOME/repos.json` to schema 2 and keeps only the entries homed on
 (`REGISTRY KEEP|DROP|UNKNOWN <path>`, after a `repos.json.bak-<stamp>` copy). No
 repository runs `retro-weekly.mjs --install` again.
 
-`[M]` **Which installs it takes.** An install with a manifest, from v6 on, goes
-straight to `harness migrate`: no sheet, no owner card and no upgrade unit. An install
-with no manifest takes Steps 1 to 3 first, and migrate reads the manifest they write.
+`[M]` **Which installs it takes.** An install with a manifest goes straight to
+`harness migrate`: no sheet, no owner card and no upgrade unit. Migrate checks no
+version: v6 is the oldest layout it is tested on, not a floor. An install with no
+manifest takes Steps 1 to 3 first, and migrate reads the manifest they write.
 `MIGRATE BLOCKED no harness install found` means there is neither a manifest nor a
 bindings file; `MIGRATE READY nothing to do` means the bindings file is already there
 (`--apply` still rewrites any stub that is not current and registers the repository).
@@ -884,6 +886,12 @@ worktree takes the migration when it merges <mainline>`.
   expression: `MIGRATE bindings LOCALFIX <file> line <n> (<why>)`. Both reach the
   checklist, and `--check` fails until the project page names each one. A file whose
   regions cannot be read at all blocks: `unparsed <module> at <file>[:<line>]: <why>`.
+- **A one-branch `command-guard.MAINLINE`** from v13 becomes the `mainline` field
+  (`MIGRATE bindings OK carry command-guard.MAINLINE -> mainline`; one that another
+  module's mainline outvotes stays `bindings.command-guard.MAINLINE`), so v14's
+  `pre-push` protects that branch plus `main` and `master`. To protect only that
+  branch, bind `bindings.command-guard.MAINLINE` in `.agents/harness.json`. A list of
+  two or more branches stays that binding.
 - **`--accept <file>`** is replay's accept file (below), given at most once and passed
   on as an absolute path; a value that is not a regular file is exit 2, `harness
   migrate: --accept <value>: not a file`. Only `--apply` runs the replay, so
@@ -945,6 +953,22 @@ worktree takes the migration when it merges <mainline>`.
   `harness` command. A `FAIL` or `DIFF` before the delete, or any failure up to the
   grants, restores the snapshot; the test timing only reports. The
   retro's `REPORTS.retro` is dropped, since the digest is no longer committed.
+- **The replay's summary.** The replay check prints one of four lines, then at most 20
+  of replay's own lines, each as `MIGRATE replay <status> <line>`:
+  - `MIGRATE replay OK SAME <n> INTENDED <m>[ ACCEPTED <a>][ SKIP <s>][ RELEASE v<k>
+    <how>]`;
+  - `MIGRATE replay SKIP <first reason>[ RELEASE …]` when nothing was compared and
+    replay named a skip, which does not block;
+  - `MIGRATE replay DIFF SAME <n> INTENDED <m> DIFF <k>[ ACCEPTED <a>][ RELEASE …]`
+    when a DIFF is neither INTENDED nor ACCEPTED, or replay exits 1;
+  - `MIGRATE replay FAIL compared nothing and named no skip`, then replay's last
+    stderr line.
+
+  `ACCEPTED <a>` is there only with `--accept`; `SKIP <s>` counts the SKIP lines but
+  `REPLAY SKIP accept (…)`; `<how>` is `manifest`, `best-match`, `flag` or `accepted
+  <12 hex>`. A run with no `REPLAY SAME` line, an exit other than 0 or 1, or over 600 s
+  is a FAIL too (a runtime with no replay built: `MIGRATE replay SKIP not built in this
+  runtime`). A DIFF or a FAIL restores the snapshot and ends `MIGRATE BLOCKED replay`.
 - Beside the snapshot, outside the repository, it writes
   `<snapshot>/bindings-refused.json`: each NAME bound by hand (with v14's default),
   each NAME v14 does not read, and each nameless `<file>:<line>`. `--check` reads it;
@@ -1114,6 +1138,14 @@ pointer block; `.gitignore` has the daily line; and the upstream notes file is t
 An own agent's per-repository copy left is a DIFF. `harness bindings --check` prints
 `BINDINGS OK <source>`. The change lands on its own `harness/<slug>`
 branch, and the owner reads it in the weekly review.
+
+`[M]` **Where the git hooks read the bindings.** From `.agents/harness.json` on the
+committed mainline (`refs/heads/<mainline>`, the name baked into the stub), else in
+`HEAD`, else in the working tree, which counts only when neither commit holds the file
+(a first install). So an edit takes effect from the commit after it lands on the
+mainline. Until the migration lands the mainline holds no bindings file: the
+migration branch runs under its working tree's file, then, once one of its commits
+holds it, under `HEAD`'s.
 
 `[M]` **Land it next, with the owner key.** From `--apply` on, the repository's hooks
 are the stubs, and every worktree of it shares them, so the migration lands before

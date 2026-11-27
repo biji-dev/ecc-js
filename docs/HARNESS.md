@@ -475,7 +475,15 @@ v14 an upgrade is a host update plus one migration per repository, with no owner
    `core.hooksPath` absolute. A hook git ran from the git dir's hooks gets a forwarder in
    `.githooks` (`MIGRATE hooks CARRY`). It never writes through a link. Any failure from the
    bindings to the grants restores the snapshot; the test timing after them only reports. Beside the
-   snapshot it records the values bound by hand and left unread, `bindings-refused.json`.
+   snapshot it records the values bound by hand and left unread, `bindings-refused.json`. The replay
+   prints one of four summary lines, then at most 20 of its own lines:
+   `MIGRATE replay OK SAME <n> INTENDED <m>[ ACCEPTED <a>][ SKIP <s>][ RELEASE v<k> <how>]`,
+   `MIGRATE replay SKIP <first reason>[ RELEASE …]` (nothing compared and a skip named; it does not
+   block), `MIGRATE replay DIFF SAME <n> INTENDED <m> DIFF <k>[ ACCEPTED <a>][ RELEASE …]` or
+   `MIGRATE replay FAIL compared nothing and named no skip`; a DIFF or a FAIL restores the snapshot.
+   An old core that lacks a half's exports skips that half, `REPLAY SKIP cells …`, and an old list
+   that was a shipped template default, against the current default, is `INTENDED template-default`
+   ([`reference/upgrade.md`](../skills/harness-bootstrap/reference/upgrade.md) › Upgrading to v14).
 4. **The checklist,** the judgment half: `MIGRATE checklist` lines the session works through. It
    builds the project page (at most 80 lines), folds `process.md` into it, replaces the harness
    blocks in `AGENTS.md` with one pointer block, turns each local fix into an upstream-notes
@@ -562,7 +570,7 @@ The stubs hand each git hook to `harness git-hook <name>`.
 
 | File | Fires | What it does |
 |---|---|---|
-| `.githooks/pre-commit`, `.githooks/pre-merge-commit`, `.githooks/reference-transaction`, `.githooks/pre-push` | Every commit, merge, ref move and push, by anyone | Commit guard: refuses a rewind or delete of the mainline, and at `pre-push` a force push or delete of a protected branch and an update of the remote mainline with anything but merges and record-only commits of the local mainline. Each stub is at most 16 lines and hands its hook to `harness git-hook <name>`. With `.agents/harness.json` in none of the working tree, `HEAD` and the mainline, `pre-commit`, `pre-merge-commit` and `pre-push` run only the project's `.githooks/<name>.local`, while `reference-transaction` still guards a mainline move with the template's defaults. Without the runtime, or with no node the shim finds, a commit, move or push of the mainline is refused (`harness: install the harness runtime: harness install`), and any other hook runs only the `.local`, after one line, `harness runtime missing: ran .githooks/<name>.local only; run harness install` (no `.local`: it passes). The bindings come from the committed mainline (`refs/heads/<mainline>`), else `HEAD`, else, on a first install, the working tree, so an edit to `.agents/harness.json` takes effect from the commit after it lands on the mainline; with no mainline named there, the stub's baked name counts, then `main`. It refuses a task-id branch with no row, a commit by a non-owner while a row locks, and a merge of a branch that holds a row. A commit, merge or any other move of mainline (a fast-forward, reset, pull or `update-ref`) also runs the landing check on its result, and refuses unless `HARNESS_LANDING=owner`; without `node`, or when git runs outside the working tree, it refuses. No registry at all exits 0; bad markers or a bad `SCOPE` refuse. Under the default `SCOPE=checkout`, a held row whose `Worktree` cell names no checkout `git worktree list` shows refuses every commit |
+| `.githooks/pre-commit`, `.githooks/pre-merge-commit`, `.githooks/reference-transaction`, `.githooks/pre-push` | Every commit, merge, ref move and push, by anyone | Commit guard: refuses a rewind or delete of the mainline, and at `pre-push` a force push or delete of a protected branch and an update of the remote mainline with anything but merges and record-only commits of the local mainline. Each stub is at most 16 lines and hands its hook to `harness git-hook <name>`. With `.agents/harness.json` in none of the working tree, `HEAD` and the mainline, `pre-commit`, `pre-merge-commit` and `pre-push` run only the project's `.githooks/<name>.local`, while `reference-transaction` still guards a mainline move with the template's defaults. Without the runtime (the shim or its runtime absent, or the shim exiting 127 because no node can run it), a commit, move or push of the mainline is refused (`harness: install the harness runtime: harness install`); otherwise `pre-commit`, `pre-merge-commit` and `pre-push` run `.githooks/<name>.local` with the same arguments and stdin, after one line, `harness runtime missing: ran .githooks/<name>.local only; run harness install`, and exit with its exit code (no `.local`: they pass with no line), while `reference-transaction` runs no `.local` and passes. The bindings come from the committed mainline (`refs/heads/<mainline>`), else `HEAD`, else, on a first install, the working tree, so an edit to `.agents/harness.json` takes effect from the commit after it lands on the mainline; with no mainline named there, the stub's baked name counts, then `main`. It refuses a task-id branch with no row, a commit by a non-owner while a row locks, and a merge of a branch that holds a row. A commit, merge or any other move of mainline (a fast-forward, reset, pull or `update-ref`) also runs the landing check on its result, and refuses unless `HARNESS_LANDING=owner`; without `node`, or when git runs outside the working tree, it refuses. No registry at all exits 0; bad markers or a bad `SCOPE` refuse. Under the default `SCOPE=checkout`, a held row whose `Worktree` cell names no checkout `git worktree list` shows refuses every commit |
 | `command-guard`, the generic guard | Before a shell command on Claude Code, Codex and ZCode | At most 400 lines and 100 ms: eight built-in rules, each citing a real command (`runtime/guard/cites.json`). Refuses the hooks-off words (`--no-verify` or commit's `-n`, `HUSKY=`, the husky CLI, a `core.hooksPath` other than the absolute `.githooks`, `--remove-section core`: `no-verify`, `hooks-path-override`), an agent that sets, reads into or clears `HARNESS_LANDING` (`landing-override`), a git line that sets or clears a host variable (`host-override`), a background wait that no `timeout` bounds (`unbounded-wait`), a FULL `run-gates.sh` inside a subagent (`full-verify-executor`) and a Codex or Claude run sent to the background with `&` (`codex-background`). Two owner-class hits are asked, `Owner key: <reason> Approve to run it as the owner.`: the owner form, `HARNESS_LANDING=owner git [-C <dir>] merge\|commit\|push …` (the owner key, [§8](#the-standing-grant)), and a remote URL change (`remote-change`). A project's own rules are data, `bindings.command-guard.EXTRA_RULES`, checked after the built-ins; it reads no push, which is `pre-push`'s. **Limits:** written for honest mistakes, so a crafted bypass is a known limit (`runtime/guard/known-limits.md`). It fails open and logs, and the git side is the backstop. v14 removed the 2,256-line guard's parser, `credential-read`, its push rules and the fail-closed machinery ([§13](#13-guards-merge-and-push)) |
 | `edit-guard` | Before an agent's file edit | Refuses env files (except `.example`, `.sample`, `.template`) and installed packages, case-insensitively and through symlinks: its `BUILT_IN` patterns always, plus a project's `bindings.edit-guard.PROTECTED`, which can only add |
 | `context-budget`* | `UserPromptSubmit`, `PostToolUse`, on Claude Code only | Gives the model a one-line context figure in 25K bands. Silent after a compaction until the next reply, and on `Stop`. Never blocks |
@@ -638,6 +646,9 @@ up to v13 the manifest held the install's record instead):
   "precommit": { "cmd": "pnpm lint-staged", "timeoutSec": 120 },
   "paths": { "critical": ["^src/billing/"] }, "bindings": { "harness-due-core": { "OWED_DAYS": 2 } } }
 ```
+
+The git hooks read it from the committed mainline, else `HEAD`, else the working tree (a first install), so an
+edit takes effect from the commit after it lands on the mainline.
 
 ## 7. How a run works
 
@@ -1274,7 +1285,14 @@ The commit and merge hooks run the check on the result being committed, and the
 `reference-transaction` hook on every other move of mainline, with the mainline's committed copy of
 the script and every `NODE_*` variable unset, so the state-file line is a record, never the
 enforcement. `core.hooksPath` is absolute: git resolves a relative one from the directory a command
-runs in, and `git -C .git update-ref` then found no hook and moved mainline. A move git runs outside
+runs in, and `git -C .git update-ref` then found no hook and moved mainline. `harness migrate --apply`
+rewrites a relative `.githooks` (`MIGRATE hooks REWRITE core.hooksPath -> <top>/.githooks`), and
+`harness migrate --check` fails a relative one. Under husky migrate keeps the value as written, and husky writes
+`.husky/_`, relative, so a mainline move run from inside `.git` runs no hook; `pre-push` is the backstop
+(`runtime/guard/known-limits.md`, row h2). The value must name the main checkout: set from
+`--show-toplevel` in a linked worktree or the run-gates snapshot, it names a directory that goes away,
+after which git runs no hook ([`reference/commit-guard.md`](../skills/harness-bootstrap/reference/commit-guard.md)
+› Installing has the canonical form). A move git runs outside
 the working tree (inside `.git`, or with `GIT_DIR` from another directory) is refused. The stakes a review decision reads come from `AGENTS.md` at the base, outside fenced
 examples, so a branch cannot lower its own review. **Limits:** a remote-tracking mainline ref moved
 by hand is trusted; the hook runs a working-tree copy of the guard, so a branch that edits
@@ -1577,7 +1595,9 @@ the command through, and it logs each ask, refusal and error to `$HARNESS_HOME/g
 side is the backstop: the landing check, a refused rewind or delete of the mainline, and the
 `pre-push` stub, which alone refuses a force push or delete of a protected branch. Those branches
 are `bindings.command-guard.MAINLINE` when bound, else the `mainline` field's names with `main` and
-`master`, the mainline always among them; the command guard itself reads no push. **Why it shrank:**
+`master`, the mainline always among them (migrate carries a v13 one-branch `MAINLINE` into the field,
+so v14 protects `main` and `master` beside it; to protect it alone, bind `bindings.command-guard.MAINLINE`);
+the command guard itself reads no push. **Why it shrank:**
 the template guard had reached 2,256 lines and the installs' copies 31.5k; in 131,525 commands it
 made 5 real catches and 63 useful habit corrections, and `credential-read` made 97 refusals, none of
 them a real secret read (measured, 2026-11-25). v14 removed the 829-line parser, `credential-read`
@@ -1585,8 +1605,8 @@ them a real secret read (measured, 2026-11-25). v14 removed the 829-line parser,
 force-push and delete rules, `merge-ff-mainline`), the fail-closed machinery and every install's
 own guard code. Its limits are tests in this repository: the size and time budget, a template lint
 that fails an install that edits guard code, and a real transcript command behind each new rule.
-`harness guard matrix` runs `runtime/guard/matrix.json`, 76 rows: 26 command rows (3 of them asks),
-2 edit rows, 22 git rows (5 of them allowed) and 26 known limits, each limit with its backstop in
+`harness guard matrix` runs `runtime/guard/matrix.json` with the default bindings, 76 rows: 26 command
+rows (3 of them asks), 2 edit rows, 22 git rows (5 of them allowed) and 26 known limits, each with its backstop in
 `runtime/guard/known-limits.md`. `harness guard audit`, which the `guard-audit` skill runs, checks
 each rule against its cite, counts the week's refusals by kind (real catch, habit, false alarm,
 self-failure) and checks that every install's hooks are intact (`harness guard check` for one
@@ -1624,7 +1644,11 @@ not describe how. v10 moved the landing rule into the hook for that reason.
 command of a line after the built-ins (an entry that does not read is dropped and logged as a
 `guard-error`); its own protected paths in `bindings.edit-guard.PROTECTED`, which add to the
 built-in ones; its protected branches in `bindings.command-guard.MAINLINE`; and `CODEOWNERS` with
-branch protection where the platform has it. Project rules tighten, never loosen.
+branch protection where the platform has it. Project rules tighten, never loosen. `harness migrate --check`
+fails while the old guard's function rules are not rewritten as `EXTRA_RULES` data (`MIGRATE check FAIL
+command-guard.EXTRA_RULES: the old install's function rules (<names>) are not rewritten: …`), and on a guard
+list entry that is not usable (`MIGRATE check FAIL bindings bindings.<module>.<NAME>[<i>]: <why>; the guard
+drops it`).
 
 **What the skill refuses to adopt** ([`reference/gate-design.md`](../skills/harness-bootstrap/reference/gate-design.md)
 › Do not adopt): `orch-*` pipelines; reviewers that edit inside a review; self-evaluation; multi-model
@@ -1815,7 +1839,11 @@ old core's code, with its `[B]` blocks masked, is what release k shipped, and on
 previous release. Exit 0 when every DIFF is INTENDED or ACCEPTED, 1 when one is neither, 2 for a usage
 error. `harness migrate --apply` runs it before anything is deleted. The lines, the rules and the
 accept file: [`reference/upgrade.md`](../skills/harness-bootstrap/reference/upgrade.md) › Upgrading to
-v14.
+v14. Its release table, `runtime/replay/releases.json`, is generated, never hand-edited: `node
+skills/harness-bootstrap/runtime/replay/releases-gen.mjs --write` reads the release commits from the
+mainline's first-parent history. A version bump, or a change to the template review-gate core, a file it
+imports or their `[B]` values, regenerates it in the same commit, and `tests/fork/harness-replay.test.js`
+checks the file is what the generator prints ([`FORK.md`](../FORK.md) has the rule).
 
 **Versions.** The plugin version is `<upstream>-js.<build>`, and hosts cache by it, so a change that
 ships needs `npm run fork:bump`. A session opened before an update keeps the older skill. The skills'
@@ -2297,6 +2325,18 @@ Both versions are shown here rather than one being picked.
   - An admission left running by a KILL of run-gates keeps waiting, with no bound.
   - Migrate gives replay 600 s and then a KILL: a slow replay on a large repository is a `FAIL` and leaves its
     temp clone.
+  - run-gates reads `core.hooksPath` once, at its start, and puts it back at exit. Two runs at once in worktrees
+    of one repository can race: the second reads a value the first one's gate changed, and puts that back. A run
+    killed with KILL runs no trap and puts nothing back.
+- **Known limits of the runtime and migrate (v14).** Also found in review and kept:
+  - The shim runs the caller's `node`. With none on PATH it asks the login shell, and `zsh -lc` reads `.zprofile`,
+    not `.zshrc`. A login profile that blocks in the foreground blocks that lookup (`harness doctor` fails it
+    after 10 s). A host with no `mktemp` gets no lookup (exit 127). A signal during the lookup, or a host with
+    `mktemp` but no `rm`, can leave its temp file.
+  - A dry run can say `MIGRATE READY` where `--apply` then blocks on a linked directory: only apply checks that
+    it never writes through a link.
+  - The doctor test that starts a background child runs doctor in-process, so the child's sleep is stopped by
+    its pid only, not by its process group.
 - **Least-validated component:** the segment runner, with 2 runs and one halt. It is not installed by default.
 
 ### What v13 must show

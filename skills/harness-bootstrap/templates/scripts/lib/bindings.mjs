@@ -100,7 +100,7 @@ export function findTop(cwd = process.cwd()) {
 /** One ref-mode git call with replace objects and grafts off: { ok, out, line }; never throws. */
 function refGit(cwd, args) {
   const env = { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null' };
-  const r = spawnSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const r = spawnSync('git', ['-c', 'advice.graftFileDeprecated=false', ...args], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   const line = String(r.stderr || '').split('\n').find(l => l.trim() !== '' && !l.startsWith('hint:'));
   return { ok: !r.error && r.status === 0, out: r.stdout || '', line: line || (r.error ? r.error.message : `exit ${r.status}`) };
 }

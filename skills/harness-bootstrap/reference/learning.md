@@ -22,7 +22,7 @@ product repository; what it finds goes to work that already has a gate (below).
 
 ## The iteration review
 
-`[M]` **The daily note costs $0.** `harness review daily` scores each repository
+`[M]` **The daily note costs \$0.** `harness review daily` scores each repository
 registered on the host from what is already recorded — transcripts, Codex rollouts,
 the ZCode database, the run ledgers, gate runs, the steps, state, log, follow-ups and
 upstream notes, first-parent history, deploy records — by script, read-only, at most

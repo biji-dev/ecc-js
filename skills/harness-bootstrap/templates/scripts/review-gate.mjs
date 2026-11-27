@@ -89,7 +89,7 @@ function fail(msg, withUsage) {
 
 const MAX_BUFFER = 64 * 1024 * 1024;
 const git = (cwd, ...a) =>
-  execFileSync('git', ['-c', 'core.quotepath=false', ...a], {
+  execFileSync('git', ['-c', 'core.quotepath=false', '-c', 'advice.graftFileDeprecated=false', ...a], {
     cwd,
     encoding: 'utf8',
     maxBuffer: MAX_BUFFER,
@@ -233,7 +233,7 @@ function ledgerRows(file, family) {
  */
 function batchCheck(top, lines) {
   if (lines.length === 0) return [];
-  const out = execFileSync('git', ['cat-file', '--batch-check'], {
+  const out = execFileSync('git', ['-c', 'advice.graftFileDeprecated=false', 'cat-file', '--batch-check'], {
     cwd: top,
     encoding: 'utf8',
     input: `${lines.join('\n')}\n`,

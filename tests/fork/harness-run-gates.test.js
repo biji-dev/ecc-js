@@ -1369,9 +1369,9 @@ test('--snapshot: the worktree and its temp dir are gone after a FAIL and after 
       // already gone
     }
   }
-  const from = `trap 'trap "" INT TERM; remove_snapshot; release_lock; release_lease' EXIT`;
+  const from = `trap 'trap "" INT TERM; restore_hooks_path; remove_snapshot; release_lock; release_lease' EXIT`;
   assert.ok(SOURCE.includes(from), 'mutation anchor present in the shipped file');
-  const kept = snapshotRepo([`gate where always 'pwd -P > ${where}'`], SOURCE.replace(from, `trap 'trap "" INT TERM; release_lock; release_lease' EXIT`));
+  const kept = snapshotRepo([`gate where always 'pwd -P > ${where}'`], SOURCE.replace(from, `trap 'trap "" INT TERM; restore_hooks_path; release_lock; release_lease' EXIT`));
   run(kept, ['--snapshot']);
   const left = path.dirname(fs.readFileSync(where, 'utf8').trim());
   assert.ok(fs.existsSync(left), 'the mutant leaves the snapshot behind');
@@ -1407,6 +1407,138 @@ test('--snapshot: the cache is keyed by the commit, apart from plain FULL runs; 
   const mrepo = makeRepo(withGates(SOURCE.replace(from, ':'), [`gate t always 'echo formatted >> README.md; echo x >> ${mcounter}'`]));
   run(mrepo, ['--snapshot'], { cache: true, env });
   assert.ok(REUSED_RX.test(run(mrepo, ['--snapshot'], { cache: true, env }).lines[0]), 'the mutant records a run whose input changed');
+});
+
+// ── core.hooksPath ───────────────────────────────────────────────────────────
+
+console.log('\nrun-gates.sh: core.hooksPath');
+
+/** core.hooksPath in the repository's own config, or null when it is unset. */
+function hooksPath(repo) {
+  const r = spawnSync('git', ['-C', repo, 'config', '--local', '--get', 'core.hooksPath'], { encoding: 'utf8', env: gitEnv() });
+  if (r.status === 1) return null;
+  assert.strictEqual(r.status, 0, `git config --get core.hooksPath failed: ${r.stderr}`);
+  return r.stdout.replace(/\n$/, '');
+}
+/** The stderr lines that name core.hooksPath. */
+const hooksLines = (r) => r.stderr.split('\n').filter(l => l.includes('core.hooksPath'));
+const hooksWarn = (now, was) => `run-gates: WARN a gate changed core.hooksPath (${now}); restored ${was}`;
+const ELSEWHERE = '/nonexistent/elsewhere';
+const SET_ELSEWHERE = `gate prepare always 'git config core.hooksPath ${ELSEWHERE}'`;
+// What a package's prepare script does: name the .githooks of the top it runs in.
+const SET_FROM_TOP = `gate prepare always 'git config core.hooksPath "$(git rev-parse --show-toplevel)/.githooks"'`;
+const NO_COPY = { env: { RUN_GATES_SNAPSHOT_COPY: '' } };
+
+/** A fixture repo whose core.hooksPath is its own .githooks, or unset with own: false; returns [repo, that value or null]. */
+function hooksRepo(gates, { source = SOURCE, own = true } = {}) {
+  const repo = makeRepo(withGates(source, gates));
+  const value = own ? path.join(repo, '.githooks') : null;
+  if (value) git(repo, 'config', 'core.hooksPath', value);
+  else git(repo, 'config', '--unset', 'core.hooksPath');
+  return [repo, value];
+}
+
+test('core.hooksPath: the header documents the put-back and its WARN line', () => {
+  const header = SOURCE.slice(0, SOURCE.indexOf('set -u'));
+  assert.ok(header.includes('\n# Hooks path: '), 'header has a Hooks path paragraph');
+  const prose = header.replace(/\n#\s+/g, ' ');
+  assert.ok(prose.includes('"run-gates: WARN a gate changed core.hooksPath (<new or unset>); restored <old or unset>"'), 'header quotes the WARN line');
+});
+
+test('core.hooksPath: a gate that points it elsewhere has it put back after a plain and a --snapshot run, with one WARN line', () => {
+  const [repo, own] = hooksRepo([SET_ELSEWHERE]);
+  const r = run(repo, []);
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.strictEqual(hooksPath(repo), own, 'the plain run left it changed');
+  assert.deepStrictEqual(hooksLines(r), [hooksWarn(ELSEWHERE, own)]);
+
+  const s = run(repo, ['--snapshot'], NO_COPY);
+  assert.strictEqual(s.status, 0, s.stdout + s.stderr);
+  assert.ok(s.lines.some(l => l.startsWith('input: commit ')), 'a snapshot run: ' + s.stdout);
+  assert.strictEqual(hooksPath(repo), own, 'the --snapshot run left it changed');
+  assert.deepStrictEqual(hooksLines(s), [hooksWarn(ELSEWHERE, own)]);
+});
+
+test('core.hooksPath: a prepare script that names the snapshot\'s or a linked worktree\'s .githooks has the main one put back', () => {
+  const [repo, own] = hooksRepo([SET_FROM_TOP]);
+  const s = run(repo, ['--snapshot'], NO_COPY);
+  assert.strictEqual(s.status, 0, s.stdout + s.stderr);
+  assert.strictEqual(hooksPath(repo), own, 'it still names the removed snapshot');
+  const warns = hooksLines(s);
+  assert.strictEqual(warns.length, 1, s.stderr);
+  const m = /^run-gates: WARN a gate changed core\.hooksPath \((.+\/run-gates-snapshot\.[^/]+\/tree\/\.githooks)\); restored (.+)$/.exec(warns[0]);
+  assert.ok(m && m[2] === own, warns[0]);
+  assert.ok(!fs.existsSync(path.dirname(path.dirname(m[1]))), 'the snapshot it named is gone');
+
+  const wt = path.join(tmp('run-gates-hookswt-'), 'linked');
+  git(repo, 'worktree', 'add', '-q', '--detach', wt);
+  const w = run(wt, []);
+  assert.strictEqual(w.status, 0, w.stdout + w.stderr);
+  assert.strictEqual(hooksPath(repo), own, 'it still names the linked worktree');
+  assert.deepStrictEqual(hooksLines(w), [hooksWarn(path.join(wt, '.githooks'), own)]);
+  git(repo, 'worktree', 'remove', '--force', wt);
+});
+
+test('core.hooksPath: a gate that sets an unset one has it unset again; a gate that removes one has it set again', () => {
+  const [repo] = hooksRepo([SET_ELSEWHERE], { own: false });
+  const r = run(repo, []);
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.strictEqual(hooksPath(repo), null, 'it is still set');
+  assert.deepStrictEqual(hooksLines(r), [hooksWarn(ELSEWHERE, 'unset')]);
+
+  const [gone, own] = hooksRepo(["gate prepare always 'git config --unset core.hooksPath'"]);
+  const g = run(gone, []);
+  assert.strictEqual(g.status, 0, g.stdout + g.stderr);
+  assert.strictEqual(hooksPath(gone), own, 'it is still removed');
+  assert.deepStrictEqual(hooksLines(g), [hooksWarn('unset', own)]);
+});
+
+test('core.hooksPath: a gate that leaves it alone, or sets the same value, prints no WARN and changes nothing', () => {
+  const [repo, own] = hooksRepo(["gate look always 'git config --get core.hooksPath'", "gate same always 'git config core.hooksPath \"$(git config --get core.hooksPath)\"'"]);
+  const r = run(repo, []);
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.strictEqual(hooksPath(repo), own);
+  assert.deepStrictEqual(hooksLines(r), [], r.stderr);
+  const [unset] = hooksRepo(["gate look always 'true'"], { own: false });
+  const u = run(unset, ['--snapshot'], NO_COPY);
+  assert.strictEqual(u.status, 0, u.stdout + u.stderr);
+  assert.strictEqual(hooksPath(unset), null);
+  assert.deepStrictEqual(hooksLines(u), [], u.stderr);
+});
+
+test('core.hooksPath: an INT while a gate runs still puts it back', () => {
+  const started = path.join(tmp('run-gates-hooksint-'), 'started');
+  const [repo, own] = hooksRepo([`gate slow always 'git config core.hooksPath ${ELSEWHERE}; touch ${started}; sleep 30'`]);
+  const { cmd, env } = runnerEnv(repo, []);
+  const child = spawn(cmd[0], cmd[1], { cwd: repo, env, stdio: 'ignore', detached: true });
+  try {
+    waitForFile(started);
+    sleepMs(100);
+    assert.strictEqual(hooksPath(repo), ELSEWHERE, 'the gate changed it');
+    process.kill(-child.pid, 'SIGINT');
+    const end = Date.now() + 15000;
+    while (hooksPath(repo) !== own) {
+      assert.ok(Date.now() < end, 'timed out waiting for core.hooksPath to be put back');
+      sleepMs(50);
+    }
+  } finally {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // already gone
+    }
+  }
+});
+
+test('mutant without restore_hooks_path in the EXIT trap leaves the gate\'s core.hooksPath behind', () => {
+  const from = 'trap \'trap "" INT TERM; restore_hooks_path; remove_snapshot;';
+  assert.ok(SOURCE.includes(from), 'mutation anchor present in the shipped file');
+  const [repo, own] = hooksRepo([SET_ELSEWHERE], { source: SOURCE.replace(from, 'trap \'trap "" INT TERM; remove_snapshot;') });
+  const r = run(repo, []);
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.notStrictEqual(hooksPath(repo), own, 'the mutant puts it back');
+  assert.strictEqual(hooksPath(repo), ELSEWHERE);
+  assert.deepStrictEqual(hooksLines(r), [], r.stderr);
 });
 
 // ── unbound and interpreter ──────────────────────────────────────────────────

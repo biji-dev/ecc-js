@@ -50,6 +50,7 @@ export function parseAgentFile(text) {
 
 /** A TOML basic string. */
 function tomlString(s) {
+  // eslint-disable-next-line no-control-regex -- TOML escapes these control characters
   return `"${String(s).replace(/[\\"]/g, c => `\\${c}`).replace(/[\u0000-\u001f\u007f]/g, c => (c === '\t' ? '\\t' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`))}"`;
 }
 
@@ -58,6 +59,7 @@ function tomlMultiline(s) {
   const body = String(s)
     .replace(/\\/g, '\\\\')
     .replace(/"""/g, '""\\"')
+    // eslint-disable-next-line no-control-regex -- TOML escapes these control characters
     .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
   return `"""\n${body.endsWith('\n') ? body : `${body}\n`}"""`;
 }

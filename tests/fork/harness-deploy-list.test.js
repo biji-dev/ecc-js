@@ -534,12 +534,6 @@ cliMutantFails('leaving the ancestor check out', 'if (live !== null && !isAncest
   assert.strictEqual(run(f.repo, [f.head, f.live], cli).status, 2);
 });
 
-/** The list (stdout) of a run that must succeed with an empty stderr, as lines. */
-function listOf(res) {
-  assert.strictEqual(res.status, 0, res.stderr);
-  return res.stdout.split('\n');
-}
-
 /** A repository with a root commit tagged `live`, and a `land(branch, files, message)` that commits on a branch off main. */
 function bare(prefix) {
   const repo = tmp(prefix);

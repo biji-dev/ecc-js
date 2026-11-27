@@ -688,7 +688,7 @@ test('history.json is current: a rebuild from its builtFrom gives the same bytes
 test('history.json: ASCII, under 300 KB, no template text, a sha256 per function binding', () => {
   const bytes = fs.readFileSync(path.join(MIGRATE, 'history.json'));
   assert.ok(bytes.length < 300 * 1024, `${bytes.length} bytes`);
-  assert.ok(!/[^\x00-\x7f]/.test(bytes.toString('latin1')), 'non-ASCII byte');
+  assert.ok(!bytes.some((b) => b > 0x7f), 'non-ASCII byte');
   const history = JSON.parse(bytes.toString('utf8'));
   assert.strictEqual(history.schema, 1);
   assert.deepStrictEqual(Object.keys(history), ['schema', 'builtFrom', 'grants', 'templates']);

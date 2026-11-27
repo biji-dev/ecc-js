@@ -273,7 +273,7 @@ case "$SCOPE" in
   *) refuse "invalid SCOPE '$SCOPE' (use repo or checkout)" ;;
 esac
 
-find_registry || exit 1
+find_registry || refuse "git ran outside the working tree (inside .git, or with --git-dir or GIT_DIR from another directory), where the guard cannot find the registry. Run git from the working tree."
 
 # No registry: the harness is not in use in this checkout.
 if [ ! -f "$reg" ]; then

@@ -190,6 +190,29 @@ function checkRepoRegistered(harnessHome, host, cwd) {
   return [warn('repo-unregistered', `${top}: harness migrate --apply`)];
 }
 
+// 5c. hooks-off (DEC-81): a harness repository homed here whose core.hooksPath names no directory runs no
+// git hook at all, so nothing guards it. One git spawn per repository (2000 ms); unset is git's own default.
+function hooksPathOf(top) {
+  const r = spawnSync('git', ['-C', top, 'config', '--type=path', '--get', 'core.hooksPath'], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
+  return r.status === 0 ? r.stdout.replace(/\n$/, '') : null;
+}
+
+function checkHooksOff(harnessHome, host) {
+  let reg;
+  try { reg = readRegistry(harnessHome); } catch { return []; }
+  if (!host || !reg || reg.schema !== 2) return [];
+  const lines = [];
+  for (const entry of reg.repos) {
+    const top = entry && typeof entry.path === 'string' ? entry.path : null;
+    if (!top || entry.home !== host || !fs.existsSync(path.join(top, '.agents', 'harness.json'))) continue;
+    const v = hooksPathOf(top);
+    if (!v || fs.statSync(path.resolve(top, v), { throwIfNoEntry: false })?.isDirectory()) continue;
+    const fix = /(^|\/)\.husky\/_\/?$/.test(v) ? `run husky in ${top} (its prepare script) to recreate it` : `git -C ${top} config core.hooksPath "${path.join(top, '.githooks')}"`;
+    lines.push(fail('hooks-off', `${entry.project || top}: core.hooksPath ${v} names no directory, so git runs no hook at all: ${fix}`));
+  }
+  return lines.length ? lines : [ok('hooks-off')];
+}
+
 // 6. wire-<host> and allow-enterworktree
 const HOST_FILE = { claude: claudeSettingsPath, codex: codexHooksPath, zcode: zcodeConfigPath };
 
@@ -328,6 +351,7 @@ export async function doctor({ home = os.homedir(), harnessHome, hosts, now, pro
   guard('host', () => { const r = checkHost(hh); host = r.host; return r.lines; });
   guard('registry', () => checkRegistry(hh, host));
   guard('repo-unregistered', () => checkRepoRegistered(hh, host, cwd));
+  guard('hooks-off', () => checkHooksOff(hh, host));
   for (const name of ['claude', 'codex', 'zcode']) if (chosen[name]) guard(`wire-${name}`, () => checkWire(home, name, shim));
   if (chosen.codex) {
     guard('codex-agents', () => checkCodexAgents(home, hh));

@@ -22,7 +22,7 @@ import { bindingTaken, fieldParts, oneLine } from './bindings-plan.mjs';
 import { extractBindings } from './extract.mjs';
 import {
   carryTarget, commonHooksDir, gitRunHooksDir, guardCallLines, huskyRunsStub, hooksPathKind, HUSKY_DIR, isGuardCopy, isHarnessHookCommand,
-  LOCAL_STUBS, MANIFEST_PATH, pathRefs, runnableHooks, SETTINGS_FILES, shownPath, UPSTREAM_NOTES,
+  LOCAL_STUBS, mainHooksPath, MANIFEST_PATH, pathRefs, runnableHooks, SETTINGS_FILES, shownPath, UPSTREAM_NOTES,
 } from './files-plan.mjs';
 import { loadHistory } from './history.mjs';
 
@@ -426,7 +426,7 @@ function checkHooksPath(top, r, hooks = hooksOf(top)) {
   const v = hooks.value;
   const { kind } = hooks;
   if (kind.kind === 'githooks' && kind.relative === true) {
-    r('FAIL', `core.hooksPath is ${v}, a relative path: git reads it from the directory a command runs in, so a git command run inside .git runs no hook: git config core.hooksPath ${join(realpathSync(top), HOOKS_DIR)}`);
+    r('FAIL', `core.hooksPath is ${v}, a relative path: git reads it from the directory a command runs in, so a git command run inside .git runs no hook: git config core.hooksPath ${mainHooksPath(top)}`);
   } else if (kind.kind === 'githooks') r('OK', `core.hooksPath ${HOOKS_DIR}`);
   else if (kind.kind === 'unset') r('FAIL', `core.hooksPath is unset, not ${HOOKS_DIR}`);
   else if (kind.why) r('FAIL', kind.why);

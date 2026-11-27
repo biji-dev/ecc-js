@@ -104,18 +104,38 @@ test('hooks-path-override: reads of the config pass', () => {
 });
 
 test('hooks-path-override: the absolute forms of HOOKS_DIR pass, a relative one names the absolute form', () => {
-  const T = repo(), h = EXPECTED.HOOKS_DIR;
-  assert.equal(rule(`git config core.hooksPath "$(git rev-parse --show-toplevel)/${h}"`), null);
-  assert.equal(rule(`git config core.hooksPath "$(git rev-parse --show-toplevel)/${h}/"`), null);
+  const T = repo(), h = EXPECTED.HOOKS_DIR, common = '$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)';
+  assert.equal(rule(`git config core.hooksPath "${common}/${h}"`), null);
+  assert.equal(rule(`git config core.hooksPath "${common}/${h}/"`, { top: null }), null);
+  assert.equal(rule(`git config core.hooksPath "$(git rev-parse --show-toplevel)/${h}"`, { cwd: T, top: T }), null);
+  assert.equal(rule(`git config core.hooksPath "$(git rev-parse --show-toplevel)/${h}/"`, { cwd: T, top: T }), null);
   assert.equal(rule(`git config core.hooksPath ${T}/${h}`, { top: T }), null);
   assert.equal(rule(`git config core.hooksPath ${realpathSync(T)}/${h}`, { top: T }), null);
-  assert.equal(rule(`git config core.hooksPath ${T}/${h}`, { top: null }), 'hooks-path-override');
+  assert.equal(rule(`git config core.hooksPath ${T}/${h}`, { cwd: TMP, top: null }), 'hooks-path-override');
   assert.equal(rule(`git -C ${T} config core.hooksPath ${realpathSync(T)}/${h}`, { cwd: TMP, top: null }), null);
   assert.equal(rule(`git -C ${join(TMP, 'nowhere')} config core.hooksPath ${realpathSync(T)}/${h}`, { cwd: TMP, top: null }), 'hooks-path-override');
-  const relative = `a relative core.hooksPath is read from the directory each git command runs in, so git run inside .git runs no hook. Set it absolute: git config core.hooksPath "$(git rev-parse --show-toplevel)/${h}"`;
+  const relative = `a relative core.hooksPath is read from the directory each git command runs in, so git run inside .git runs no hook. Set it absolute: git config core.hooksPath "${common}/${h}"`;
   for (const v of [h, `./${h}`, `${h}/`]) {
     assert.deepEqual(check(`git config core.hooksPath ${v}`), h.startsWith('.husky/') ? null : { rule: 'hooks-path-override', reason: relative }, v);
   }
+});
+
+// DEC-81: the config is shared by every worktree, so a linked worktree's own path (or its show-toplevel) is refused:
+// git would run no hook anywhere once that worktree is gone. The main checkout's path passes from any of them.
+test('hooks-path-override: in a linked worktree only the main checkout\'s hooks directory passes, and the refusal names the common-dir form', () => {
+  const T = repo(), W = join(TMP, `wt-${repos}`), h = EXPECTED.HOOKS_DIR, common = '$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)';
+  assert.equal(run('git', ['-C', T, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init']).status, 0, 'commit');
+  assert.equal(run('git', ['-C', T, 'worktree', 'add', '-q', W]).status, 0, 'worktree add');
+  const write = `core.hooksPath may be set only to the main checkout's hooks directory, absolute and in the repository's own config: git config core.hooksPath "${common}/${h}". Leave it alone otherwise.`;
+  for (const v of [`"$(git rev-parse --show-toplevel)/${h}"`, `${W}/${h}`, `${realpathSync(W)}/${h}`]) {
+    assert.deepEqual(check(`git config core.hooksPath ${v}`, { cwd: W, top: W }), { rule: 'hooks-path-override', reason: write }, v);
+    assert.equal(rule(`git -C ${W} config core.hooksPath ${v}`, { cwd: TMP, top: null }), 'hooks-path-override', `-C: ${v}`);
+  }
+  for (const v of [`"${common}/${h}"`, `${T}/${h}`, `${realpathSync(T)}/${h}/`]) {
+    assert.equal(rule(`git config core.hooksPath ${v}`, { cwd: W, top: W }), null, v);
+    assert.equal(rule(`git -C ${W} config core.hooksPath ${v}`, { cwd: TMP, top: null }), null, `-C: ${v}`);
+  }
+  assert.equal(rule(`git config core.hooksPath ${T}/${h}`, { cwd: join(T, '.git'), top: null }), 'hooks-path-override', 'no work tree: no checkout to name');
 });
 
 test('landing-override: the owner form is an owner hit, also in a chain or a pipe', () => {

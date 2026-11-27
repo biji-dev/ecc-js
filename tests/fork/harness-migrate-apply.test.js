@@ -335,7 +335,7 @@ test('apply: core.hooksPath .husky blocks; a plan not ready blocks', async () =>
   const before = walk(top);
   const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
   // DEC-39: a hooks dir that is neither .githooks nor husky's .husky/_ blocks, naming the fix
-  assert.deepStrictEqual([r.code, r.lines], [1, ["MIGRATE BLOCKED core.hooksPath is .husky, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to .githooks, then run harness migrate again"]]);
+  assert.deepStrictEqual([r.code, r.lines], [1, [`MIGRATE BLOCKED core.hooksPath is .husky, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to ${path.join(top, '.githooks')}, then run harness migrate again`]]);
   const n = await applyMigration({ top, harnessHome: home, project: 'fixture', plan: { ...plan, ready: false }, now: NOW, writeStubs: fakeStubs });
   assert.strictEqual(n.code, 1);
   assert.match(n.lines[0], /^MIGRATE BLOCKED the plan is not ready/);

@@ -1004,7 +1004,7 @@ function buildReport() {
     // git must run its hooks from there
     const { installed, mergeGuarded, refGuarded } = v14 ? { installed: v14.hooksWired, mergeGuarded: true, refGuarded: true } : guardHooks();
     if (!installed && v14) {
-      haz('guard-missing', 'registry exists but git runs no hook from .githooks, where the v14 git stubs are: set core.hooksPath to "$(git rev-parse --show-toplevel)/.githooks"');
+      haz('guard-missing', 'registry exists but git runs no hook from .githooks, where the v14 git stubs are: set core.hooksPath to "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/.githooks"');
     } else if (!installed) {
       const snippet = DOCS.some(f => {
         const t = read(f) || '';
@@ -1024,7 +1024,7 @@ function buildReport() {
       // uses $GIT_DIR/hooks (lefthook's place), which it always finds
       const hooksPath = isRepoTop() ? gitOut(['config', '--local', '--get', 'core.hooksPath']) : null;
       if (hooksPath && !hooksPath.startsWith('/') && !hooksPath.startsWith('~/')) {
-        haz('hooks-path-relative', `core.hooksPath is relative (${hooksPath}); git run from inside .git, or with --git-dir or GIT_DIR from another directory, finds no hook, so a mainline move skips the guard: set it to "$(git rev-parse --show-toplevel)/${hooksPath}"`);
+        haz('hooks-path-relative', `core.hooksPath is relative (${hooksPath}); git run from inside .git, or with --git-dir or GIT_DIR from another directory, finds no hook, so a mainline move skips the guard: set it to "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/${hooksPath}"`);
       } else if (hooksPath) {
         const dir = hooksPath.startsWith('~/') ? path.join(os.homedir(), hooksPath.slice(2)) : hooksPath;
         let found = false;

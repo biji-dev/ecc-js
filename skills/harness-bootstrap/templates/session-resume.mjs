@@ -14,7 +14,8 @@
 // unit in a linked worktree with `cd`.
 //   startup, resume, clear  -> context only: nothing starts until the owner asks
 // The registry and the state files are the record; a compaction summary is not (harness-bootstrap's
-// reference/context.md). Reads files and runs `git rev-parse`, `git show`, `git rev-list`, `git log` and
+// reference/context.md). A start whose core.hooksPath names no directory says so first (DEC-81), with the fix.
+// Reads files and runs `git rev-parse`, `git config --get`, `git show`, `git rev-list`, `git log` and
 // `git merge-base` only: writes only its own tmp state file (harness-seen-<session>.json), never blocks,
 // never starts work, and says nothing when anything fails, or when no row is held or parked but on a
 // compaction, which points a queue run at its next unit.
@@ -24,9 +25,9 @@
 // The standing grant comes from AGENTS.md's merge block, read here from the main checkout: it is written
 // once, so it survives a compaction and needs no kickoff; a unit's state-file Grant: line only narrows it.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { b } from './scripts/lib/bindings.mjs';
 
@@ -286,7 +287,7 @@ const elsewhereLine = (row) => `HELD ELSEWHERE ${[row.unit, row.step && `step ${
  * already (`in <checkout> (the unit's): do not re-enter`). Anywhere else, or with no `checkout`, every held
  * row is the session's.
  */
-export function resumeText(source, rows, root, grant = null, { checkout } = {}) {
+export function resumeText(source, rows, root, grant = null, { checkout, max = MAX_BYTES } = {}) {
   if (!rows.length && source !== 'compact') return null;
   const first = `[session-resume] ${source}: the harness's resume point, read from the registry and the state files (newer than any summary).`;
   const standing = grant?.grant ?? null;
@@ -306,7 +307,24 @@ export function resumeText(source, rows, root, grant = null, { checkout } = {}) 
     if (located) last = mine.length === 0 ? CLOSING.elsewhere : mine.length === 1 ? CLOSING.one(clip(mine[0].unit)) : CLOSING.several;
     else last = mine.length > 1 ? CLOSING.several : mine.length ? CLOSING.compact : rows.length ? CLOSING.parkedOnly : CLOSING.none;
   }
-  return capped(first, body, last);
+  return capped(first, body, last, max);
+}
+
+/**
+ * DEC-81: the SessionStart line when core.hooksPath names no directory (a worktree it pointed at is gone, or
+ * husky's directory was never made): git then runs no hook, so nothing guards a commit or a merge. Unset is
+ * git's own hooks directory: null. A relative value is read from `dir`'s top, as git reads it.
+ */
+export function hooksOffLine(dir, root) {
+  let v;
+  try {
+    v = gitOut(dir, ['config', '--type=path', '--get', 'core.hooksPath']);
+    if (!v || statSync(isAbsolute(v) ? v : resolve(gitOut(dir, ['rev-parse', '--show-toplevel']), v), { throwIfNoEntry: false })?.isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  const fix = /(^|\/)\.husky\/_\/?$/.test(v) ? 'run husky (the prepare script) to recreate it' : `git config core.hooksPath "${join(root, '.githooks')}"`;
+  return `[session-resume] hooks off: core.hooksPath ${clip(v)} names no directory, so git runs no hook and nothing guards a commit or a merge: ${fix}`;
 }
 
 /** The main checkout, as the commit guard finds it: the parent of git's common dir when that is a .git, else the top level. */
@@ -457,10 +475,18 @@ export async function main(raw) {
         // a resume note comes first
       }
     }
-    const rows = registryRows(readFileSync(join(root, REGISTRY), 'utf8'));
-    const checkout = realpathSync(gitOut(dir, ['rev-parse', '--show-toplevel']));
-    const text = resumeText(SOURCES.includes(input.source) ? input.source : 'startup', rows, root, readGrant(root), { checkout });
-    if (text) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } }));
+    const off = hooksOffLine(dir, root);
+    let text = null;
+    try {
+      const rows = registryRows(readFileSync(join(root, REGISTRY), 'utf8'));
+      const checkout = realpathSync(gitOut(dir, ['rev-parse', '--show-toplevel']));
+      const max = off ? MAX_BYTES - Buffer.byteLength(off) - 1 : MAX_BYTES;
+      text = resumeText(SOURCES.includes(input.source) ? input.source : 'startup', rows, root, readGrant(root), { checkout, max });
+    } catch {
+      // no registry: the hooks line alone
+    }
+    const out = off && text ? `${off}\n${text}` : off || text;
+    if (out) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: out } }));
   } catch {
     // No registry, not a checkout, or anything else: a resume note must never break a session's start.
   }

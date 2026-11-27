@@ -347,7 +347,31 @@ test('planFiles: core.hooksPath names the hooks dir; a guard run through $(dirna
   assert.deepStrictEqual(plan.heldRows, [], 'no registry, no rows');
   assert.deepStrictEqual(plan.gitignore, { file: '.gitignore', hasDaily: true });
   // DEC-39: apply takes only .githooks or husky's .husky/_, so the plan blocks another hooks dir, naming the fix
-  assert.deepStrictEqual(plan.blocked, ["core.hooksPath is hooks, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to .githooks, then run harness migrate again"]);
+  assert.deepStrictEqual(plan.blocked, [`core.hooksPath is hooks, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to ${path.join(top, '.githooks')}, then run harness migrate again`]);
+});
+
+test('planFiles (DEC-81): a package.json script that sets core.hooksPath from --show-toplevel without the main-worktree test blocks, naming the common-dir form', async () => {
+  const { planFiles, COMMON_FORM, MAIN_GUARD } = await load('files-plan.mjs');
+  const top = tmpDir('pkg-hp');
+  git(top, ['init', '-q', '-b', 'main']);
+  const guard = '[ "$(git rev-parse --path-format=absolute --git-dir 2>/dev/null)" = "$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ] || exit 0';
+  put(top, 'package.json', `${JSON.stringify({ scripts: {
+    prepare: 'git config core.hooksPath "$(git rev-parse --show-toplevel)/.githooks" || true',
+    postinstall: 'husky && git config core.hooksPath "$(git rev-parse --show-toplevel)/.husky/_" && echo done',
+    guarded: `${guard}; husky && git config core.hooksPath "$(git rev-parse --show-toplevel)/.husky/_"`,
+    common: `git config core.hooksPath "${'$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)'}/.githooks" || true`,
+    dirname: 'git config core.hooksPath "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.githooks"',
+    other: 'git rev-parse --show-toplevel',
+  } }, null, 2)}\n`);
+  const why = (name, dir) => `package.json script ${name} sets core.hooksPath from git rev-parse --show-toplevel, so run in a linked worktree it points every checkout's hooks at that worktree, and once the worktree is gone git runs no hook at all: write git config core.hooksPath "${COMMON_FORM}/${dir}", or begin the script with ${MAIN_GUARD}, then run harness migrate again`;
+  const manifest = { schema: 1, entries: [] };
+  assert.deepStrictEqual(planFiles({ top, manifest, history: null }).blocked, [why('postinstall', '.husky/_'), why('prepare', '.githooks')]);
+  assert.strictEqual(COMMON_FORM, '$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)');
+  // no scripts, or a package.json that does not parse (another check names that): no block of this kind
+  put(top, 'package.json', '{ "name": "x" }\n');
+  assert.deepStrictEqual(planFiles({ top, manifest, history: null }).blocked, []);
+  put(top, 'package.json', '{ not json');
+  assert.ok(!planFiles({ top, manifest, history: null }).blocked.some((b) => b.startsWith('package.json script')));
 });
 
 test('planFiles (DEC-39): core.hooksPath at the own .githooks, absolute or relative, is no block; outside the repository blocks naming the fix', async () => {
@@ -361,10 +385,15 @@ test('planFiles (DEC-39): core.hooksPath at the own .githooks, absolute or relat
     const plan = planFiles({ top, manifest, history: null });
     assert.deepStrictEqual([plan.hooksPath, plan.blocked, plan.ownHooks.map((h) => [h.path, h.movesTo])], [v, [], [['.githooks/pre-commit', '.githooks/pre-commit.local']]], v);
   }
+  const hooks = path.join(top, '.githooks');
   const out = path.join(tmpDir('hp-out'), 'hooks');
   git(top, ['config', 'core.hooksPath', out]);
   assert.deepStrictEqual(planFiles({ top, manifest, history: null }).blocked, [
-    `core.hooksPath is outside the repository: ${out}: copy the hooks this repository needs into .githooks and set core.hooksPath to .githooks, then run harness migrate again`,
+    `core.hooksPath is outside the repository and names no directory: ${out}: git runs no hook at all, so nothing is guarded: set core.hooksPath to ${hooks}, then run harness migrate again`,
+  ]);
+  fs.mkdirSync(out);
+  assert.deepStrictEqual(planFiles({ top, manifest, history: null }).blocked, [
+    `core.hooksPath is outside the repository: ${out}: copy the hooks this repository needs into ${hooks} and set core.hooksPath to ${hooks}, then run harness migrate again`,
   ]);
 });
 
@@ -396,8 +425,8 @@ test('tildePath (DEC-41, F-38): ~ and ~/ are HOME, ~<user> is that user\'s home 
   assert.strictEqual(tildePath('rel/x'), 'rel/x');
   // resolved before the outside test: a ~<user> path outside the repository names the value as written
   const top = tmpDir('tilde-user');
-  const v = `~${me.username}/hooks`;
-  assert.deepStrictEqual(hooksPathKind(top, v).why, `core.hooksPath is outside the repository: ${v}: copy the hooks this repository needs into .githooks and set core.hooksPath to .githooks, then run harness migrate again`);
+  const v = `~${me.username}`, hooks = path.join(top, '.githooks');
+  assert.deepStrictEqual(hooksPathKind(top, v).why, `core.hooksPath is outside the repository: ${v}: copy the hooks this repository needs into ${hooks} and set core.hooksPath to ${hooks}, then run harness migrate again`);
   assert.strictEqual(hooksPathKind(top, '~no-such-user-zz9/hooks').kind, 'outside');
 });
 
@@ -432,6 +461,10 @@ test('planFiles (DEC-39): a linked worktree blocks first, naming its main checko
   assert.deepStrictEqual(snapshot(wt), before, 'planFiles wrote nothing');
   assert.deepStrictEqual(plan.blocked, [`a linked worktree of ${top}: run harness migrate in that checkout; this worktree takes the migration when it merges trunk`]);
   assert.deepStrictEqual([plan.provided, plan.kept, plan.ownHooks], [[], [], []]);
+  // DEC-81: a fix text names the main checkout's .githooks, never the worktree's: the config is shared
+  const { hooksPathKind, mainHooksPath } = await load('files-plan.mjs');
+  assert.deepStrictEqual([mainHooksPath(wt), mainHooksPath(top)], [path.join(top, '.githooks'), path.join(top, '.githooks')]);
+  assert.ok(hooksPathKind(wt, 'hooks').why.endsWith(`set core.hooksPath to ${path.join(top, '.githooks')}, then run harness migrate again`), hooksPathKind(wt, 'hooks').why);
   // the main checkout itself: its absolute own .githooks is no block
   assert.deepStrictEqual(planFiles({ top, manifest: { schema: 1, entries: [] }, history: null }).blocked, []);
 });
@@ -498,7 +531,7 @@ test('planFiles (DEC-39, DEC-41): husky keeps core.hooksPath; the documented gua
   // husky's .husky/_ without its runner is no husky: another hooks dir, blocked
   fs.rmSync(path.join(top, '.husky/_/h'));
   assert.deepStrictEqual(planFiles({ top, manifest, history: null }).blocked, [
-    `core.hooksPath is ${path.join(top, '.husky/_')}, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to .githooks, then run harness migrate again`,
+    `core.hooksPath is ${path.join(top, '.husky/_')}, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to ${path.join(top, '.githooks')}, then run harness migrate again`,
   ]);
 });
 

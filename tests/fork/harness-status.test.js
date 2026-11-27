@@ -1233,7 +1233,7 @@ test('4. hooks-path-relative: a complete .githooks install with a relative core.
   const rep = report(repo);
   assert.deepStrictEqual(hooksPathIds(rep), ['hooks-path-relative'], ids(rep).join());
   assert.strictEqual(rep.hazards.find(h => h.id === 'hooks-path-relative').detail,
-    'core.hooksPath is relative (.githooks); git run from inside .git, or with --git-dir or GIT_DIR from another directory, finds no hook, so a mainline move skips the guard: set it to "$(git rev-parse --show-toplevel)/.githooks"');
+    'core.hooksPath is relative (.githooks); git run from inside .git, or with --git-dir or GIT_DIR from another directory, finds no hook, so a mainline move skips the guard: set it to "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/.githooks"');
   git(repo, ['config', 'core.hooksPath', path.join(repo, '.githooks')]);
   assert.deepStrictEqual(hooksPathIds(report(repo)), [], 'the absolute path');
   git(repo, ['config', 'core.hooksPath', '.githooks']);

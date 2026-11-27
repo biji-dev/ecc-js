@@ -1312,25 +1312,33 @@ export function tildePath(p) {
  * an absolute path, which git reads from the directory a command runs in; 'husky'
  * (husky's `<top>/.husky/_`, with its runner `h`: kept, the hooks are `.husky/<name>`); 'inside' (another
  * directory of the repository) or 'outside' (any other place). For the last two `why` is the block, naming
- * the fix; `dir` is the directory whose files git runs as hooks, from top (null when none is read).
+ * the fix with the main checkout's absolute .githooks (DEC-81: core.hooksPath is shared by every worktree);
+ * `dir` is the directory whose files git runs as hooks, from top (null when none is read).
  */
 export function hooksPathKind(top, value) {
   if (value === null || value === undefined || value === '') return { kind: 'unset', dir: null, why: null };
   const v = String(value);
-  const outside = {
+  const hooks = mainHooksPath(top);
+  const outside = (gone) => ({
     kind: 'outside',
     dir: null,
-    why: `core.hooksPath is outside the repository: ${v}: copy the hooks this repository needs into ${GITHOOKS} and set core.hooksPath to ${GITHOOKS}, then run harness migrate again`,
-  };
+    why: gone
+      ? `core.hooksPath is outside the repository and names no directory: ${v}: git runs no hook at all, so nothing is guarded: set core.hooksPath to ${hooks}, then run harness migrate again`
+      : `core.hooksPath is outside the repository: ${v}: copy the hooks this repository needs into ${hooks} and set core.hooksPath to ${hooks}, then run harness migrate again`,
+  });
   const p = tildePath(v);
-  if (p === null) return outside;
+  if (p === null) return outside(false);
   const resolved = realish(isAbsolute(p) ? p : join(top, p));
   const rel = toPosix(relative(realish(top), resolved));
   if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {
     // a linked worktree reads the shared config: its main checkout's absolute .githooks is what apply writes
     const main = linkedWorktreeMain(top);
     if (main !== null && resolved === join(main, GITHOOKS)) return { kind: 'githooks', dir: GITHOOKS, why: null, relative: false };
-    return outside;
+    let dirThere = false;
+    try {
+      dirThere = statSync(resolved).isDirectory();
+    } catch { /* no such directory */ }
+    return outside(!dirThere);
   }
   if (rel === GITHOOKS) return { kind: 'githooks', dir: GITHOOKS, why: null, relative: !isAbsolute(p) };
   const runner = lstatOf(join(top, HUSKY_DIR, '_', 'h'));
@@ -1338,8 +1346,43 @@ export function hooksPathKind(top, value) {
   return {
     kind: 'inside',
     dir: rel === '' ? null : rel,
-    why: `core.hooksPath is ${v}, not ${GITHOOKS} or husky's ${HUSKY_DIR}/_: move its hooks to ${GITHOOKS}, set core.hooksPath to ${GITHOOKS}, then run harness migrate again`,
+    why: `core.hooksPath is ${v}, not ${GITHOOKS} or husky's ${HUSKY_DIR}/_: move its hooks to ${GITHOOKS}, set core.hooksPath to ${hooks}, then run harness migrate again`,
   };
+}
+
+/** DEC-81: the main checkout's absolute .githooks for the repository at `top`: the one core.hooksPath every worktree shares. */
+export function mainHooksPath(top) {
+  return join(linkedWorktreeMain(top) ?? realish(top), GITHOOKS);
+}
+
+// DEC-81: a script that sets core.hooksPath from the checkout's top, and the main-worktree test that makes it safe
+const FROM_TOP = /core\.hookspath\s+["']?\$\(git rev-parse --show-toplevel\)\/?([^"'\s;&|)]*)/i;
+const MAIN_ONLY = /--git-dir\b[\s\S]*--git-common-dir\b|--git-common-dir\b[\s\S]*--git-dir\b/;
+export const COMMON_FORM = '$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)';
+export const MAIN_GUARD = '[ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ] || exit 0';
+
+/**
+ * DEC-81: a block per package.json script that writes core.hooksPath from `git rev-parse --show-toplevel`
+ * without the main-worktree test. A package manager runs it in every checkout (prepare runs on each
+ * install), and in a linked worktree it points the shared config at that worktree: once the worktree is
+ * gone git runs no hook at all. [] when package.json is absent or not JSON (another check reports that).
+ */
+export function packageHooksPathBlocks(top) {
+  let scripts;
+  try {
+    scripts = JSON.parse(readText(join(top, 'package.json')) ?? 'null')?.scripts;
+  } catch {
+    return [];
+  }
+  if (!scripts || typeof scripts !== 'object') return [];
+  const out = [];
+  for (const [name, cmd] of Object.entries(scripts)) {
+    const m = typeof cmd === 'string' ? FROM_TOP.exec(cmd) : null;
+    if (!m || MAIN_ONLY.test(cmd)) continue;
+    const dir = m[1].replace(/\/+$/, '') || GITHOOKS;
+    out.push(`package.json script ${name} sets core.hooksPath from git rev-parse --show-toplevel, so run in a linked worktree it points every checkout's hooks at that worktree, and once the worktree is gone git runs no hook at all: write git config core.hooksPath "${COMMON_FORM}/${dir}", or begin the script with ${MAIN_GUARD}, then run harness migrate again`);
+  }
+  return out;
 }
 
 /** DEC-39 (b): the main checkout of a linked worktree at `top` (its `.git` file names a git dir with a commondir), or null. */
@@ -1685,6 +1728,7 @@ export function planFiles({
   const hooksPath = gitHooksPath(top);
   const hp = hooksPathKind(top, hooksPath);
   if (hp.why) blocked.push(hp.why);
+  blocked.push(...packageHooksPathBlocks(top));
   let hooksDir = hp.kind === 'unset' || hp.kind === 'githooks' ? GITHOOKS : hp.dir;
   if (hooksDir !== null) {
     const st = lstatOf(join(top, hooksDir));

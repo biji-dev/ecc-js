@@ -223,7 +223,7 @@ test('check: core.hooksPath unset, relative or elsewhere blocks; absolute passes
   git(top, ['config', '--unset', 'core.hooksPath']);
   blockedOn(await check(top), 'core.hooksPath is unset, not .githooks');
   git(top, ['config', 'core.hooksPath', '.husky']);
-  blockedOn(await check(top), "core.hooksPath is .husky, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to .githooks, then run harness migrate again");
+  blockedOn(await check(top), `core.hooksPath is .husky, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to ${absHooks}, then run harness migrate again`);
   // a relative own .githooks: git run inside .git reads it from there and runs no hook
   for (const v of ['.githooks', '.githooks/', './.githooks']) {
     git(top, ['config', 'core.hooksPath', v]);
@@ -238,7 +238,11 @@ test('check: core.hooksPath unset, relative or elsewhere blocks; absolute passes
   }
   const out = tmpDir('hooks-outside');
   git(top, ['config', 'core.hooksPath', out]);
-  blockedOn(await check(top), `core.hooksPath is outside the repository: ${out}: copy the hooks this repository needs into .githooks and set core.hooksPath to .githooks, then run harness migrate again`);
+  blockedOn(await check(top), `core.hooksPath is outside the repository: ${out}: copy the hooks this repository needs into ${absHooks} and set core.hooksPath to ${absHooks}, then run harness migrate again`);
+  // DEC-81: a directory that is gone runs no hook at all, and there is nothing to copy
+  const gone = path.join(out, 'gone');
+  git(top, ['config', 'core.hooksPath', gone]);
+  blockedOn(await check(top), `core.hooksPath is outside the repository and names no directory: ${gone}: git runs no hook at all, so nothing is guarded: set core.hooksPath to ${absHooks}, then run harness migrate again`);
 });
 
 test("check: a linked worktree of a checked repository reads its main checkout's absolute .githooks as OK", async () => {

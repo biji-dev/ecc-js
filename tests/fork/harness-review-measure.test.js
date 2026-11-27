@@ -230,6 +230,9 @@ const noFile = () => null;
     const wt = new Map([['/w/shop-wt', 'feat/SHOP-7-y'], ['/w/shop', 'main'], ['/w/shop-h', 'harness/guard-z']]);
     const inWt = m.unitsOfSessions([session('W', { cwd: '/w/shop-wt/src', turns }), session('H', { cwd: '/w/shop-h', turns }), session('X', { cwd: '/w/shop-wtx', turns })], { worktreeBranches: wt });
     assert.deepStrictEqual([[...inWt.get('W')], [...inWt.get('H')], [...inWt.get('X')]], [['SHOP-7'], ['harness/guard-z'], []]);
+    // idPattern '' is change mode's "no id matching": no branch gives an id unit, never the default pattern's
+    const noIds = m.unitsOfSessions([session('W', { cwd: '/w/shop-wt/src', turns }), session('H', { cwd: '/w/shop-h', turns })], { worktreeBranches: wt, idPattern: '' });
+    assert.deepStrictEqual([[...noIds.get('W')], [...noIds.get('H')]], [[], ['harness/guard-z']]);
 
     const r = m.measure({ top: '/nowhere/shop', sessions: [a, b, sub], sinceMs: S, untilMs: U, git: noGit, readFile: noFile, env: {} });
     assert.strictEqual(r.groups.harness.usd, 8);

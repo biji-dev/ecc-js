@@ -87,8 +87,9 @@ function config(cfg) {
   return out;
 }
 
-/** A pattern binding as a RegExp without g or y; the default when it does not compile. */
+/** A pattern binding as a RegExp without g or y; null for '' (change mode: no id matching, DEC-79); the default when it does not compile. */
 function idRegExp(p) {
+  if (p === '') return null;
   try {
     if (p instanceof RegExp) return new RegExp(p.source, p.flags.replace(/[gy]/g, ''));
     if (typeof p === 'string' && p) return new RegExp(p);
@@ -157,11 +158,11 @@ export function prorate(session, { sinceMs, untilMs } = {}) {
   return a >= lo && a < hi ? 1 : 0;
 }
 
-/** A worktree branch's unit: `harness/<rest>` as itself, else the first id-pattern match; null when none. */
+/** A worktree branch's unit: `harness/<rest>` as itself, else the first id-pattern match; null when none or no pattern. */
 function branchUnit(branch, idRx) {
   if (typeof branch !== 'string' || !branch) return null;
   if (branch.startsWith('harness/')) return branch;
-  const m = idRx.exec(branch);
+  const m = idRx ? idRx.exec(branch) : null;
   return m ? m[0] : null;
 }
 
@@ -534,7 +535,7 @@ function claimToMerge({ idRx, claim, unknown }, mine) {
   for (const l of mine) {
     if (!l.merge) continue;
     const branch = mergedBranch(l.subject);
-    const m = (branch !== null ? idRx.exec(branch) : null) ?? idRx.exec(String(l.subject ?? ''));
+    const m = idRx ? (branch !== null ? idRx.exec(branch) : null) ?? idRx.exec(String(l.subject ?? '')) : null;
     const at = m ? claim(m[0]) : null;
     const h = at === null ? -1 : (l.t - at) / HOUR;
     if (h >= 0) hours.push(h);

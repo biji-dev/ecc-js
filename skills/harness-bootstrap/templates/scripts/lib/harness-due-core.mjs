@@ -65,11 +65,11 @@ export const REPORTS = b('harness-due-core', 'REPORTS', {
   retro: null,
   hygiene: 'docs/harness/reports/hygiene-<date>.md',
 });
-// [B] The phase a row id belongs to: a RegExp whose first group is the phase, or a function
-// id -> phase | null. The function form is for a phase that is not a prefix of the id (a table
-// bound here, for instance). An id the RegExp does not match, or the function gives null,
-// belongs to no phase (P2-16 -> P2, EP-27.04 -> EP-27; T-DATA-037 and CR-021 -> none).
-export const PHASE_OF = /^([A-Za-z]+-?\d+)[-.]\w/;
+// [B] The phase a row id belongs to: a RegExp whose first group is the phase; null, no phases; or
+// {match: RegExp, phase: 'P-$1'}, the phase written from the match's groups, for a phase that is not a
+// prefix of the id (DEC-80; a function id -> phase | null is the same in code). An id the pattern does
+// not match belongs to no phase (P2-16 -> P2, EP-27.04 -> EP-27; T-DATA-037 and CR-021 -> none).
+export const PHASE_OF = b('harness-due-core', 'PHASE_OF', /^([A-Za-z]+-?\d+)[-.]\w/);
 // [B] A recurring report is due this many days after the newest one, or once this many units
 // have landed since it (null: by days only). The log moves them.
 export const CADENCE = b('harness-due-core', 'CADENCE', {
@@ -167,14 +167,28 @@ export function parseArgs(argv) {
   return a;
 }
 
-/** The phase a row id belongs to (a RegExp's first group, or a function's result), or null. */
-export function phaseOf(id, pattern = PHASE_OF) {
+/** A PHASE_OF as a RegExp or a function: null gives no phase, {match, phase} writes phase from the groups ($1-$9). */
+function phaseForm(pattern) {
+  if (pattern === null) return () => null;
+  if (pattern && typeof pattern === 'object' && pattern.match instanceof RegExp && typeof pattern.phase === 'string') {
+    const { match, phase } = pattern;
+    return (id) => {
+      const m = match.exec(id);
+      return m ? phase.replace(/\$([1-9])/g, (_, n) => m[n] ?? '') : null;
+    };
+  }
+  return pattern;
+}
+
+/** The phase a row id belongs to (a RegExp's first group, a function's result, or a {match, phase}'s), or null. */
+export function phaseOf(id, given = PHASE_OF) {
   const trimmed = String(id ?? '').trim();
+  const pattern = phaseForm(given);
   if (typeof pattern === 'function') {
     const phase = pattern(trimmed);
     return typeof phase === 'string' && phase !== '' ? phase : null;
   }
-  return pattern.exec(trimmed)?.[1] ?? null;
+  return pattern instanceof RegExp ? pattern.exec(trimmed)?.[1] ?? null : null;
 }
 
 /** A report template -> its directory, its placeholder and a file-name pattern whose group is the placeholder's value. */
@@ -202,8 +216,9 @@ export function matchReports(template, names) {
  * row and no mainline merge names the phase yet -- and the phase has no report. A phase already
  * under way without one is named, never blocked: a stop mid-phase fixes nothing.
  */
-export function preflightDue({ claim, reports = [], logIds = [], merges = [], template = REPORTS.preflight, pattern = PHASE_OF, command = COMMANDS.preflight }) {
+export function preflightDue({ claim, reports = [], logIds = [], merges = [], template = REPORTS.preflight, pattern: given = PHASE_OF, command = COMMANDS.preflight }) {
   if (claim === null || template === null) return null;
+  const pattern = phaseForm(given);
   const phase = phaseOf(claim, pattern);
   if (phase === null) return null;
   const want = path.posix.basename(template).replace('<phase>', phase).toLowerCase();

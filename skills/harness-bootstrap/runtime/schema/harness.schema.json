@@ -13,7 +13,7 @@
     "runtime": { "$ref": "#/$defs/name", "description": "The runtime version this repository runs: current, or a <skillVersion>-<sha8> name." },
     "mainline": { "$ref": "#/$defs/name", "description": "The mainline branch (MAIN, MAINLINE)." },
     "registry": { "$ref": "#/$defs/name", "description": "The registry file, relative to the repository top (REGISTRY)." },
-    "idPattern": { "$ref": "#/$defs/name", "description": "A RegExp source every task id matches whole (ID_PATTERN)." },
+    "idPattern": { "type": "string", "description": "A RegExp source every task id matches whole (ID_PATTERN); empty: no id matching (change mode)." },
     "gates": {
       "type": "array",
       "items": {
@@ -21,7 +21,7 @@
         "additionalProperties": false,
         "required": ["name", "mode", "cmd"],
         "properties": {
-          "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9_-]*$" },
           "mode": { "enum": ["always", "full", "paths"] },
           "cmd": { "type": "string", "minLength": 1 },
           "counted": { "$ref": "#/$defs/regex", "description": "The line a counted gate's run must print." }

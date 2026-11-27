@@ -204,7 +204,8 @@ call it; never maintain the same sequence in three skill files.
   `harness gates` and `harness tests time` give them back, to the product code they
   start, and a harness check never does); a
   `git config` write of `core.hooksPath` (setting it to the project's `[B]`
-  `HOOKS_DIR`, to `<top>/<HOOKS_DIR>` or to
+  `HOOKS_DIR`, to the main checkout's `<top>/<HOOKS_DIR>`, to
+  `"$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/<HOOKS_DIR>"`, or in the main checkout to
   `"$(git rev-parse --show-toplevel)/<HOOKS_DIR>"` stays allowed), a force-push or delete of the mainline,
   (`landing-override`) a line that sets `HARNESS_LANDING` in any form but the owner
   key, or a git line that names it other than to read it, its refusal naming the

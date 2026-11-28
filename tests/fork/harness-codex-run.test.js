@@ -18,7 +18,7 @@ const SNAPSHOT_TEST_REL = path.join('lib', 'snapshot-tree.test.mjs');
 const SNAPSHOT_REL = path.join('lib', 'snapshot-tree.mjs');
 
 // The number of tests in the shipped suite. Adding or removing a test changes this on purpose.
-const EXPECTED_TESTS = 75;
+const EXPECTED_TESTS = 77;
 // The number of tests in the shipped snapshot-tree suite (the ledger rows' tree and branch).
 const EXPECTED_SNAPSHOT_TESTS = 18;
 
@@ -185,8 +185,8 @@ test('mutant: the rule resolver run on the PATH node instead of the wrapper\'s o
   fs.cpSync(SCRIPTS, copy, { recursive: true });
   const wrapperPath = path.join(copy, WRAPPER_REL);
   const before = fs.readFileSync(wrapperPath, 'utf8');
-  const needle = 'execFileSync(process.execPath, [RULES_RESOLVER';
-  const mutated = before.replace(needle, "execFileSync('node', [RULES_RESOLVER");
+  const needle = 'execFileSync(process.execPath, [rulesResolver(cwd)';
+  const mutated = before.split(needle).join("execFileSync('node', [rulesResolver(cwd)");
   assert.notStrictEqual(mutated, before, 'the mutation did not apply');
   fs.writeFileSync(wrapperPath, mutated);
   const res = runSuite(copy, cleanup);

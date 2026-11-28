@@ -15,6 +15,15 @@
  * count to a floor (`--min`) kept in the gate's binding. No summary is a FAIL: a filter that
  * matched nothing and a script that is not there print none.
  *
+ * SKIPS UNDER A CEILING. `--max-skipped <n>` (default 0) lets the skipped count reach `<n>`, for a
+ * suite that skips by design (a test bound to one runtime, a service that is not configured). Like
+ * `--min`, it is measured from a full run and ratcheted: `--min` goes up, `--max-skipped` comes down;
+ * a run under the ceiling says so. It moves the skipped counter alone: every other bad counter,
+ * problem, unknown word and the floor fail as before, so a skip never offsets a failure, and a
+ * turbo workspace that only skipped still fails for passing nothing. Every kind that reads skips as
+ * one counter takes it (vitest, pytest, bun, playwright, turbo-vitest); the node kind takes only 0,
+ * since a skipped suite there is a marker line, uncounted (`describe.skip` reports `# skipped 0`).
+ *
  * WHAT EACH KIND READS, from the stream its runner writes the summary to (`SUMMARY_STREAM`: stdout,
  * bun's stderr). A summary on the other stream alone is not seen, and the run fails closed with "no
  * summary line". Every kind but node is read after CSI escape sequences
@@ -22,7 +31,12 @@
  * sequence never runs across a line. The node kind's TAP is read as printed: the TAP reporter
  * writes no colour, and a test title holding `ESC [` would otherwise swallow the ` # SKIP` after it.
  * - vitest: the whole line `Tests  <n> <word> | … (<total>)`, anchored at both ends; its parts
- *   must add up to `<total>`. An `Errors  <n> error(s)` line after it counts as errors.
+ *   must add up to `<total>`. An `Errors  <n> error(s)` line after it counts as errors. The
+ *   `Test Files  <n> <word> | … (<total>)` line nearest above it is read too: a file that skipped
+ *   or is todo there (`filesSkipped`) fails the run unless `--max-skipped` is above 0, since a
+ *   `describe.skip` with an empty body adds nothing to `Tests` and shows only there (one install's
+ *   own check, 2026-11). A failed file is the command's exit and its failed tests; an unknown word
+ *   there is a problem. A run with no such line reads as before.
  * - node: the TAP reporter (the binding passes `--test-reporter=tap`). The summary is the
  *   top-level `# <word> <n>` lines after the last top-level `1..N` plan line; `tests`, `pass`,
  *   `fail`, `cancelled`, `skipped` and `todo` must each be there, and `tests` must equal pass +
@@ -46,6 +60,19 @@
  * - bun: the block of ` <n> pass`, ` <n> skip`, ` <n> todo`, ` <n> filtered out`, ` <n> fail`
  *   lines (with its `expect() calls` and `snapshots` lines) that ends at `Ran <n> tests across
  *   <m> files. […]`; pass + skip + todo + fail must equal the Ran count.
+ * - turbo-vitest: turbo 2's stream output over many workspaces, each running vitest. Turbo names
+ *   the task once (a bullet, then `Running <task> in <n> packages`) and ends with
+ *   ` Tasks:    <ok> successful, <total> total` and `Cached:    <c> cached, <total> total`; between
+ *   them every line a task prints carries its `<package>:<task>: ` prefix. Each workspace that ran
+ *   the named task is read as its own vitest output, by the vitest rules above: it must hold exactly
+ *   one summary with at least one pass, and its cache status line must say it executed
+ *   (`cache bypass, force executing` or `cache miss, executing`). A workspace that printed no summary (`--passWithNoTests` over no
+ *   file), a cache hit, a `Cached` count above zero, a task count that is not the number of
+ *   prefixes seen, or a second turbo run fails the run. Counters are summed across workspaces, and
+ *   each workspace's bad counter is also named; its skips are listed (`skippedBy`), and the verdict
+ *   names each workspace with its count. Without the task line or the Tasks line there is no
+ *   summary. Its failing tests are not named, nor is its retry narrowed or its run timed: turbo
+ *   runs each workspace's own script, whose files run-counted cannot see.
  * - playwright (the list, line or dot reporter): `  <n> passed (<time>)` with the `  <n> failed`,
  *   `  <n> interrupted`, `  <n> flaky`, `  <n> skipped` and `  <n> did not run` lines above it,
  *   and `  <n> error(s) was/were not a part of any test`. A flaky test passed only on a retry,
@@ -68,10 +95,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const EXIT = { ok: 0, failed: 1, usage: 2 };
-export const KINDS = ['vitest', 'node', 'pytest', 'bun', 'playwright'];
+export const KINDS = ['vitest', 'node', 'pytest', 'bun', 'playwright', 'turbo-vitest'];
 
 /** Where each runner writes its summary (bun 1.3 writes its results to stderr, its version line alone to stdout). */
-export const SUMMARY_STREAM = { vitest: 'stdout', node: 'stdout', pytest: 'stdout', bun: 'stderr', playwright: 'stdout' };
+export const SUMMARY_STREAM = { vitest: 'stdout', node: 'stdout', pytest: 'stdout', bun: 'stderr', playwright: 'stdout', 'turbo-vitest': 'stdout' };
 
 /** Counters that fail the run when above zero (`passed` is held to `--min` instead). */
 export const BAD_COUNTERS = [
@@ -92,17 +119,21 @@ export const BAD_COUNTERS = [
 /** node --test options that drop tests without counting them: a usage error in a node command. */
 export const NODE_FILTER_FLAGS = ['--test-name-pattern', '--test-skip-pattern', '--test-only', '--test-shard'];
 
-const FLAGS = { '--kind': 'kind', '--min': 'min' };
+const FLAGS = { '--kind': 'kind', '--min': 'min', '--max-skipped': 'maxSkipped' };
 const USAGE_ERROR = (msg) => Object.assign(new Error(msg), { usage: true });
 
-/** `--kind <k> --min <n> -- <cmd> [args…]` -> `{ kind, min, cmd, args }`. Throws on a usage error (`err.usage`). */
+/**
+ * `--kind <k> --min <n> [--max-skipped <s>] -- <cmd> [args…]` -> `{ kind, min, cmd, args }`, with
+ * `maxSkipped` only when `--max-skipped` is given (the verdict's default is 0). Throws on a usage
+ * error (`err.usage`).
+ */
 export function parseArgs(argv) {
   const sep = argv.indexOf('--');
   if (sep === -1) throw USAGE_ERROR('missing `--` before the command');
   const opts = argv.slice(0, sep);
   const command = argv.slice(sep + 1);
   if (command.length === 0 || command[0] === '') throw USAGE_ERROR('no command after `--`');
-  const a = { kind: null, min: null };
+  const a = { kind: null, min: null, maxSkipped: null };
   for (let i = 0; i < opts.length; i += 2) {
     const flag = opts[i];
     const value = opts[i + 1];
@@ -114,11 +145,14 @@ export function parseArgs(argv) {
   }
   if (!KINDS.includes(a.kind)) throw USAGE_ERROR(`--kind must be one of: ${KINDS.join(', ')}`);
   if (a.min === null || !/^[1-9][0-9]*$/.test(a.min)) throw USAGE_ERROR("--min must be an integer of 1 or more: the gate's floor, today's count");
+  if (a.maxSkipped !== null && !/^(?:0|[1-9][0-9]*)$/.test(a.maxSkipped)) throw USAGE_ERROR("--max-skipped must be an integer of 0 or more: the gate's ceiling, today's count");
   if (a.kind === 'node') {
+    if (Number(a.maxSkipped) > 0) throw USAGE_ERROR('--max-skipped above 0 does not apply to the node kind: a skipped suite is a marker line there, not a counted skip');
     const dropped = command.find((w) => NODE_FILTER_FLAGS.some((f) => w === f || w.startsWith(`${f}=`)));
     if (dropped !== undefined) throw USAGE_ERROR(`${dropped} in a node command drops tests without counting them`);
   }
-  return { ...a, min: Number(a.min), cmd: command[0], args: command.slice(1) };
+  const { maxSkipped, ...rest } = a;
+  return { ...rest, min: Number(a.min), ...(maxSkipped === null ? {} : { maxSkipped: Number(maxSkipped) }), cmd: command[0], args: command.slice(1) };
 }
 
 /** The reason the wrapper must not run when `env.NODE_OPTIONS` names a `--test…` flag (any kind: a node child inherits it), or null. */
@@ -163,6 +197,21 @@ function oneHit(ls, re, kind, trim) {
 const VITEST_LINE = /^\s*Tests\s{2,}(\d+ [a-z]+(?: \| \d+ [a-z]+)*) \((\d+)\)\s*$/;
 const VITEST_WORDS = { passed: 'passed', failed: 'failed', skipped: 'skipped', todo: 'todo' };
 const VITEST_ERRORS = /^\s*Errors\s{2,}(\d+) errors?\b/;
+const VITEST_FILES_LINE = /^\s*Test Files\s{2,}(\d+ [a-z]+(?: \| \d+ [a-z]+)*) \(\d+\)\s*$/;
+
+/** The `Test Files` line nearest above the Tests line: its skipped and todo files, and its unknown words. */
+function vitestFiles(above) {
+  const line = above.findLast((l) => VITEST_FILES_LINE.test(l));
+  if (line === undefined) return { skipped: 0, problems: [] };
+  let skipped = 0;
+  const problems = [];
+  for (const part of VITEST_FILES_LINE.exec(line)[1].split(' | ')) {
+    const [n, word] = part.split(' ');
+    if (word === 'skipped' || word === 'todo') skipped += Number(n);
+    else if (word !== 'passed' && word !== 'failed') problems.push(`unknown word on the Test Files line: "${part}" in "${line.trim()}"`);
+  }
+  return { skipped, problems };
+}
 
 // pytest: `1 passed, 1 skipped, 1 xfailed in 0.01s`, bare (-q) or between `=` rules, any order.
 const PYTEST_LINE = /^=*\s*(\d+ [a-z]+(?:, \d+ [a-z]+)*) in \d+(?:\.\d+)?s(?: \(\d+:\d{2}:\d{2}\))?\s*=*$/;
@@ -326,7 +375,64 @@ function parsePlaywright(text) {
   return counts;
 }
 
-/** The summary of `kind` in `text` as counters (`passed`, the bad counters, `unknown`, `problems`, `markers` for node), or null when there is none. */
+// turbo 2 stream output (`ui: tui` falls back to it when stdout is no terminal). The bullet (U+2022)
+// is built so no non-ASCII character is in the pattern. A package name holds no `:` or space; a task
+// name holds no space and may hold `:` (`test:bun`), so the prefix ends at the first `: ` after it.
+const TURBO_RUNNING = new RegExp(`^\\s*${String.fromCodePoint(0x2022)} Running (\\S+) in \\d+ packages?$`);
+const TURBO_PREFIXED = /^([^\s:]+):(\S+?):(?: (.*))?$/;
+const TURBO_TASKS = /^\s*Tasks:\s+(\d+) successful, (\d+) total$/;
+const TURBO_CACHED = /^\s*Cached:\s+(\d+) cached, (\d+) total$/;
+const TURBO_EXECUTED = /^cache (?:bypass, force executing|miss, executing) [0-9a-f]+$/;
+
+function parseTurboVitest(text) {
+  const ls = lines(text);
+  const running = ls.map((l) => TURBO_RUNNING.exec(l)).filter(Boolean);
+  const tasks = ls.map((l) => TURBO_TASKS.exec(l)).filter(Boolean);
+  if (running.length === 0 || tasks.length === 0) return null;
+  const counts = { passed: 0, unknown: [], problems: [] };
+  const runs = Math.max(running.length, tasks.length);
+  if (runs > 1) counts.problems.push(`${runs} turbo runs in the output (one expected)`);
+  const task = running.at(-1)[1];
+  const groups = new Map();
+  for (const l of ls) {
+    const m = TURBO_PREFIXED.exec(l);
+    if (!m) continue;
+    const key = `${m[1]}:${m[2]}`;
+    if (!groups.has(key)) groups.set(key, { pkg: m[1], task: m[2], lines: [] });
+    groups.get(key).lines.push(m[3] ?? '');
+  }
+  const total = Number(tasks.at(-1)[2]);
+  if (groups.size !== total) counts.problems.push(`turbo ran ${total} tasks, but ${groups.size} printed output`);
+  const cached = ls.map((l) => TURBO_CACHED.exec(l)).filter(Boolean).at(-1);
+  if (!cached) counts.problems.push("turbo's Cached line is missing: a cached task cannot be ruled out");
+  else if (Number(cached[1]) > 0) counts.problems.push(`turbo's cache answered ${cached[1]} of ${cached[2]} tasks: run it with --force`);
+  const counted = [...groups.values()].filter((g) => g.task === task);
+  if (counted.length === 0) counts.problems.push(`no workspace printed output for ${task}`);
+  for (const g of counted) {
+    const status = g.lines.find((l) => l.startsWith('cache '));
+    if (!status || !TURBO_EXECUTED.test(status)) counts.problems.push(`${g.pkg}: turbo did not execute ${task} (${status ?? 'no cache status line'})`);
+    const s = parseSummary('vitest', g.lines.join('\n'));
+    if (!s) {
+      counts.problems.push(`${g.pkg}: no vitest summary line for ${task}: nothing ran in this workspace`);
+      continue;
+    }
+    for (const p of s.problems) counts.problems.push(`${g.pkg}: ${p}`);
+    for (const u of s.unknown) counts.unknown.push(`${g.pkg}: ${u}`);
+    for (const c of BAD_COUNTERS) {
+      if (!(s[c] > 0)) continue;
+      counts[c] = (counts[c] ?? 0) + s[c];
+      // A skip is held to --max-skipped by the verdict, which names each workspace from this list.
+      if (c === 'skipped') (counts.skippedBy ??= []).push([g.pkg, s[c]]);
+      else counts.problems.push(`${g.pkg}: ${s[c]} ${c}`);
+    }
+    if (s.filesSkipped > 0) counts.filesSkipped = (counts.filesSkipped ?? 0) + s.filesSkipped;
+    if (s.passed === 0) counts.problems.push(`${g.pkg}: 0 passed`);
+    counts.passed += s.passed;
+  }
+  return counts;
+}
+
+/** The summary of `kind` in `text` as counters (`passed`, the bad counters, `unknown`, `problems`, `markers` for node, `skippedBy` for turbo-vitest, `filesSkipped` for the vitest kinds), or null when there is none. */
 export function parseSummary(kind, text) {
   if (kind === 'vitest') {
     const ls = lines(text);
@@ -334,7 +440,9 @@ export function parseSummary(kind, text) {
     if (!hit) return null;
     const parts = hit[1].split(' | ');
     const counts = countParts(parts, VITEST_WORDS);
-    counts.problems.push(...problems);
+    const files = vitestFiles(ls.slice(0, hit.index));
+    counts.problems.push(...problems, ...files.problems);
+    if (files.skipped > 0) counts.filesSkipped = files.skipped;
     const sum = parts.reduce((t, p) => t + Number(p.trim().split(' ')[0]), 0);
     if (sum !== Number(hit[2])) counts.problems.push(`the vitest parts add up to ${sum}, not the total (${hit[2]})`);
     const errors = ls.slice(hit.index + 1).map((l) => VITEST_ERRORS.exec(l)).find(Boolean);
@@ -351,16 +459,49 @@ export function parseSummary(kind, text) {
   if (kind === 'node') return parseNode(text);
   if (kind === 'bun') return parseBun(text);
   if (kind === 'playwright') return parsePlaywright(text);
+  if (kind === 'turbo-vitest') return parseTurboVitest(text);
   throw new Error(`unknown kind: ${kind}`);
+}
+
+/** `: <workspace> <n>, …` from a turbo-vitest summary's `skippedBy`, or '' for a single-runner kind. */
+function skippedByText(summary) {
+  const by = summary.skippedBy ?? [];
+  return by.length ? `: ${by.map(([pkg, n]) => `${pkg} ${n}`).join(', ')}` : '';
+}
+
+/** A reason for each bad counter over its limit (0 for every counter but skipped, whose limit is `maxSkipped`), and for a skipped vitest file under a limit of 0. */
+function counterReasons(summary, maxSkipped) {
+  const reasons = [];
+  for (const c of BAD_COUNTERS) {
+    const limit = c === 'skipped' ? maxSkipped : 0;
+    const n = summary[c] ?? 0;
+    if (n <= limit) continue;
+    const must = limit === 0 ? 'must be 0' : `must be ${limit} or fewer: --max-skipped`;
+    reasons.push(`${n} ${c} (${must})${c === 'skipped' ? skippedByText(summary) : ''}`);
+  }
+  if ((summary.filesSkipped ?? 0) > 0 && maxSkipped === 0) reasons.push(`${summary.filesSkipped} test file(s) skipped or todo on the Test Files line (must be 0: a skipped file adds nothing to Tests; --max-skipped allows skips)`);
+  return reasons;
+}
+
+/** A pass's lines under a `--max-skipped` above 0: the skipped count, then the lower hint under the ceiling. */
+function skippedLines(summary, maxSkipped) {
+  if (maxSkipped <= 0) return [];
+  const skipped = summary.skipped ?? 0;
+  const lines = [`run-counted: ${skipped} skipped (max ${maxSkipped})${skippedByText(summary)}`];
+  if (skipped < maxSkipped) lines.push(`run-counted: ${maxSkipped} → ${skipped}: lower --max-skipped on the gate's line`);
+  return lines;
 }
 
 /**
  * The run's verdict: `{ ok, lines }`, printed in order. On success the last line is exactly
- * `COUNTED <kind> <passed> passed (min <n>)`; a count above the floor adds the raise hint above it.
- * On failure every reason gets its own line, and no line starts with `COUNTED`. `interrupted` is
- * the signal this process received and forwarded to the command: the run fails whatever it printed.
+ * `COUNTED <kind> <passed> passed (min <n>)`; a count above the floor adds the raise hint above it,
+ * and a `--max-skipped` above 0 adds the skipped count (each workspace named) and, under the
+ * ceiling, the lower hint. On failure every reason gets its own line, and no line starts with
+ * `COUNTED`. `maxSkipped` moves the skipped counter's limit alone; every other counter's is 0.
+ * `interrupted` is the signal this process received and forwarded to the command: the run fails
+ * whatever it printed.
  */
-export function verdict({ kind, min, exitCode, signal = null, spawnError = null, interrupted, summary }) {
+export function verdict({ kind, min, maxSkipped = 0, exitCode, signal = null, spawnError = null, interrupted, summary }) {
   const reasons = [];
   if (interrupted) reasons.push(`interrupted by ${interrupted} (forwarded to the command)`);
   if (spawnError) reasons.push(`the command did not start: ${spawnError}`);
@@ -370,7 +511,7 @@ export function verdict({ kind, min, exitCode, signal = null, spawnError = null,
   if (!summary) reasons.push(`no ${kind} summary line in the output: nothing ran, or it ran somewhere this gate does not read`);
   else {
     for (const p of summary.problems ?? []) reasons.push(p);
-    for (const c of BAD_COUNTERS) if ((summary[c] ?? 0) > 0) reasons.push(`${summary[c]} ${c} (must be 0)`);
+    reasons.push(...counterReasons(summary, maxSkipped));
     for (const u of summary.unknown) reasons.push(`unknown counter in the summary: "${u}"`);
     for (const m of summary.markers ?? []) reasons.push(`skip, todo or expected-failure marker in the output: "${m}"`);
     if (summary.passed < min) reasons.push(`${summary.passed} passed, below --min ${min}`);
@@ -378,6 +519,7 @@ export function verdict({ kind, min, exitCode, signal = null, spawnError = null,
   if (reasons.length) return { ok: false, lines: reasons.map((r) => `run-counted: FAIL ${r}`) };
   const out = [];
   if (summary.passed > min) out.push(`run-counted: ${min} → ${summary.passed}: raise --min on the gate's line`);
+  out.push(...skippedLines(summary, maxSkipped));
   out.push(`COUNTED ${kind} ${summary.passed} passed (min ${min})`);
   return { ok: true, lines: out };
 }
@@ -574,6 +716,7 @@ function idFile({ file, root }, cwd, top, getFiles, memo) {
  * - bun: each `(fail) <title> [<time>]` line, under the last `<file>:` line before it; reading stops
  *   at bun's closing `<n> tests failed:` list, which repeats them without their files.
  * - playwright: each line four spaces in under `  <n> failed`, `[<project>] › <file>:<l>:<c> › <title>`.
+ * - turbo-vitest: none, so a failing run ends with `FAILED ?` and no red of it is known.
  */
 export function failingTests(kind, text, { cwd = '.', top = null, files = null } = {}) {
   if (!KINDS.includes(kind)) throw new Error(`unknown kind: ${kind}`);
@@ -592,10 +735,10 @@ export function failingTests(kind, text, { cwd = '.', top = null, files = null }
  * The lines a failing run prints after its verdict: `run-counted: FAILED <id>` per failing test,
  * then `run-counted: FAILED ?` unless those tests are the run's whole failure -- it ran to its end
  * (no signal, interruption or spawn error), its summary has no problem, unknown counter, marker or
- * bad counter but `failed`, `failed` is the number of ids, every id names its file, and the passes
- * plus those tests reach `min`. Nothing for a passing run.
+ * bad counter but `failed` (skips up to `maxSkipped` are no failure), `failed` is the number of
+ * ids, every id names its file, and the passes plus those tests reach `min`. Nothing for a passing run.
  */
-export function failedLines({ ok, min, summary, ids, signal = null, spawnError = null, interrupted = null }) {
+export function failedLines({ ok, min, maxSkipped = 0, summary, ids, signal = null, spawnError = null, interrupted = null }) {
   if (ok) return [];
   const whole =
     !interrupted &&
@@ -605,7 +748,8 @@ export function failedLines({ ok, min, summary, ids, signal = null, spawnError =
     (summary.problems ?? []).length === 0 &&
     (summary.unknown ?? []).length === 0 &&
     (summary.markers ?? []).length === 0 &&
-    BAD_COUNTERS.every((c) => c === 'failed' || (summary[c] ?? 0) === 0) &&
+    BAD_COUNTERS.every((c) => c === 'failed' || (summary[c] ?? 0) <= (c === 'skipped' ? maxSkipped : 0)) &&
+    ((summary.filesSkipped ?? 0) === 0 || maxSkipped > 0) &&
     (summary.failed ?? 0) > 0 &&
     summary.failed === ids.length &&
     ids.every((id) => !id.startsWith('? :: ')) &&
@@ -625,9 +769,12 @@ export function failedLines({ ok, min, summary, ids, signal = null, spawnError =
  * without `=`) may take the next word as its value, the requested files too when it stands last, and
  * a value flag with nothing after it would take the first requested file: such an argv is not
  * narrowed, wherever the flag stands; nor is a vitest or playwright argv with `--shard` or `--shard=`
- * (`--shard drops tests without counting them`). Every refusal has its why, and the whole command runs.
+ * (`--shard drops tests without counting them`). A turbo-vitest command is never narrowed (TURBO_WHY).
+ * Every refusal has its why, and the whole command runs.
  */
 export const NOT_RUNNER = "not the runner's own argv";
+/** turbo-vitest: turbo runs a script in each workspace, and run-counted sees none of their test files. */
+export const TURBO_WHY = "turbo runs each workspace's own script, whose test files run-counted cannot see";
 
 /** Per kind: the flags that take the next word as their value, and the flags known to take none. */
 const RUNNER_FLAGS = {
@@ -731,6 +878,7 @@ function filesProblem(files) {
 
 /** narrowArgv with its reason: `{ argv }`, or `{ why }` when the argv cannot be narrowed. */
 export function explainNarrow(kind, argv, files) {
+  if (kind === 'turbo-vitest') return { why: TURBO_WHY };
   if (!Object.hasOwn(RUNNER_FLAGS, kind)) return { why: `unknown kind ${kind}` };
   const shape = runnerShape(kind, argv);
   if (shape.why) return shape;
@@ -755,7 +903,8 @@ export function narrowArgv(kind, argv, files) {
 
 /**
  * TIMING (v14, `harness tests time`). The runner's own argv with a JUnit reporter writing to
- * `outFile`, as `{ argv, env }`; null for an argv that is not the runner's own (NOT_RUNNER). The
+ * `outFile`, as `{ argv, env }`; null for an argv that is not the runner's own (NOT_RUNNER) and for
+ * a kind with no entry here (turbo-vitest, whose workspaces' runners it cannot reach). The
  * reporter flags the argv had are dropped first (a value given as the next word with them), so the
  * JUnit one is the only reporter: node `--test-reporter*`, vitest `--reporter*` and `--outputFile*`,
  * bun `--reporter*`, pytest `--junitxml*`, playwright `--reporter*` (its file goes in the env).

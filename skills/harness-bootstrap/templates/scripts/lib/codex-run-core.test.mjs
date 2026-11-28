@@ -1173,6 +1173,53 @@ test('--rules-for appends the resolver-selected rule files to the prompt', () =>
   assert.ok(added < Buffer.byteLength(rule) + 400, `added ${added} bytes`);
 });
 
+// Under harness v14 the wrapper lives in the runtime (<runtime>/templates/scripts) and runs for a
+// repository elsewhere: the resolver and the rule files are the repository's, and it runs there.
+function dryRunFrom(runtime, repo, extra) {
+  return spawnSync(
+    process.execPath,
+    [path.join(runtime, 'scripts/codex-run.mjs'), 'adversarial', '--prompt', 'task.md', '--out', 'v.md', '--dry-run', ...extra],
+    { encoding: 'utf8', cwd: repo, env: cleanEnv() },
+  );
+}
+
+function runtimeRepo({ resolver } = {}) {
+  const repo = tmpDir('codex-run-rules-repo-');
+  fs.writeFileSync(path.join(repo, 'task.md'), 'the task');
+  fs.writeFileSync(path.join(repo, 'repo-marker'), '');
+  fs.mkdirSync(path.join(repo, 'rules'));
+  fs.writeFileSync(path.join(repo, 'rules/area.md'), '# Rule\nAlways validate input at the boundary.\n');
+  if (resolver !== undefined) {
+    fs.mkdirSync(path.join(repo, 'scripts'));
+    fs.writeFileSync(path.join(repo, 'scripts/check-agent-docs.mjs'), resolver);
+  }
+  return repo;
+}
+
+// Prints rules/area.md only when run in the repository (the marker is there, never in the runtime).
+const IN_REPO = "import fs from 'node:fs';\nif (!fs.existsSync('repo-marker')) process.exit(9);\nconsole.log('rules/area.md');\n";
+
+test('--rules-for from a runtime copy: the repository\'s own resolver runs, in the repository', () => {
+  const runtime = wrapperFixture({ resolver: 'process.exit(7);\n' });
+  const repo = runtimeRepo({ resolver: IN_REPO });
+  const without = JSON.parse(dryRunFrom(runtime, repo, []).stdout);
+  const withRules = dryRunFrom(runtime, repo, ['--rules-for', 'src/a.ts']);
+  assert.equal(withRules.status, EXIT.ok, withRules.stderr);
+  assert.ok(JSON.parse(withRules.stdout).promptBytes - without.promptBytes >= Buffer.byteLength('# Rule\nAlways validate input at the boundary.\n'));
+});
+
+test('--rules-for from a runtime copy with no resolver in the repository: the runtime\'s runs, in the repository', () => {
+  const runtime = wrapperFixture({ resolver: IN_REPO });
+  const repo = runtimeRepo();
+  const without = JSON.parse(dryRunFrom(runtime, repo, []).stdout);
+  const withRules = dryRunFrom(runtime, repo, ['--rules-for', 'src/a.ts']);
+  assert.equal(withRules.status, EXIT.ok, withRules.stderr);
+  assert.ok(JSON.parse(withRules.stdout).promptBytes - without.promptBytes >= Buffer.byteLength('# Rule\nAlways validate input at the boundary.\n'));
+  const none = dryRunFrom(wrapperFixture(), repo, ['--rules-for', 'src/a.ts']);
+  assert.equal(none.status, EXIT.usage);
+  assert.match(none.stderr, /--rules-for needs the rule resolver scripts\/check-agent-docs\.mjs \(not found in /);
+});
+
 test('--rules-for with a resolver that selects nothing leaves the prompt unchanged', () => {
   const repo = wrapperFixture({ resolver: '' });
   const without = JSON.parse(dryRunInFixture(repo, []).stdout);

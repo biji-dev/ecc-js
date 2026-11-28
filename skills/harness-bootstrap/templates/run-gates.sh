@@ -238,7 +238,8 @@
 #   [B] The key covers tracked, staged, unstaged and untracked-not-ignored files; ignored
 #   inputs (node_modules, .env, build output) and refs are NOT in it unless KEY_EXTRA names
 #   them. KEY_EXTRA is a shell command whose stdout is hashed into the key (env
-#   RUN_GATES_KEY_EXTRA overrides, empty = nothing), e.g.
+#   RUN_GATES_KEY_EXTRA overrides, empty = nothing); one that exits non-zero names no inputs, so
+#   that run neither reads a record nor writes one, e.g.
 #     KEY_EXTRA='cat pnpm-lock.yaml node_modules/.modules.yaml 2>/dev/null; git rev-parse origin/main; node --version; pnpm --version'
 #   It runs under `bash -c` with no stdin, so write it in single quotes (double quotes inside);
 #   its output is hashed, never stored.
@@ -1037,6 +1038,7 @@ trap 'on_signal 143' TERM
 # then the records of the FULL run it would be without LIGHT_PATHS (try_reuse reads them first);
 # else FULL_REC_DIR is empty. Called again after a lock wait (the mode may have changed).
 FULL_REC_DIR=""
+KEY_EXTRA_RC=0
 compute_variant() {
   local extra="" rest
   compute_paths
@@ -1046,7 +1048,13 @@ compute_variant() {
   elif [ "$SNAPSHOT" -eq 1 ]; then
     MODE_ID=snapshot
   fi
-  if [ -n "$KEY_EXTRA_CMD" ]; then extra=$(bash -c "$KEY_EXTRA_CMD" 2>/dev/null </dev/null); fi
+  KEY_EXTRA_RC=0
+  if [ -n "$KEY_EXTRA_CMD" ]; then extra=$(bash -c "$KEY_EXTRA_CMD" 2>/dev/null </dev/null) || KEY_EXTRA_RC=$?; fi
+  if [ "$KEY_EXTRA_RC" -ne 0 ]; then
+    # its partial output says nothing about the inputs it names: no record answers this run
+    VARIANT="" REC_DIR="" FULL_REC_DIR=""
+    return 0
+  fi
   rest="$(hash_str "$GATES_SIG")|$(hash_str "$extra")|$(hash_str "${NODE_OPTIONS:-}")"
   FULL_REC_DIR=""
   if [ "$LIGHT" -eq 1 ]; then
@@ -1081,6 +1089,7 @@ if [ -n "$CACHE_DIR" ] && git rev-parse --verify --quiet HEAD >/dev/null 2>&1; t
     i=$((i + 1))
   done
   compute_variant
+  [ "$KEY_EXTRA_RC" -eq 0 ] || echo "run-gates: no cache this run: KEY_EXTRA exited $KEY_EXTRA_RC" >&2
   TOP_H=$(hash_str "$TOP")
   MODE_H=$(hash_str "$MODE_ID")
   if [ -n "$VARIANT" ] && [ -n "$TOP_H" ] && [ -n "$MODE_H" ]; then
@@ -1847,7 +1856,9 @@ if [ "$failed" -eq 0 ] && [ "$known" -eq 0 ] && [ "$CACHE_ON" -eq 1 ] && [ -n "$
   START_KEY=$KEY
   START_VARIANT=$VARIANT
   compute_variant
-  if ! compute_key || [ "$KEY" != "$START_KEY" ] || [ "$VARIANT" != "$START_VARIANT" ]; then
+  if [ "$KEY_EXTRA_RC" -ne 0 ]; then
+    echo "run-gates: NOT CACHED KEY_EXTRA exited $KEY_EXTRA_RC" >&2
+  elif ! compute_key || [ "$KEY" != "$START_KEY" ] || [ "$VARIANT" != "$START_VARIANT" ]; then
     echo "run-gates: NOT CACHED tree changed during the run" >&2
   else
     RECORD=1

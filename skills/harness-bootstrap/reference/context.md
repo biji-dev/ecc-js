@@ -343,7 +343,8 @@ matches an empty path (`.*`) exits 99.
 '<command>'` passes only when the command exits 0 **and** its output, colour codes
 stripped, matches the regex. The command is `scripts/run-counted.mjs`
 (`templates/scripts/run-counted.mjs`): it runs the test command, reads the runner's
-own summary (vitest, `node --test` with the TAP reporter, pytest, bun or Playwright)
+own summary (vitest, `node --test` with the TAP reporter, pytest, bun, Playwright, or
+`turbo-vitest`: turbo 2 running vitest in each workspace, every workspace counted)
 and prints `COUNTED <kind> <n> passed (min <m>)` only when nothing failed, was
 skipped, was left out by a filter or went unrun, and the passes reach the floor:
 
@@ -368,6 +369,17 @@ flag (2026-10-26).
 > that matched nothing exited 0. Another checked summaries against ratcheted floors
 > (86ede40); a third grepped its bun output for skips. run-counted is the first one's wrapper
 > with the other runners' summaries, each read from real output.
+
+`--max-skipped <s>` (default 0) lets the skipped counter reach `s`, today's count of
+known skips; every other counter stays at 0, and the node kind takes only 0. A pass
+under it prints `run-counted: <n> skipped (max <s>)`, each workspace's share for
+`turbo-vitest`, and a count below the ceiling prints the lower (`run-counted: 5 → 3:
+lower --max-skipped on the gate's line`). A `turbo-vitest` workspace with no summary
+or no pass fails, and so does a task turbo's cache answered (run it with `--force`);
+its failing tests are not named (`FAILED ?`), nor is its retry narrowed or its run
+timed. A vitest run (each `turbo-vitest` workspace too) whose `Test Files` line counts
+a skipped or todo file fails unless `--max-skipped` is above 0: a `describe.skip` with
+an empty body adds nothing to `Tests` and shows only there.
 
 `[M]` **A retry runs only the failing files when it can.** `RUN_COUNTED_ONLY=<file>`
 (top-relative test files, one per line) narrows a readable runner argv to those files

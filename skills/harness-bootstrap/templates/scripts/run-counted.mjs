@@ -3,10 +3,10 @@
 // scripts/run-gates.sh runs through. [M] mechanism (ships as-is): everything; the kinds and their
 // rules live in scripts/lib/run-counted-core.mjs. The floors are the gates' own: --min in each line.
 /**
- * Runs one test command and passes it only when the runner's own summary shows nothing failed,
- * skipped or left out, and at least `--min` passes.
+ * Runs one test command and passes it only when the runner's own summary shows nothing failed or
+ * left out, no more than `--max-skipped` skipped (default 0), and at least `--min` passes.
  *
- *   node scripts/run-counted.mjs --kind <vitest|node|pytest|bun|playwright> --min <n> -- <cmd> [args…]
+ *   node scripts/run-counted.mjs --kind <vitest|node|pytest|bun|playwright|turbo-vitest> --min <n> [--max-skipped <s>] -- <cmd> [args…]
  *
  * bound in run-gates.sh as, for example:
  *
@@ -16,7 +16,10 @@
  *    stops first (exit 1) when this process's `NODE_OPTIONS` names a `--test…` flag. On POSIX the
  *    command leads a process group of its own with stdin ignored: outside the terminal's
  *    foreground group a read of the tty would stop it, and a gate reads no input. A terminal
- *    Ctrl-C then reaches the command once, through this process, not twice.
+ *    Ctrl-C then reaches the command once, through this process, not twice. The command runs in
+ *    HARNESS_RUN_CWD when it is set (`harness run` starts this script at the top and names the
+ *    caller's directory, so a gate's `cd <dir> &&` before it still holds), else in this process's
+ *    cwd; the variable is not passed on.
  * 2. The stream its runner writes the summary to (stdout; bun's stderr) holds exactly one summary of
  *    `--kind`, which is read (the rules are in run-counted-core.mjs). A summary on the other stream
  *    alone is not read: the run fails closed.
@@ -34,12 +37,15 @@
  *    whole command runs` (an unreadable file: its error code), and the run is as without the variable.
  *    Narrowing needs the command to run at the top (RUN_GATES_TOP, when set).
  *
- * exit: 0 when the command exited 0 and its one summary has no failed, errors, skipped, todo,
- * flaky, interrupted, not-run, cancelled, filtered-out, deselected, xfailed or xpassed count, no
- * marker, no unknown counter, its totals add up, and passed >= --min; the last line is then exactly
- * `COUNTED <kind> <passed> passed (min <n>)`. 1 otherwise, one `run-counted: FAIL` line per reason.
- * 2 usage (`--min` missing, 0 or not an integer, an unknown kind, no command, a node command with
- * `--test-name-pattern`, `--test-skip-pattern`, `--test-only` or `--test-shard`). A SIGINT, SIGTERM
+ * exit: 0 when the command exited 0 and its one summary has no failed, errors, todo, flaky,
+ * interrupted, not-run, cancelled, filtered-out, deselected, xfailed or xpassed count, at most
+ * --max-skipped skipped, no marker, no unknown counter, its totals add up, and passed >= --min; the
+ * last line is then exactly `COUNTED <kind> <passed> passed (min <n>)`, with the skipped count
+ * (`run-counted: <s> skipped (max <m>)…`) above it when --max-skipped is above 0. 1 otherwise, one
+ * `run-counted: FAIL` line per reason; a skip over the ceiling names each turbo workspace that
+ * skipped, with its count. 2 usage (`--min` missing, 0 or not an integer, `--max-skipped` not an
+ * integer of 0 or more, or above 0 for the node kind, an unknown kind, no command, a node command
+ * with `--test-name-pattern`, `--test-skip-pattern`, `--test-only` or `--test-shard`). A SIGINT, SIGTERM
  * or SIGHUP sent to this process is forwarded to the command, which is still waited for; the run
  * then fails (`run-counted: FAIL interrupted by <SIG>`) and exits as a shell would report the
  * command: its own code when non-zero, else 128 + the number of the signal it died of (or of the
@@ -57,7 +63,7 @@ import { fileURLToPath } from 'node:url';
 import { EXIT, SUMMARY_STREAM, explainNarrow, failedLines, failingTests, nodeOptionsProblem, parseArgs, parseSummary, verdict } from './lib/run-counted-core.mjs';
 
 const USAGE =
-  'usage: node scripts/run-counted.mjs --kind <vitest|node|pytest|bun|playwright> --min <n> -- <cmd> [args...]';
+  'usage: node scripts/run-counted.mjs --kind <vitest|node|pytest|bun|playwright|turbo-vitest> --min <n> [--max-skipped <s>] -- <cmd> [args...]';
 
 function usage(msg) {
   process.stderr.write(`run-counted: ${msg}\n${USAGE}\n`);
@@ -80,7 +86,15 @@ function run(cmd, args) {
     let interrupted = null;
     let exited = null;
     let grace = null;
-    const child = spawn(cmd, args, { stdio: [GROUP ? 'ignore' : 'inherit', 'pipe', 'pipe'], detached: GROUP });
+    let child;
+    try {
+      child = spawn(cmd, args, { stdio: [GROUP ? 'ignore' : 'inherit', 'pipe', 'pipe'], detached: GROUP });
+    } catch (e) {
+      // node throws at once for some start errors (ENOTDIR: a path through a file) and emits the
+      // rest (ENOENT, EACCES) as 'error'; both are the verdict's "did not start". No handler is set yet.
+      resolve({ exitCode: null, signal: null, spawnError: e.message, stdout: '', stderr: '', interrupted: null });
+      return;
+    }
     const read = (code, signal) => ({ exitCode: code, signal, spawnError: null, stdout: Buffer.concat(out).toString(), stderr: Buffer.concat(err).toString() });
     const signalCommand = (sig) => {
       try {
@@ -151,6 +165,16 @@ async function main() {
   } catch (e) {
     return usage(e.message);
   }
+  const callerCwd = process.env.HARNESS_RUN_CWD;
+  delete process.env.HARNESS_RUN_CWD;
+  if (callerCwd) {
+    try {
+      process.chdir(callerCwd);
+    } catch (e) {
+      console.log(`run-counted: FAIL the caller's directory ${callerCwd} cannot be entered (${e.code ?? e.message}); the command was not run`);
+      return EXIT.failed;
+    }
+  }
   const envProblem = nodeOptionsProblem(process.env);
   if (envProblem) {
     console.log(`run-counted: FAIL ${envProblem}`);
@@ -169,6 +193,7 @@ async function main() {
   const v = verdict({
     kind: a.kind,
     min: a.min,
+    maxSkipped: a.maxSkipped,
     exitCode: res.exitCode,
     signal: res.signal,
     spawnError: res.spawnError,
@@ -180,7 +205,7 @@ async function main() {
   process.stdout.write('\n');
   for (const l of v.lines) console.log(l);
   const ids = v.ok || res.spawnError ? [] : failingTests(a.kind, `${res.stdout}\n${res.stderr}`, { cwd: process.cwd(), top, files: () => topFiles(top) });
-  for (const l of failedLines({ ok: v.ok, min: a.min, summary, ids, signal: res.signal, spawnError: res.spawnError, interrupted: res.interrupted })) console.log(l);
+  for (const l of failedLines({ ok: v.ok, min: a.min, maxSkipped: a.maxSkipped, summary, ids, signal: res.signal, spawnError: res.spawnError, interrupted: res.interrupted })) console.log(l);
   if (res.interrupted) return res.exitCode || 128 + os.constants.signals[res.signal ?? res.interrupted];
   return v.ok ? EXIT.ok : EXIT.failed;
 }

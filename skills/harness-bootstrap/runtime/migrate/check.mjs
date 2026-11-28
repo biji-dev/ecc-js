@@ -22,7 +22,7 @@ import { bindingTaken, fieldParts, oneLine } from './bindings-plan.mjs';
 import { extractBindings } from './extract.mjs';
 import {
   carryTarget, commonHooksDir, gitRunHooksDir, guardCallLines, huskyRunsStub, hooksPathKind, HUSKY_DIR, isGuardCopy, isHarnessHookCommand,
-  LOCAL_STUBS, mainHooksPath, MANIFEST_PATH, pathRefs, runnableHooks, SETTINGS_FILES, shownPath, UPSTREAM_NOTES,
+  LOCAL_STUBS, mainHooksPath, MANIFEST_PATH, missingNodeTests, pathRefs, runnableHooks, SETTINGS_FILES, shownPath, UPSTREAM_NOTES,
 } from './files-plan.mjs';
 import { templateTests } from './held.mjs';
 import { loadHistory } from './history.mjs';
@@ -616,8 +616,13 @@ function checkGateCalls(top, r, runtimeDir) {
       r('FAIL', `gate ${g.name} runs ${p}, a harness file that is gone`);
       n += 1;
     }
+    // DEC-95: a test a gate runs under node --test that is not in the tree fails the gate on every run
+    for (const p of missingNodeTests(g.cmd, top)) {
+      r('FAIL', `gate ${g.name} runs ${p} under node --test, which is not in the tree`);
+      n += 1;
+    }
   }
-  if (!n) r('OK', 'no gate runs a harness file that is gone');
+  if (!n) r('OK', 'no gate runs a harness file that is gone or a test that is not in the tree');
 }
 
 function checkPage(top, r) {

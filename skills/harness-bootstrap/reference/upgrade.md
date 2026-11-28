@@ -847,7 +847,13 @@ worktree takes the migration when it merges <mainline>`.
   <reason>`: each `[B]` value it carries (`MIGRATE bindings OK carry <module>.<NAME> ->
   <field>`), the copies it deletes and keeps (`MIGRATE files OK delete <n> keep <n>`),
   each project hook that moves, and each permission grant it rewrites or keeps
-  (`MIGRATE grants REWRITE|KEEP <file>:<line>`). Its last line before the end is
+  (`MIGRATE grants REWRITE|KEEP <file>:<line>`), and each held row (`MIGRATE registry
+  OK held <unit> <branch>`, a checklist line too): a held row that locks this checkout
+  refuses the migration commit (the scope check), so finish or park that unit first,
+  or ask the owner to drop it. A gate that runs a test under `node --test` that is not
+  in the tree is `MIGRATE gates FAIL <gate> runs <file> under node --test, which is
+  not in the tree` and blocks: a pre-step that deletes a test drops it from each gate
+  that runs it (recounting the gate's `--min`), or drops the gate. Its last line before the end is
   `MIGRATE register OK|ADD <project>|SKIP <why>`; a schema 1 registry is `MIGRATE
   register FAIL … run harness install`, then `MIGRATE BLOCKED register`.
 - **How a `[B]` value is read.** Migrate reads each old copy as text and never
@@ -905,7 +911,9 @@ worktree takes the migration when it merges <mainline>`.
 - **The size budget.** Migrate never trims `.agents/harness.json`. A file over 150
   lines pretty-printed is `MIGRATE bindings WARN <n> lines, over the 150-line budget:
   drop values that restate a default or that the project no longer uses`, plus a
-  checklist item, `trim .agents/harness.json: … ; largest: <name> <k> lines, …`. It
+  checklist item, `trim .agents/harness.json: … ; largest: <name> <k> lines, …`, which
+  drops a whole key only where it equals the default: never part of an object binding
+  (`b()` takes it whole, so a missing key is gone) and never a hand-bound name. It
   never blocks. Over 1000 lines, or a guard part over 50, is a validation error and
   blocks. `harness-status.js` reads 151 to 1000 lines as its `bindings-large`
   proposal, in the same words, and over 1000 as `bindings-invalid`.
@@ -1197,7 +1205,8 @@ the session's, in the same change:
   cite?, owner?}`, matched against each command of a chain after the built-in rules;
   keep only a rule with a real catch in this repository's transcripts and cite it.
   Leave out a rule for a push, force push, delete or rewind of the mainline, which the
-  git hooks now refuse; an empty list retires them all. An entry that does not compile
+  git hooks now refuse (a push that ships under `Push deploys: yes` too, `push-deploys`:
+  it goes only as the owner form); an empty list retires them all. An entry that does not compile
   is dropped at run time and logged as a `guard-error`.
 - **`.zcode/config.json`:** keep only the project's own entries, since the hooks are
   the host's.

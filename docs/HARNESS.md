@@ -1090,8 +1090,8 @@ runs `HARNESS_LANDING=owner git merge --no-ff <branch>`, alone on one line, and 
 turns it into a permission prompt, `Owner key: <reason> Approve to run it as the owner.` (since v14
 it runs no landing check and shows no verdict); the owner approves it with one key. It never prints
 a command for the owner to type. A push to mainline under `Push deploys: yes` is the owner's Ops
-step, asked in chat: since v14 no guard asks for a plain push, and the owner form also takes `git
-push`. In `bypassPermissions` or `dontAsk` mode, and on Codex, ZCode and Kimi, the guard refuses the
+step, asked in chat: `pre-push` refuses it (`push-deploys`, a bare `git push` too), and on the
+owner's yes it goes as the owner form, `HARNESS_LANDING=owner git push`, one owner key. In `bypassPermissions` or `dontAsk` mode, and on Codex, ZCode and Kimi, the guard refuses the
 owner form and the owner types `! <the command>`. Any other line that sets, reads into or clears
 `HARNESS_LANDING` is refused. Upgrading to v11 was the one landing typed by hand, since the guard that reads the line was
 still the older one ([§16](#16-distribution-and-rollout)). 30 owner-typed landing merges in three days were
@@ -1599,7 +1599,8 @@ background with `&`. Two hits are the owner's and asked: the owner form, and `re
 is refused, ending `` The owner runs it: `! <command>`. `` It fails open: any error of its own lets
 the command through, and it logs each ask, refusal and error to `$HARNESS_HOME/guard-log/`. The git
 side is the backstop: the landing check, a refused rewind or delete of the mainline, and the
-`pre-push` stub, which alone refuses a force push or delete of a protected branch. Those branches
+`pre-push` stub, which alone refuses a force push or delete of a protected branch, and any push to
+one when the pushed commit's merge block says `Push deploys: yes` (`push-deploys`). Those branches
 are `bindings.command-guard.MAINLINE` when bound, else the `mainline` field's names with `main` and
 `master`, the mainline always among them (migrate carries a v13 one-branch `MAINLINE` into the field,
 so v14 protects `main` and `master` beside it; to protect it alone, bind `bindings.command-guard.MAINLINE`);
@@ -1608,7 +1609,8 @@ the template guard had reached 2,256 lines and the installs' copies 31.5k; in 13
 made 5 real catches and 63 useful habit corrections, and `credential-read` made 97 refusals, none of
 them a real secret read (measured, 2026-11-25). v14 removed the 829-line parser, `credential-read`
 (the sandbox's `denyRead` covers secrets where it is tested), the push rules (`push-deploys`, the
-force-push and delete rules, `merge-ff-mainline`), the fail-closed machinery and every install's
+force-push and delete rules, `merge-ff-mainline`; the git hooks now refuse each, since they see
+the real target), the fail-closed machinery and every install's
 own guard code. Its limits are tests in this repository: the size and time budget, a template lint
 that fails an install that edits guard code, and a real transcript command behind each new rule.
 `harness guard matrix` runs `runtime/guard/matrix.json` with the default bindings, 76 rows: 26 command
@@ -1638,7 +1640,7 @@ script restores it if a tool in a worktree rewrote it. A session started in a un
 | Push | The grant (`push after merge`) | The same | The same | The owner: `push after merge` reaches only a merge the policy or grant made |
 
 Where a push deploys (`Push deploys: yes`), it is the owner's Ops step, whatever the tier, asked in chat;
-since v14 no guard turns it into a prompt.
+`pre-push` refuses it in any form but the owner form, which the command guard turns into one owner key.
 
 **Failure handling.** The generic guard fails open if it errors, and no rule refuses a plain `git
 push` of a branch that is not protected. This is a recorded choice with a cost ([§19](#verified-disagreements-in-the-skills)).

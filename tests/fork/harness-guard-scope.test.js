@@ -1510,6 +1510,49 @@ if (!hasGit) {
     assertAllowed(rtGit(dir, ['push', '-q', 'origin', 'v1'], hhAlpha));
   });
 
+  test('runtime git hooks (DEC-95): pre-push refuses a push that ships (the pushed commit\'s AGENTS.md merge block says Push deploys: yes), bare or named, to every protected branch; the owner form, other branches and Push deploys: no pass', () => {
+    const dir = rtRepo(hhAlpha);
+    rtBare(dir, hhAlpha);
+    const grant = (v) => ['# Agents', '', '<!-- harness:begin merge -->', 'Grant: merge when green', `Push deploys: ${v}`, '<!-- harness:end merge -->', ''].join('\n');
+    const land = (v) => {
+      rtOk(dir, ['switch', '-qC', 'unit'], hhAlpha);
+      fs.writeFileSync(path.join(dir, 'AGENTS.md'), grant(v));
+      rtOk(dir, ['add', 'AGENTS.md'], hhAlpha);
+      assertAllowed(rtGit(dir, ['commit', '-qm', `deploys ${v}`], hhAlpha));
+      rtOk(dir, ['switch', '-q', 'main'], hhAlpha);
+      rtOk(dir, ['merge', '-q', '--no-ff', '-m', `land deploys ${v}`, 'unit'], hhAlpha, RT_OWNER);
+    };
+    land('yes');
+    const before = rtLog(hhAlpha, dir).length;
+    rtRefused(rtGit(dir, ['push', '-q', 'origin', 'main'], hhAlpha), 'push-deploys',
+      /this push updates origin's main, and AGENTS\.md at [0-9a-f]{12} says a push deploys \(Push deploys: yes\): the deploy is the owner's Ops step/);
+    const e = rtLast(hhAlpha, dir, before);
+    assert.strictEqual(e.rule, 'push-deploys');
+    assert.strictEqual(e.cmd, 'pre-push origin');
+    rtOk(dir, ['branch', '-q', '--set-upstream-to=origin/main'], hhAlpha);
+    rtRefused(rtGit(dir, ['push', '-q'], hhAlpha), 'push-deploys', /origin's main/);
+    rtRefused(rtGit(dir, ['push', '-q', 'origin', 'main:master'], hhAlpha), 'push-deploys', /origin's master/);
+    assertAllowed(rtGit(dir, ['push', '-q', 'origin', 'unit'], hhAlpha));
+    assertAllowed(rtGit(dir, ['push', '-q', 'origin', 'main'], hhAlpha, RT_OWNER));
+    land('no');
+    assertAllowed(rtGit(dir, ['push', '-q', 'origin', 'main'], hhAlpha));
+  });
+
+  test('runtime git hooks (DEC-95): pushDeploys reads only the first Push deploys: line inside the merge block', () => {
+    rtSetup();
+    const got = JSON.parse(rtNode(`const pp = await import(${JSON.stringify(rtUrl('git-hooks/pre-push.mjs'))});
+      const B = '<!-- harness:begin merge -->', E = '<!-- harness:end merge -->';
+      process.stdout.write(JSON.stringify([
+        pp.pushDeploys([B, 'Push deploys: yes', E].join('\\n')),
+        pp.pushDeploys(['x', B, '  Push deploys: YES', E, ''].join('\\r\\n')),
+        pp.pushDeploys([B, 'Push deploys: no', 'Push deploys: yes', E].join('\\n')),
+        pp.pushDeploys(['Push deploys: yes', B, E].join('\\n')),
+        pp.pushDeploys([B, 'Push deploys: yes'].join('\\n')),
+        pp.pushDeploys(null),
+      ]));`));
+    assert.deepStrictEqual(got, [true, true, false, false, false, false]);
+  });
+
   test('runtime git hooks: pre-push names a URL remote without its userinfo, on stderr and in the guard log', () => {
     const dir = rtRepo(hhAlpha);
     const main = rtRev(dir, 'main');

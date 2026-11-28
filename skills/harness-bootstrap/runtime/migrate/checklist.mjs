@@ -57,7 +57,7 @@ export function checklist({ plan, top, snapshotDir, runtimeDir, accepted = [] } 
 
   // the project page (DEC-26)
   const page = readText(join(top, PAGE));
-  const content = `the plan file, the ids, the product rules and one pointer to ${RUNNER_REF}`;
+  const content = `the plan file, the ids, the product rules (with the names the lines below say to name on the page) and one pointer to ${RUNNER_REF}`;
   if (page === null) item(`page ${PAGE} missing: write it, at most ${PAGE_MAX_LINES} lines: ${content}`);
   else item(`page ${PAGE} ${lineCount(page)} lines: shrink it in place to at most ${PAGE_MAX_LINES} lines: ${content}`);
 
@@ -105,7 +105,11 @@ export function checklist({ plan, top, snapshotDir, runtimeDir, accepted = [] } 
   // DEC-78: never trimmed by migrate; the owner's session drops what restates a default or is unused
   for (const w of list(b.sizeWarnings)) {
     const big = list(b.largest).map(([n, k]) => `${n} ${k} lines`).join(', ');
-    item(`trim .agents/harness.json: ${w}${big ? `; largest: ${big}` : ''}`);
+    item(`trim .agents/harness.json: ${w}${big ? `; largest: ${big}` : ''}; drop a whole key only where it equals the default, never part of an object binding (b() takes it whole) and never a hand-bound name; the gates, paths and project data stay`);
+  }
+  // a held row that locks this checkout refuses a commit on any other branch (the scope check), the migration's too
+  for (const r of list(plan && plan.files && plan.files.heldRows)) {
+    item(`held ${r.unit} on ${r.branch}: a run holds its row; while a held row locks this checkout the scope check refuses the migration commit: finish or park the unit first, or ask the owner to drop it`);
   }
   for (const x of list(b.edited)) {
     item(`edited ${x.path}: its edit after install is gone with the copy; the old copy is ${old(x.path)}`);

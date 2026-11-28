@@ -314,7 +314,10 @@ machine without `node` is refused. An install without the committed script is no
 checked. The command guard also refuses a git line that sets or clears a host
 variable (`host-override`). Since v14 it has no `merge-ff-mainline` rule: a
 fast-forward onto the mainline meets the landing check in the ref hook, and `pre-push`
-sends the remote mainline only merges and record-only commits.
+sends the remote mainline only merges and record-only commits. Where the pushed
+commit's merge block says `Push deploys: yes`, `pre-push` refuses any push to a
+protected branch (`push-deploys`), a bare `git push` too: the push ships, so it is
+the owner's, one owner key.
 > Origin, the v10 study: an edit to critical code after its last review reached the
 > mainline unread, and guards had been bypassed in five installs where the rule
 > lived only in prose.
@@ -337,8 +340,9 @@ policy). **Ask in chat first, then raise the dialog while the owner is there:**
 
 It never prints a command for the owner to type. Since v14 two hits ask this way:
 the owner form, `HARNESS_LANDING=owner git [-C <dir>] merge|commit|push …`, also in a
-chain or a pipe, and a remote URL change (`remote-change`); no rule asks for a
-deploying push (`Push deploys: yes`), which stays the owner's Ops step. In
+chain or a pipe, and a remote URL change (`remote-change`). A deploying push
+(`Push deploys: yes`) goes as the owner form, `HARNESS_LANDING=owner git push …`,
+after the owner's yes in chat; `pre-push` refuses it in any other form. In
 `bypassPermissions` or `dontAsk` mode, and on Codex, ZCode and Kimi, there is no
 dialog: the guard refuses both, and the owner's yes is the owner typing `! <the
 command>`, the one line the session then gives. Any other line that sets, reads into

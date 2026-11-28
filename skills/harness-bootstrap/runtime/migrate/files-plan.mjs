@@ -1056,6 +1056,8 @@ export function planGates(gates, provided, runtimeDir, top = null, selfTestList 
     for (const why of countedRefusals(cmd)) fails.push(`${g.name} runs run-counted with options the runtime refuses: ${why}: change the gate's line in .agents/harness.json`);
     // P (DEC-84): a deleted test, or a directory migrate empties (ESLint's "No files matching the pattern")
     for (const d of dead.size ? deadWords(cmd, dead, provSet, top, trackedFiles()) : []) fails.push(`${g.name} names ${d.path}, which migrate ${d.how}: drop it from the gate's line in .agents/harness.json`);
+    // DEC-95: a test the gate runs that is not in the tree at all (deleted before the plan)
+    for (const p of missingNodeTests(cmd, top)) if (!dead.has(p)) fails.push(`${g.name} runs ${p} under node --test, which is not in the tree: drop it from the gate's line (recount its --min) or drop the gate, in .agents/harness.json`);
     return cmd === g.cmd ? g : { ...g, cmd };
   });
   return { gates: out.filter((g) => g !== DROPPED), rewrites, blocked, fails, drops };
@@ -1108,6 +1110,38 @@ function gitTracked(top) {
  * in the order named: a file of `dead` that is not in `prov` (a provided copy is pathRefs' block), or a
  * directory whose tracked files are every one in `dead`. -> [{path, how: 'deletes' | 'empties'}]
  */
+/**
+ * DEC-95: the test files a gate runs under `node --test` that are not in the working tree (a test a pre-step
+ * deleted before the plan, which deadWords never sees), so the gate fails on every run. Read: a plain relative
+ * word with a .js, .cjs, .mjs, .ts, .cts, .mts, .jsx or .tsx extension after `node <options> --test <options>`,
+ * where node starts the simple command (after any assignments) or follows a wrapper's `--`. A gate that changes
+ * directory (`cd`, `pushd`) is not read. -> [path], each once, in order.
+ */
+export function missingNodeTests(cmd, top) {
+  if (!top || typeof cmd !== 'string') return [];
+  const segs = simpleCommands(cmd).map((s) => cmd.slice(s.start, s.end));
+  if (segs.some((t) => /^\s*(?:cd|pushd)(?:\s|$)/.test(t))) return [];
+  const out = [];
+  for (const text of segs) {
+    const words = wordSpans(text).map((s) => ({ w: text.slice(s.start, s.end), plain: s.plain }));
+    const at = words.findIndex((x, k) => x.plain && /^(?:[^\s]*\/)?node$/.test(x.w)
+      && (words[k - 1]?.w === '--' || words.slice(0, k).every((y) => y.plain && /^[A-Za-z_][A-Za-z0-9_]*=/.test(y.w))));
+    if (at < 0) continue;
+    let i = at + 1;
+    let test = false;
+    for (; i < words.length && words[i].w.startsWith('-'); i += 1) if (words[i].w === '--test') test = true;
+    if (!test) continue;
+    for (; i < words.length; i += 1) {
+      const { w, plain } = words[i];
+      if (!plain || w.startsWith('-') || /[*?[\]{}$`]/.test(w) || !/\.(?:[cm]?[jt]s|[jt]sx)$/.test(w)) continue;
+      const rel = safeRel(w);
+      if (rel === null || out.includes(rel) || lstatOf(join(top, rel))) continue;
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
 function deadWords(cmd, dead, prov, top, tracked) {
   if (!top) return [];
   const out = [];

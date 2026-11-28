@@ -721,6 +721,36 @@ test('planGates: a provided runtime script in a gate becomes harness run; any ot
   assert.deepStrictEqual(planGates(gates, [], SKILL), { gates, rewrites: [], blocked: [], fails: [], drops: [] });
 });
 
+test('planGates (DEC-95): a test a gate runs under node --test that is not in the tree fails the gate; wrappers, assignments and options are read, a cd gate, globs and other tools are not', async () => {
+  const { planGates, missingNodeTests } = await load('files-plan.mjs');
+  const top = fs.mkdtempSync(path.join(os.tmpdir(), 'dec95-'));
+  try {
+    fs.mkdirSync(path.join(top, 'scripts', 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(top, 'scripts', 'lib', 'kept.test.mjs'), '');
+    const gates = [
+      { name: 'pair', mode: 'paths', cmd: 'harness run run-counted --kind node --min 9 -- node --test --test-reporter=tap scripts/lib/kept.test.mjs scripts/lib/gone.spec.mjs' },
+      { name: 'env', mode: 'always', cmd: 'CI=1 node --test scripts/lib/gone.test.ts && echo done' },
+      { name: 'ok', mode: 'always', cmd: 'node --test scripts/lib/kept.test.mjs' },
+      { name: 'cd', mode: 'always', cmd: 'cd app && node --test x.test.mjs' },
+      { name: 'glob', mode: 'always', cmd: 'node --test scripts/lib/*.test.mjs' },
+      { name: 'tool', mode: 'always', cmd: 'pnpm exec vitest run scripts/lib/gone.test.ts' },
+      { name: 'script', mode: 'always', cmd: 'node scripts/lib/gone.test.mjs' },
+    ];
+    const g = planGates(gates, [], SKILL, top);
+    const fix = ', which is not in the tree: drop it from the gate\'s line (recount its --min) or drop the gate, in .agents/harness.json';
+    assert.deepStrictEqual(g.fails, [
+      `pair runs scripts/lib/gone.spec.mjs under node --test${fix}`,
+      `env runs scripts/lib/gone.test.ts under node --test${fix}`,
+    ]);
+    assert.deepStrictEqual(g.blocked, []);
+    assert.deepStrictEqual(g.gates, gates, 'no gate changed');
+    assert.deepStrictEqual(missingNodeTests('node --test ../x.test.mjs /abs/y.test.mjs', top), [], 'only a plain relative path inside the tree');
+    assert.deepStrictEqual(missingNodeTests(gates[0].cmd, null), [], 'no top, nothing read');
+  } finally {
+    fs.rmSync(top, { recursive: true, force: true });
+  }
+});
+
 test('planGates: only a simple command that starts with node scripts/<x>.mjs is rewritten; data, options and absolute paths block (F-2, F-16)', async () => {
   const { planGates } = await load('files-plan.mjs');
   const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-migrate-plan-gates-')));
@@ -1221,6 +1251,7 @@ test('formatPlan: files null, a 05b-shaped files plan, and no manifest', async (
     'MIGRATE settings OK remove 2 keep 1',
     'MIGRATE grants REWRITE docs/units/QZX-1.state.md:14',
     'MIGRATE grants KEEP docs/units/QZX-2.state.md:9',
+    'MIGRATE registry OK held QZX-1 task/qzx-1: a run holds this row; while it locks this checkout the migration commit is refused',
     'MIGRATE gitignore OK add .agents/harness/daily/',
     'MIGRATE files FAIL held row QZX-3 has no state file',
     'MIGRATE BLOCKED held row QZX-3 has no state file',
@@ -1393,7 +1424,10 @@ test('over budget (DEC-78): a WARN line and a checklist item name the largest it
   assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
   assert.strictEqual(r.reason, null);
   const ls = checklist({ plan: { bindings: p, files: {} }, top, snapshotDir: '/snap', runtimeDir: '/rt' });
-  assert.ok(ls.includes(`MIGRATE checklist trim .agents/harness.json: ${warn}; ${largest}`), ls.join('\n'));
+  assert.ok(ls.includes(`MIGRATE checklist trim .agents/harness.json: ${warn}; ${largest}; drop a whole key only where it equals the default, never part of an object binding (b() takes it whole) and never a hand-bound name; the gates, paths and project data stay`), ls.join('\n'));
+  // a held row is a checklist line: its lock refuses the migration commit (the scope check)
+  const held = checklist({ plan: { bindings: {}, files: { heldRows: [{ unit: 'QZX-1', branch: 'task/qzx-1' }] } }, top, snapshotDir: '/snap', runtimeDir: '/rt' });
+  assert.ok(held.includes('MIGRATE checklist held QZX-1 on task/qzx-1: a run holds its row; while a held row locks this checkout the scope check refuses the migration commit: finish or park the unit first, or ask the owner to drop it'), held.join('\n'));
   // within budget: no WARN line and no trim item
   const small = await plan(makeInstall(tpl));
   assert.deepStrictEqual([small.sizeWarnings, small.largest], [[], []]);

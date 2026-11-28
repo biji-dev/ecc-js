@@ -175,7 +175,7 @@ test('check: a passing v14 repository is READY, every line in the check form', a
     'MIGRATE check OK no harness copy left',
     'MIGRATE check OK no harness hook entry left',
     'MIGRATE check OK no own hook runs a harness file that is gone',
-    'MIGRATE check OK no gate runs a harness file that is gone',
+    'MIGRATE check OK no gate runs a harness file that is gone or a test that is not in the tree',
     `MIGRATE check OK page ${PAGE} 17 lines`,
     'MIGRATE check OK AGENTS.md pointer block, blocks kept: rules, pointer',
     'MIGRATE check OK gitignore .agents/harness/daily/',
@@ -472,7 +472,7 @@ test('check: a harness.json gate that runs a harness file that is gone blocks; t
   put(top, '.agents/harness.json', { ...HJ, gates: [{ ...gate, cmd: 'harness run run-counted --kind bun -- bun test' }] });
   const r = await check(top);
   ready(r);
-  assert.ok(r.lines.includes('MIGRATE check OK no gate runs a harness file that is gone'), r.lines.join('\n'));
+  assert.ok(r.lines.includes('MIGRATE check OK no gate runs a harness file that is gone or a test that is not in the tree'), r.lines.join('\n'));
 });
 
 test('check: a harness.json gate that runs a gone harness file through the repository absolute path blocks (F-2)', async () => {

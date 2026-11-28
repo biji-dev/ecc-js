@@ -251,8 +251,8 @@ call it; never maintain the same sequence in three skill files.
   a name built from pieces and a script file pass: its header lists the limits. `EXTRA_RULES`
   is `[B]`, and each rule gets the command's `env` and `background`. A commit message
   that *mentions* `--no-verify` passes. It exits 2 to block and 0 on any error. **The
-  owner key** (`commit-guard.md`; and a mainline push under `Push deploys: yes`,
-  `push-deploys`) exits 0 with an `ask` that shows the landing verdict where the mode
+  owner key** (`commit-guard.md`; a mainline push under `Push deploys: yes` goes this
+  way, since `pre-push` refuses it otherwise, `push-deploys`) exits 0 with an `ask` that shows the landing verdict where the mode
   asks (`default`, `acceptEdits`, `auto`, `plan`); elsewhere, and on Codex, ZCode and
   Kimi, it refuses, ending `` The owner runs it: `! <the command>` ``. It stops an
   agent's own mistakes and the obvious retry, not a determined adversary — its header lists what it cannot see.

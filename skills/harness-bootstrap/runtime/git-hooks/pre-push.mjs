@@ -9,10 +9,12 @@
  *   d. push-mainline        what goes is not on the local mainline; the mainline only
  *   e. push-mainline        a commit the push adds on the first-parent line that is neither a merge nor
  *                           record-only (every changed path the registry or a RECORDS match); the mainline only
+ *   f. push-deploys         the pushed commit's AGENTS.md merge block says `Push deploys: yes` (the standing
+ *                           grant): the push ships, so it is the owner's, one owner key (DEC-95)
  * The protected branches (DEC-43(1), amended by DEC-61) are an explicit bindings.command-guard.MAINLINE alone;
  * else the mainline field's names and DEFAULT_PROTECTED (main and master) with no repeats (the loader's
  * command-guard:MAINLINE alias, kind protect); else DEFAULT_PROTECTED. Always with the mainline first when the
- * list leaves it out; a bound value that is not a list of branch names is the mainline and DEFAULT_PROTECTED (C1). HARNESS_LANDING=owner skips a to e. Then .githooks/pre-push.local with the same
+ * list leaves it out; a bound value that is not a list of branch names is the mainline and DEFAULT_PROTECTED (C1). HARNESS_LANDING=owner skips a to f. Then .githooks/pre-push.local with the same
  * args and stdin. The bindings come from the committed mainline first (DEC-58, guardValues with the stub's
  * HARNESS_STUB_MAINLINE): refs/heads/<mainline>, else HEAD, else the working tree when no commit holds
  * harness.json, so a checkout that deleted it still pushes nothing to the mainline unchecked. With no
@@ -39,6 +41,21 @@ export function protectedBranches(data, mainline) {
   return v.includes(mainline) ? [...v] : [mainline, ...v];
 }
 const HEX_ID = /^[0-9a-f]{40,64}$/;
+
+/**
+ * True when text (an AGENTS.md) holds `Push deploys: yes` as the first `Push deploys:` line of its merge block,
+ * `<!-- harness:begin merge -->` to `<!-- harness:end merge -->` (gate-design.md › The standing grant). No text,
+ * no block, no end marker or `Push deploys: no` is false.
+ */
+export function pushDeploys(text) {
+  if (typeof text !== 'string') return false;
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const begin = lines.findIndex((l) => l.trim() === '<!-- harness:begin merge -->');
+  const end = lines.findIndex((l, i) => i > begin && l.trim() === '<!-- harness:end merge -->');
+  if (begin < 0 || end < 0) return false;
+  const m = lines.slice(begin + 1, end).map((l) => /^\s*Push deploys:\s*(yes|no)\b/i.exec(l)).find(Boolean);
+  return Boolean(m) && m[1].toLowerCase() === 'yes';
+}
 
 /** The remote as given, with any `//user[:pass]@` userinfo removed. */
 export function redactRemote(remote) {
@@ -119,7 +136,11 @@ export async function run({ args = [], stdin = Buffer.alloc(0), ctx, env = proce
     for (const [, local, remoteRef, remote] of lines) {
       const branch = remoteRef.startsWith('refs/heads/') ? remoteRef.slice('refs/heads/'.length) : null;
       if (!branch || !branches.includes(branch)) continue;
-      const refused = lineRefusal({ cwd, g, ctx, env, remoteName: args[0], R, branch, local, remote });
+      let refused = lineRefusal({ cwd, g, ctx, env, remoteName: args[0], R, branch, local, remote });
+      // f: what ships is what the pushed commit says about deploys (a change to AGENTS.md lands through the owner)
+      if (!refused && pushDeploys(gitOut(cwd, ['show', `${local}:AGENTS.md`]))) {
+        refused = ['push-deploys', `this push updates ${R}'s ${branch}, and AGENTS.md at ${short(local)} says a push deploys (Push deploys: yes): the deploy is the owner's Ops step, one owner key. Push the unit's branch, or ask the owner to push.`];
+      }
       if (refused) {
         const [rule, message] = refused;
         refuse(rule, message);

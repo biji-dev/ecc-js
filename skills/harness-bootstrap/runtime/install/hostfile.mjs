@@ -1,10 +1,13 @@
-// $HARNESS_HOME/host.json: {schema: 1, host: <name>, models: {...}}, the per-host replacement for a
-// repository's harness-models.json. Every function takes harnessHome; none reads the user's home directory.
+// $HARNESS_HOME/host.json: {schema: 1, host: <name>, models: {...}, peers?: {<name>: <ssh target>}}, the
+// per-host replacement for a repository's harness-models.json. `peers` names the other hosts the weekly review
+// reads over ssh, each with the target ssh takes (`user@host` or an ssh config alias). Every function takes harnessHome; none reads the user's home directory.
 import fs from 'node:fs';
 import path from 'node:path';
 
 export const HOST_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 export const HOST_FILE = 'host.json';
+// an ssh target: a name or user@name, never an option (no leading -), no spaces
+export const PEER_TARGET = /^[A-Za-z0-9_][A-Za-z0-9._-]*(@[A-Za-z0-9_][A-Za-z0-9._-]*)?$/;
 
 function isObject(x) {
   return x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -43,14 +46,37 @@ export function validateHost(obj) {
       if (m.second !== undefined && typeof m.second !== 'string') errors.push(`models.${name}.second must be a string`);
     }
   }
+  if (obj.peers !== undefined) {
+    if (!isObject(obj.peers)) errors.push('peers must be an object');
+    else {
+      for (const [name, target] of Object.entries(obj.peers)) {
+        if (!HOST_NAME.test(name)) errors.push(`peers: ${JSON.stringify(name)} must match ${HOST_NAME}`);
+        if (typeof target !== 'string' || !PEER_TARGET.test(target)) errors.push(`peers.${name} must be an ssh target (name or user@name), not ${JSON.stringify(target)}`);
+      }
+    }
+  }
   return errors;
 }
 
-/** Write host.json (schema 1, atomic), keeping the unknown keys of an existing file. */
-export function writeHost(harnessHome, { host, models } = {}) {
+/** `--peers <name>=<target>,...` -> {peers} or {error}. An empty text is no peers. */
+export function parsePeers(text) {
+  const peers = {};
+  for (const part of String(text ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
+    const at = part.indexOf('=');
+    const name = at > 0 ? part.slice(0, at) : '';
+    const target = at > 0 ? part.slice(at + 1) : '';
+    if (!HOST_NAME.test(name) || !PEER_TARGET.test(target)) return { error: `--peers: ${JSON.stringify(part)} is not <name>=<ssh target>` };
+    peers[name] = target;
+  }
+  return { peers };
+}
+
+/** Write host.json (schema 1, atomic), keeping the unknown keys of an existing file; `peers`, when given, replaces its peers. */
+export function writeHost(harnessHome, { host, models, peers } = {}) {
   const existing = readHost(harnessHome);
   const base = isObject(existing) ? existing : {};
   const next = { ...base, schema: 1, host, models: models === undefined ? base.models : models };
+  if (peers !== undefined) next.peers = peers;
   const ordered = { schema: next.schema, host: next.host, models: next.models, ...next };
   const errors = validateHost(ordered);
   if (errors.length) throw new Error(`host.json not written: ${errors.join('; ')}`);

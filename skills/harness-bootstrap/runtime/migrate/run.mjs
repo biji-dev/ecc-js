@@ -428,7 +428,7 @@ async function refreshStubs({ top, existing, lines }) {
 
 /**
  * DEC-36: this repository's repos.json entry (registry.mjs registerRepo), planned or, with `write`, written.
- * -> {ok, line}: `MIGRATE register OK|ADD <project>|SKIP <why>`, or a FAIL line with ok false.
+ * -> {ok, line}: `MIGRATE register OK|ADD <project>|SET <project> home <home>|SKIP <why>`, or a FAIL line with ok false.
  */
 function register({ top, ctx, host, project, home, write }) {
   let r;
@@ -439,6 +439,7 @@ function register({ top, ctx, host, project, home, write }) {
   }
   if (r.status === 'OK') return { ok: true, line: 'MIGRATE register OK' };
   if (r.status === 'ADD') return { ok: true, line: `MIGRATE register ADD ${one(project)}` };
+  if (r.status === 'SET') return { ok: true, line: `MIGRATE register SET ${one(project)} home ${one(r.entry.home)}` };
   if (r.status === 'SKIP') return { ok: true, line: `MIGRATE register SKIP ${one(r.why)}` };
   return { ok: false, line: `MIGRATE register FAIL ${one(r.why)}` };
 }

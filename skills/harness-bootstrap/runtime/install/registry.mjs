@@ -123,11 +123,13 @@ export function findRepoEntry(repos, top) {
 
 /**
  * DEC-36: this repository's entry in a schema 2 repos.json. A repository homed on another host is never
- * registered here (SKIP); an entry already present stays as it is (OK); else ADD {path: top, project, home},
- * written (tmp and rename, read again under the registry lock) only when `write` is set; a plan takes no
- * lock. Every other entry and key is kept. A schema 1 or unreadable repos.json, or a lock held past
- * `lockWaitMs`, is a FAIL and nothing is written. `home` is harness.json's, else this host.
- * -> {status: 'OK'} | {status: 'ADD', entry} | {status: 'SKIP' | 'FAIL', why}
+ * registered here (SKIP); an entry already present with a home stays as it is (OK); one present with no home
+ * (an upgrade found none: the repository had no harness.json yet) gets this one (SET); else ADD {path: top,
+ * project, home}. SET and ADD are written (tmp and rename, read again under the registry lock) only when
+ * `write` is set; a plan takes no lock. Every other entry and key is kept. A schema 1 or unreadable
+ * repos.json, or a lock held past `lockWaitMs`, is a FAIL and nothing is written. `home` is harness.json's,
+ * else this host.
+ * -> {status: 'OK'} | {status: 'ADD' | 'SET', entry} | {status: 'SKIP' | 'FAIL', why}
  */
 export function registerRepo({ harnessHome, top, project, home, host, write = false, lockWaitMs = LOCK_WAIT_MS } = {}) {
   if (!harnessHome || !top || !project) throw new Error('registerRepo needs harnessHome, top and project');
@@ -138,7 +140,12 @@ export function registerRepo({ harnessHome, top, project, home, host, write = fa
     let reg;
     try { reg = readRegistry(harnessHome); } catch (err) { return { status: 'FAIL', why: err.message }; }
     if (reg && reg.schema !== 2) return { status: 'FAIL', why: `${REGISTRY_FILE} is schema ${reg.schema}, not 2; run harness install` };
-    if (reg && findRepoEntry(reg.repos, top)) return { status: 'OK' };
+    const found = reg ? findRepoEntry(reg.repos, top) : null;
+    if (found && typeof found.home === 'string' && found.home) return { status: 'OK' };
+    if (found) {
+      const entry = { ...found, home: h };
+      return { status: 'SET', entry, next: { ...reg, repos: reg.repos.map((e) => (e === found ? entry : e)) } };
+    }
     const entry = { path: top, project, home: h };
     return { status: 'ADD', entry, next: reg ? { ...reg, repos: [...reg.repos, entry] } : { schema: 2, repos: [entry] } };
   };
@@ -149,7 +156,7 @@ export function registerRepo({ harnessHome, top, project, home, host, write = fa
   try {
     return withRegistryLock(harnessHome, lockWaitMs, () => {
       const { next, ...r } = decide();
-      if (r.status === 'ADD') writeRegistry(harnessHome, next);
+      if (r.status === 'ADD' || r.status === 'SET') writeRegistry(harnessHome, next);
       return r;
     });
   } catch (err) {

@@ -176,6 +176,10 @@ function oursRows(hooks) {
 const T1 = '2026-11-20T10:00:00.000Z';
 const T2 = '2026-11-21T10:00:00.000Z';
 
+// A minimal PATH that still holds the running node: the shim finds node on PATH or from a login shell (DEC-75),
+// and a host whose node comes from a version manager under the real home (nvm) has none on /usr/bin:/bin.
+const MIN_PATH = `${path.dirname(process.execPath)}:/usr/bin:/bin`;
+
 function args(H, S, extra = {}) {
   return {
     home: H.home, harnessHome: H.harnessHome, skillDir: S.skillDir, agentsDir: S.agentsDir, hostFlag: 'mac',
@@ -226,7 +230,7 @@ test('1. install: every step, the shim runs the runtime, the PATH link, host.jso
   assert.ok(!r.lines.some(l => l.startsWith('INSTALL FAIL')));
 
   // The shim runs the fake runtime through `current`.
-  const out = await run(H.shim, ['version'], { cwd: H.home, env: { PATH: '/usr/bin:/bin', HOME: H.home } });
+  const out = await run(H.shim, ['version'], { cwd: H.home, env: { PATH: MIN_PATH, HOME: H.home } });
   assert.strictEqual(out.status, 0, out.stderr);
   assert.ok(out.stdout.split('\n').includes('RUNTIME version'), out.stdout);
   assert.ok(out.stdout.includes(`HARNESS_RUNTIME ${path.join(H.harnessHome, 'runtime', 'current')}`), out.stdout);
@@ -324,7 +328,7 @@ test('3. a changed skill gives a new version, current moves, the shim stays; rol
 
   assert.deepStrictEqual(flow.rollback({ harnessHome: H.harnessHome, to: v2 }), { code: 0, lines: [`ROLLBACK ${v1} -> ${v2}`] });
   assert.strictEqual(copy.currentVersion(H.harnessHome), v2);
-  const out = await run(H.shim, ['version'], { cwd: H.home, env: { PATH: '/usr/bin:/bin', HOME: H.home } });
+  const out = await run(H.shim, ['version'], { cwd: H.home, env: { PATH: MIN_PATH, HOME: H.home } });
   assert.ok(out.stdout.split('\n').includes('RUNTIME version'), out.stdout + out.stderr);
 });
 
@@ -426,6 +430,25 @@ test('7. a first install with no host flag and no host.json fails and writes not
   assert.strictEqual(r.code, 1);
   assert.deepStrictEqual(r.lines, ['INSTALL FAIL host first install needs --host <name>']);
   assert.deepStrictEqual(walk(F.home), beforeTree);
+});
+
+test('9. --peers (js.19): host.json gains the peers, a later install adds to them and keeps the rest; a bad target fails and writes nothing', async () => {
+  const F = makeHome();
+  const first = await flow.install(args(F, S, { peers: { 'server-a': 'agent@server-a' } }));
+  assert.strictEqual(first.code, 0, first.lines.join('\n'));
+  const read = () => JSON.parse(fs.readFileSync(path.join(F.harnessHome, 'host.json'), 'utf8'));
+  assert.deepStrictEqual(read().peers, { 'server-a': 'agent@server-a' });
+  const again = await flow.install(args(F, S));
+  assert.strictEqual(again.code, 0, again.lines.join('\n'));
+  assert.deepStrictEqual(read().peers, { 'server-a': 'agent@server-a' }, 'an install without --peers keeps them');
+  const more = await flow.install(args(F, S, { peers: { 'server-b': 'root@server-b', 'server-a': 'server-a' } }));
+  assert.strictEqual(more.code, 0, more.lines.join('\n'));
+  assert.deepStrictEqual(read().peers, { 'server-a': 'server-a', 'server-b': 'root@server-b' });
+  const before = fs.readFileSync(path.join(F.harnessHome, 'host.json'), 'utf8');
+  const bad = await flow.install(args(F, S, { peers: { 'server-c': '-oProxyCommand=x' } }));
+  assert.strictEqual(bad.code, 1);
+  assert.ok(bad.lines.some((l) => l.startsWith('INSTALL FAIL hostfile host.json not valid: peers.server-c must be an ssh target')), bad.lines.join('\n'));
+  assert.strictEqual(fs.readFileSync(path.join(F.harnessHome, 'host.json'), 'utf8'), before);
 });
 
 test('8. an install from an installed runtime counts the agents it carries: no missing line, the same version', async () => {

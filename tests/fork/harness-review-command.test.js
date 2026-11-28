@@ -128,6 +128,10 @@ const isAscii = (s) => /^[\x20-\x7e\n]*$/.test(s);
     assert.strictEqual(cmd.readyRowsOf(fake("process.stdout.write('ready: 4');\n"), shop), null);
     assert.strictEqual(cmd.readyRowsOf(fake("process.stdout.write(JSON.stringify({ readyRows: -1 }));\n"), shop), null);
     assert.strictEqual(cmd.readyRowsOf(fake("process.stdout.write(JSON.stringify({ readyRows: 2.5 }));\n"), shop), null);
+    // js.19: harness due prints { ready, ids }
+    assert.strictEqual(cmd.readyRowsOf(fake("process.stdout.write(JSON.stringify({ readyRows: { ready: 3, ids: ['A-1', 'A-2', 'A-3'] } }));\n"), shop), 3);
+    assert.strictEqual(cmd.readyRowsOf(fake("process.stdout.write(JSON.stringify({ readyRows: { ready: -1, ids: [] } }));\n"), shop), null);
+    assert.strictEqual(cmd.readyRowsOf(fake("process.stdout.write(JSON.stringify({ readyRows: null }));\n"), shop), null);
     assert.strictEqual(cmd.readyRowsOf(path.join(BASE, 'no-runtime'), shop), null);
     assert.strictEqual(cmd.readyRowsOf(SKILL, shop), null, 'the S0 due stub exits 3');
   });

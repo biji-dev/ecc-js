@@ -69,11 +69,12 @@ typo cannot disable the guard.
   `prepare` step so a fresh clone is guarded, and say in the harness file that a
   clone is unguarded until it has run. **It names the main checkout:** the config
   is shared by every worktree, and `--git-common-dir` is the main checkout's
-  `.git` from any of them. `--show-toplevel` names the worktree the command runs
-  in, and a `prepare` step runs in each worktree's install and in run-gates'
-  snapshot: that form writes a directory whose removal leaves no hook running,
-  and git says nothing. A `prepare` line that keeps `--show-toplevel` first exits
-  outside the main checkout:
+  `.git` from any of them, when it is a `.git`: with a separate git directory or in
+  a submodule, write the main checkout's absolute path, in the main checkout.
+  `--show-toplevel` names the worktree the command runs in, and a `prepare` step
+  runs in each worktree's install and in run-gates' snapshot: that form writes a
+  directory whose removal leaves no hook running, and git says nothing. A
+  `prepare` line that keeps `--show-toplevel` first exits outside the main checkout:
   `[ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ] || exit 0`.
   run-gates and coordinate-sessions' worktree script put back a value a
   `prepare` step changed.
@@ -130,8 +131,12 @@ file, and
 install the project's command guard (`templates/command-guard.mjs`,
 `harness-targets.md`), which refuses that flag — and `HUSKY=0` or a `core.hooksPath`
 override — from an agent by parsing the command. Setting `core.hooksPath` to the
-project's own hooks directory (its `[B]` `HOOKS_DIR`, default `.githooks`) stays
-allowed, so an agent can still run the install step in a fresh clone or worktree.
+main checkout's own hooks directory (its `[B]` `HOOKS_DIR`, default `.githooks`)
+stays allowed, as its absolute path, the common-dir form beside a `.git` (else the
+main checkout is the top), or `--show-toplevel` in the main checkout, so an agent
+can still run the install step in a fresh clone or worktree. A linked worktree of a
+repository whose git directory is kept outside the main checkout cannot name it, so
+the guard refuses every form there and says to set it in the main checkout.
 With husky v9, bind `HOOKS_DIR` to `.husky/_`, the path husky's install step sets,
 so that step stays allowed.
 Never rely on a plugin's hook for it: a machine may run with every plugin hook

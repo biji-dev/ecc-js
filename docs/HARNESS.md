@@ -456,12 +456,16 @@ v14 an upgrade is a host update plus one migration per repository, with no owner
    migration when it merges the mainline), writes nothing and prints one `MIGRATE <step>` line per step:
    each value it carries into `.agents/harness.json`, the copies it deletes, each project hook that
    moves to `<name>.local`, each permission grant it rewrites, each gate rewritten to `harness run
-   <x>` (an env prefix kept), each gate that runs only the harness's self-tests, dropped (`MIGRATE
-   gates DROP <name> (harness self-test, T7)`), each test of a deleted copy, deleted with it (`MIGRATE
-   files DELETE <f> (tests a deleted copy <p>)`), and the registration (`MIGRATE register OK|ADD|SKIP`).
-   It ends `MIGRATE READY` or `MIGRATE BLOCKED <reason>`, and every block names its fix: a gate
-   that mixes self-tests with product tests, or names them in another form, a kept file that
-   imports a deleted copy, a `core.hooksPath` other than `.githooks` or husky's `.husky/_`.
+   <x>` (an env prefix kept), each gate that runs only the harness's self-tests (the listed tests
+   whose template the runtime holds), dropped (`MIGRATE gates DROP <name> (harness self-test, T7)`),
+   each test of a deleted copy, deleted with it (`MIGRATE files DELETE <f> (tests a deleted copy
+   <p>)`), and the registration (`MIGRATE register OK|ADD|SKIP`). It ends `MIGRATE READY` or
+   `MIGRATE BLOCKED <reason>`, and every block names its fix: a gate that mixes self-tests with
+   product tests, or names them in another form (after a literal `cd` or `--dir` too), a kept file
+   that imports a deleted copy or runs or reads one by path, a runner gate outside its block, a
+   `core.hooksPath` other than `.githooks` or husky's `.husky/_`. A gate the runtime would fail on
+   every run (a run-counted call its option parser refuses, a word naming a deleted test or an
+   emptied directory) is `MIGRATE gates FAIL`, and a plan with no gate left is never READY.
    It reads each old `[B]` region as text, never running the install's code: a value is carried
    only when `runtime/replay/strict-b.mjs` reads it as a literal and the token rule finds its name
    no more often than the template does. A refused value that v14 reads blocks, `MIGRATE BLOCKED bind
@@ -2340,6 +2344,12 @@ Both versions are shown here rather than one being picked.
     it never writes through a link.
   - The doctor test that starts a background child runs doctor in-process, so the child's sleep is stopped by
     its pid only, not by its process group.
+  - Migrate's scan of kept files reads no JSON-escaped slash (`scripts\/x.mjs`) or shell line join (a `\` at a
+    line end), so a deleted copy named that way neither blocks nor reaches the checklist.
+  - A gate path that is no file from the top or a literal `cd` matches a self-test as a suffix: a product gate
+    naming a self-test-shaped path after a variable `cd` blocks (fails closed; a literal `cd` or `--dir` fixes it).
+  - The command guard refuses every `core.hooksPath` write from a linked worktree of a repository whose git dir
+    is kept outside the main checkout, since git cannot name the main checkout there: set it in the main checkout.
 - **Least-validated component:** the segment runner, with 2 runs and one halt. It is not installed by default.
 
 ### What v13 must show

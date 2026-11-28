@@ -865,8 +865,15 @@ worktree takes the migration when it merges <mainline>`.
   none, refuses every NAME v14 reads there that has no accepted entry. Each refusal
   names its rule: `token` (`named <n> times, the template <m>`, `its value names
   <module>.<X>`, `identifier escape`), `scanner` (`joined to a function statement`,
-  `joined to a statement`, `declared in the same const as <NAME>`) or `strictB`.
-  `grep 'refused by token'` over an install's dry run lists its token refusals.
+  `joined to a statement`, `declared in the same const as <NAME>`, `declared outside a
+  [B] block`) or `strictB`. `grep 'refused by token'` over an install's dry run lists
+  its token refusals. A `const` in a function or arrow body is no binding; one in an
+  `if` or a bare block, and any `export const`, still is (fails closed). A `[B]`
+  comment above helper code is read at the first later `const` of a NAME v14 reads, by
+  depth-0 tokens (never one in a comment, a template or a body) before the next
+  marker, unless the marker's first `const` is a binding some shipped version
+  declared: a retired binding keeps its marker. A NAME v14 reads that a shipped
+  version had in `[B]`, declared at the top level outside every `[B]` block, is refused.
 - **A refused value that v14 reads blocks.** It prints `MIGRATE bindings LOCALFIX
   <file> <NAME> (<why>; refused by <rule>)`, and the plan ends `MIGRATE BLOCKED bind
   <module>.<NAME> by hand in .agents/harness.json: the install's code was <region
@@ -876,10 +883,11 @@ worktree takes the migration when it merges <mainline>`.
   binding is the acknowledgement, even when it equals the default, and the plan then
   prints `MIGRATE bindings DIFF <module>.<NAME> unparsed at <file>:<line>, resolved by
   existing`. A binding there that does not take effect still blocks, the reason
-  ending `; <field> in .agents/harness.json does not take effect`. Write that file
-  uncommitted, with `mainline` whenever it is not `main`, and commit it only with
-  migrate's own output. Nothing else silences a refused value: migrate has no key form
-  of `--accept`.
+  ending `; <field> in .agents/harness.json does not take effect` (a `run-gates` or
+  `unit-stack` NAME bound to a number or a boolean, where the default is a string,
+  takes effect). Write that file uncommitted, with `mainline` whenever it is not
+  `main`, and commit it only with migrate's own output. Nothing else silences a
+  refused value: migrate has no key form of `--accept`.
 - **A refused value v14 does not read** never blocks: `MIGRATE bindings LOCALFIX
   <file> <NAME> (<why>; v14 does not read <module>.<NAME>; refused by <rule>)`. Nor
   does a line in a region that belongs to no NAME, a function statement or a stray
@@ -899,7 +907,8 @@ worktree takes the migration when it merges <mainline>`.
   drop values that restate a default or that the project no longer uses`, plus a
   checklist item, `trim .agents/harness.json: … ; largest: <name> <k> lines, …`. It
   never blocks. Over 1000 lines, or a guard part over 50, is a validation error and
-  blocks.
+  blocks. `harness-status.js` reads 151 to 1000 lines as its `bindings-large`
+  proposal, in the same words, and over 1000 as `bindings-invalid`.
 - **A one-branch `command-guard.MAINLINE`** from v13 becomes the `mainline` field
   (`MIGRATE bindings OK carry command-guard.MAINLINE -> mainline`; one that another
   module's mainline outvotes stays `bindings.command-guard.MAINLINE`), so v14's
@@ -929,22 +938,55 @@ worktree takes the migration when it merges <mainline>`.
   node ../../scripts/run-counted.mjs … -- <cmd>` keeps its `cd` and still counts the
   tests of `<dir>`. The runtime's run-counted takes `--kind turbo-vitest` and
   `--max-skipped <n>`, and fails a vitest run whose `Test Files` line counts a skipped
-  or todo file unless `--max-skipped` is above 0, so a copy kept only for those can go. A gate whose whole command is `node --test` over the harness's
-  self-tests (each test file the manifest lists), alone or after `node
-  scripts/run-counted.mjs --kind node --min <n> --`, is dropped: `MIGRATE gates DROP
-  <name> (harness self-test, T7): <k> test files, <N> tests` (`tests not counted`
+  or todo file unless `--max-skipped` is above 0, so a copy kept only for those can go.
+- **A gate the runtime would fail on every run** is `MIGRATE gates FAIL`. Each
+  `harness run run-counted` call, at a command's start or after a wrapper's `--`, goes
+  through the runtime's own option parser: a usage error, or nothing after its `--`, is
+  `MIGRATE gates FAIL <gate> runs run-counted with options the runtime refuses: <why>:
+  change the gate's line in .agents/harness.json`. So is a gate word naming a deleted
+  listed test or a directory migrate empties, `MIGRATE gates FAIL <gate> names <path>,
+  which migrate deletes|empties: drop it from the gate's line in .agents/harness.json`.
+- **Where the gates come from.** The runner's `harness:gates` block, or a reviewed
+  runner's at its own path when no entry has the runner's template. A `gate` line
+  outside the markers blocks, `bind gates by hand in .agents/harness.json: <runner>
+  registers gates outside the harness:gates block …`, as does a runner none of whose
+  gates carried; a non-empty `gates` list bound by hand clears both, an empty one does
+  not. With every registered gate dropped by T7: `MIGRATE gates FAIL none left: …`.
+- **Self-tests (T7).** A harness self-test is a test the manifest lists whose template
+  the runtime holds and that is not `reviewed`, or a listed test deleted with its copy.
+  A gate whose whole command is `node --test` over self-tests only, alone or after
+  `node scripts/run-counted.mjs --kind node --min <n> --`, is dropped: `MIGRATE gates
+  DROP <name> (harness self-test, T7): <k> test files, <N> tests` (`tests not counted`
   without a `--min`). A test of a deleted copy goes with it: `MIGRATE files DELETE <f>
-  (tests a deleted copy <p>)`.
-- **Blocks name their fix.** A gate that names self-tests in any other form, or beside
-  product tests in one command or one glob, blocks: move the product files to a product
-  gate with a recounted `--min`, or rewrite it to the plain form, then run migrate
-  again. So does a kept file that imports or links to a deleted copy: rewrite it on the
-  runtime (`harness run <script>` or a `harness` command) or delete it. So does a
-  `package.json` script that sets `core.hooksPath` from `git rev-parse --show-toplevel`
-  without the main-worktree test: run in a linked worktree it points every checkout's
-  hooks at that worktree, and once the worktree is gone git runs no hook at all. Write
+  (tests a deleted copy <p>)`. A gate that names self-tests in any other form, or
+  beside product tests in one command or one glob, blocks: move the product files to a
+  product gate with a recounted `--min`, or rewrite it to the plain form, then run
+  migrate again. A word with a slash names a self-test only as its whole repository
+  path or a glob over whole paths, through symlinks too, and a bare word only as its
+  file name or a glob with a literal part besides `.` (`*.test.mjs`; never `*` or a
+  case pattern's `*)`), each read from the top and from each literal directory after
+  `cd`, `pushd`, `--dir`, `--root`, `--cwd`, `--prefix` or `-C`. A path behind a
+  variable or `..`, or a literal path that is no file from any of those, names each
+  self-test it is a whole-part suffix of, which fails closed.
+- **Blocks name their fix.** A kept file that imports a deleted copy blocks: for
+  `scripts/<x>.mjs` or `scripts/lib/admission.mjs` the fix is `harness run <x>` in
+  place of the import, when the runtime ships that script; for any other, copy the
+  library to `scripts/lib/<name>.mjs` under a name the manifest does not list. So does
+  a kept link to one, and a kept tracked file that runs code (a CI workflow,
+  `package.json`, a Makefile, a script or a module) and names one by its path outside
+  a comment line, bare, after `./` or `../` (from the file's own directory), a
+  variable, a `$(…)` or the top, or as `path.join` segments: `kept <f>:12,40 runs or
+  reads <p>, a harness file migrate deletes: …`, one per file and copy. Code after a
+  block comment closed on its line counts, and a file the manifest lists with no block
+  (a reviewed test or runner) is read. A Markdown file, an eslint, prettier or knip
+  config, or a quoted bare base name is a checklist item instead (`<f>:<lines> names
+  <p>, …`). A `package.json` script that sets `core.hooksPath` from
+  `git rev-parse --show-toplevel` without the main-worktree test blocks: run in a linked
+  worktree it points every checkout's hooks at that worktree, and once the worktree is
+  gone git runs no hook at all. Write
   `git config core.hooksPath "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/<dir>"`,
-  or begin the script with the guard line from `commit-guard.md` › Installing.
+  or begin the script with the guard line from `commit-guard.md` › Installing, the
+  only fix offered where the common git dir is not `.git` (a separate one, a submodule).
 - **Every `core.hooksPath` fix names the main checkout's absolute `.githooks`**, since
   the one value is shared by every worktree; `--dry-run` and `--apply` refuse a linked
   worktree, so `<top>` in their lines below is the main checkout. A value outside the repository
@@ -1132,7 +1174,10 @@ the session's, in the same change:
   after install is gone with the copy), `retired <module>.<NAME> from <template>` and
   `retired <file> template <template>` name what stops with the old copy, which the
   snapshot holds; a value the project still needs becomes a binding or an
-  upstream-notes line.
+  upstream-notes line. A verbatim copy (a test, or a template with no `[B]`) that
+  differs from its `templateSha256` as is, with LF line ends and with the generated-date
+  stamp put back is `MIGRATE files DIFF <file> edited after install`, whatever the
+  manifest's `sha256` says: an install may re-record that after an edit.
 - **The command guard's own rules.** v13's `EXTRA_RULES` were functions, which
   strictB refuses, and v14 reads `command-guard.EXTRA_RULES`, so the dry run blocks,
   `MIGRATE BLOCKED bind command-guard.EXTRA_RULES by hand in .agents/harness.json: …

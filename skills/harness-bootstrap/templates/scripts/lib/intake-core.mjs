@@ -14,11 +14,12 @@
  * Scope block are both hashed, so "unchanged" is a comparison and never a judgement.
  */
 import crypto from 'node:crypto';
+import { b } from './bindings.mjs';
 
 // ---- [B] project bindings
 // [B] Words that mark a question left open outside a card: every P and C decision is a card on the
 // sheet, so a question left as a word is asked mid-flow later.
-export const STRAY = /\bTBD\b|\?\?|\bto be decided\b/i;
+export const STRAY = b('intake-core', 'STRAY', /\bTBD\b|\?\?|\bto be decided\b/i);
 // ---- end [B]
 
 // The Scope block's labels (harness-bootstrap's reference/scope-guard.md), in the order the hash reads them.

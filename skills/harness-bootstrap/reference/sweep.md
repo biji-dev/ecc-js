@@ -12,7 +12,7 @@ mode the register is the follow-ups doc (› Change mode).
 
 ## When it runs
 
-`[M]` **`harness-due.mjs` prints `REPORT sweep` seven days or five landings after
+`[M]` **`harness due` prints `REPORT sweep` seven days or five landings after
 the newest report** `[B]`; the runner writes it in the background on a Sonnet runner
 only once the product queue is empty, or on the owner's word (`runner.md` ›
 Due-checks): never mid-unit, never the reason to pause one. **A report, never a unit:** it rides in the next unit's land commit, with its
@@ -27,7 +27,7 @@ due while the manifest's stage is `foundation`.
 `[M]` **The report is committed** at `REPORTS.sweep` in `harness-due-core.mjs`
 (default `docs/harness/reports/sweep-<date>.md`), never in a gitignored
 directory: job 3 compares against the last report, and the next due-check counts
-from it.
+from it. v14 keeps it there; only the retro's digest left the repository.
 
 ## The risk it exists for
 

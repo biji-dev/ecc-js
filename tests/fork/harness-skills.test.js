@@ -1,6 +1,8 @@
 /**
  * Tests for skills/harness-bootstrap and skills/delegate-tasks (biji-dev/ecc-js):
- * skill structure (coordinate-sessions' too), the shipped commit guard, and the context-budget hook template.
+ * skill structure (coordinate-sessions' too), reference text, and what the templates share.
+ * The commit guard's own tests live in harness-guard-scope.test.js, the context-budget hook's
+ * in harness-context-budget.test.js.
  */
 
 const assert = require('assert');
@@ -13,8 +15,6 @@ const ROOT = path.join(__dirname, '..', '..');
 const BOOTSTRAP = path.join(ROOT, 'skills', 'harness-bootstrap');
 const DELEGATE = path.join(ROOT, 'skills', 'delegate-tasks');
 const COORDINATE = path.join(ROOT, 'skills', 'coordinate-sessions');
-const GUARD = path.join(BOOTSTRAP, 'templates', 'harness-guard.sh');
-const BUDGET = path.join(BOOTSTRAP, 'templates', 'context-budget.mjs');
 
 let passed = 0;
 let failed = 0;
@@ -46,20 +46,29 @@ function frontmatter(file) {
   return fields;
 }
 
-/** Every file under a skill's shipped folders, as paths relative to the skill. */
-function shippedFiles(skillDir) {
+const SHIPPED = ['reference', 'templates', 'scripts'];
+
+/** Every file under a skill's shipped folders (or the folders given), as paths relative to the skill. */
+function shippedFiles(skillDir, subs = SHIPPED) {
   const out = [];
   const walk = rel => {
     for (const entry of fs.readdirSync(path.join(skillDir, rel), { withFileTypes: true })) {
+      if (entry.name === 'node_modules') continue;
       const child = `${rel}/${entry.name}`;
       if (entry.isDirectory()) walk(child);
       else out.push(child);
     }
   };
-  for (const sub of ['reference', 'templates', 'scripts']) {
+  for (const sub of subs) {
     if (fs.existsSync(path.join(skillDir, sub))) walk(sub);
   }
   return out;
+}
+
+/** The files of a skill that name a machine path: SKILL.md, its shipped folders and runtime/, empty or absent alike. */
+function machinePaths(skillDir) {
+  return ['SKILL.md', ...shippedFiles(skillDir, [...SHIPPED, 'runtime'])]
+    .filter(rel => /\/Users\/|\/home\/[a-z]/.test(fs.readFileSync(path.join(skillDir, rel), 'utf8')));
 }
 
 /**
@@ -122,11 +131,13 @@ for (const [dir, name] of [[BOOTSTRAP, 'harness-bootstrap'], [DELEGATE, 'delegat
   });
 
   test(`${name}: names no machine path in any shipped file, and no GLM default`, () => {
-    const files = [path.join(dir, 'SKILL.md'), ...shippedFiles(dir).map(rel => path.join(dir, rel))];
-    for (const file of files) {
-      const text = fs.readFileSync(file, 'utf8');
-      assert.ok(!/\/Users\/|\/home\/[a-z]/.test(text), `${path.relative(dir, file)} names a machine path`);
-    }
+    assert.deepStrictEqual(machinePaths(dir), [], 'a shipped file names a machine path');
+    // the scan reaches runtime/: a probe skill whose runtime/ names one is caught
+    const probe = tmp('hb-machine-');
+    fs.writeFileSync(path.join(probe, 'SKILL.md'), '# probe\n');
+    fs.mkdirSync(path.join(probe, 'runtime', 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(probe, 'runtime', 'lib', 'x.mjs'), "export const HOME = '/Users/someone';\n");
+    assert.deepStrictEqual(machinePaths(probe), ['runtime/lib/x.mjs'], 'the scan misses runtime/');
     const skill = fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8');
     assert.ok(!/GLM|Flash/.test(skill), 'SKILL.md defaults to a non-Claude model');
   });
@@ -168,200 +179,13 @@ test('the rules-block template carries every rules.md §1 rule verbatim, and not
   assert.deepStrictEqual(rulesBlockMismatch(rulesMd, dropped), ['missing: Taste is not a risk tier.']);
 });
 
-// ── the commit guard ────────────────────────────────────────────────────────
-
-console.log('\nharness skills: commit guard (the shipped file)');
+// -- git, for the reference tests below that prove a rule in a temporary repository --
 
 const hasGit = spawnSync('git', ['--version']).status === 0;
 
 function git(cwd, args, extra = {}) {
   return spawnSync('git', args, { cwd, encoding: 'utf8', ...extra });
 }
-
-/** A repo whose pre-commit hook is the guard text given (the shipped file by default). */
-function guardedRepo(guardText = fs.readFileSync(GUARD, 'utf8'), { trackRegistry = false } = {}) {
-  const dir = tmp('harness-guard-');
-  git(dir, ['init', '-q', '-b', 'main']);
-  git(dir, ['config', 'user.email', 'test@example.com']);
-  git(dir, ['config', 'user.name', 'test']);
-  git(dir, ['config', 'commit.gpgsign', 'false']);
-  fs.mkdirSync(path.join(dir, '.githooks'));
-  fs.mkdirSync(path.join(dir, '.claude'));
-  fs.writeFileSync(path.join(dir, '.githooks', 'pre-commit'), guardText, { mode: 0o755 });
-  git(dir, ['config', 'core.hooksPath', '.githooks']);
-  if (!trackRegistry) fs.writeFileSync(path.join(dir, '.gitignore'), '.claude/registry.md\n');
-  setRegistry(dir, '');
-  git(dir, ['add', '-A']);
-  const init = git(dir, ['commit', '-qm', 'init']);
-  assert.strictEqual(init.status, 0, `init commit failed: ${init.stderr}`);
-  return dir;
-}
-
-function setRegistry(dir, rows, header = ['| # | Task | Step | Branch | Claimed (UTC) |', '|---|---|---|---|---|', '| 0 | mainline | | | |']) {
-  fs.writeFileSync(
-    path.join(dir, '.claude', 'registry.md'),
-    [
-      '# Registry',
-      '<!-- harness:active -->',
-      ...header,
-      rows,
-      '<!-- /harness:active -->',
-      '',
-      '| 3000 | T-ZZ-9 port range | |',
-      ''
-    ].join('\n')
-  );
-}
-
-function tryCommit(dir) {
-  fs.appendFileSync(path.join(dir, 'work.txt'), 'x\n');
-  git(dir, ['add', 'work.txt']);
-  const result = git(dir, ['commit', '-qm', 'work']);
-  if (result.status !== 0) git(dir, ['reset', '-q']);
-  return result;
-}
-
-const HELD = '| 1 | `T-AB-12` | 2 | task/T-AB-12-thing | 2026-10-09T10:00Z |';
-
-/** The four cases the guard exists for, as [label, setup, expectAllowed]. */
-const CASES = [
-  ['mainline, no rows held → allow', dir => setRegistry(dir, ''), true],
-  ['mainline while a run holds a row → refuse', dir => setRegistry(dir, HELD), false],
-  ['the owning task branch → allow', dir => { git(dir, ['switch', '-qc', 'task/T-AB-12-thing']); setRegistry(dir, HELD); }, true],
-  ['a foreign task branch whose id appears only outside the active section → refuse', dir => { git(dir, ['switch', '-qc', 'task/T-ZZ-9-other']); setRegistry(dir, HELD); }, false]
-];
-
-if (!hasGit) {
-  console.log('  - skipped: git is not available');
-} else {
-  for (const [label, setup, allowed] of CASES) {
-    test(label, () => {
-      const dir = guardedRepo();
-      setup(dir);
-      const result = tryCommit(dir);
-      assert.strictEqual(result.status === 0, allowed, `status ${result.status}: ${result.stderr.trim()}`);
-      if (!allowed) assert.match(result.stderr, /harness guard: REFUSE/);
-    });
-  }
-
-  test('id pattern takes the whole multi-part id and only the first id of a range branch', () => {
-    const pattern = fs.readFileSync(GUARD, 'utf8').match(/^ID_PATTERN='([^']+)'/m)[1];
-    const re = new RegExp(pattern);
-    const cases = { 'task/T-AB-12-thing': 'T-AB-12', 'segment/P0-12-P0-11': 'P0-12', 'x/T-SEC-030b-edge': 'T-SEC-030b', 'T-I18N-003': 'T-I18N-003' };
-    for (const [branch, id] of Object.entries(cases)) {
-      assert.strictEqual((branch.match(re) || [])[0], id, branch);
-    }
-  });
-
-  test('a linked worktree reads the lock held in the main checkout', () => {
-    const dir = guardedRepo();
-    const wt = `${dir}-wt`;
-    assert.strictEqual(git(dir, ['worktree', 'add', '-q', wt, '-b', 'task/T-QQ-1-wt']).status, 0);
-    try {
-      assert.notStrictEqual(tryCommit(wt).status, 0, 'refused before its row is claimed');
-      // the shipped scope is checkout: the row names the checkout it locks
-      setRegistry(dir, `| 1 | \`T-QQ-1\` | 1 | task/T-QQ-1-wt | ${wt} | 2026-10-09T11:00Z |`,
-        ['| # | Task | Step | Branch | Worktree | Claimed (UTC) |', '|---|---|---|---|---|---|', '| 0 | mainline | | | main | |']);
-      const allowed = tryCommit(wt);
-      assert.strictEqual(allowed.status, 0, allowed.stderr);
-    } finally {
-      git(dir, ['worktree', 'remove', '--force', wt]);
-    }
-  });
-
-  test('a tracked registry: the release commit is allowed, other commits after release are not', () => {
-    const dir = guardedRepo(undefined, { trackRegistry: true });
-    git(dir, ['switch', '-qc', 'task/T-AB-12-thing']);
-    setRegistry(dir, HELD);
-    git(dir, ['add', '.claude/registry.md']);
-    assert.strictEqual(git(dir, ['commit', '-qm', 'claim']).status, 0, 'claim commit');
-    setRegistry(dir, '');
-    git(dir, ['add', '.claude/registry.md']);
-    const release = git(dir, ['commit', '-qm', 'release']);
-    assert.strictEqual(release.status, 0, release.stderr);
-    assert.notStrictEqual(tryCommit(dir).status, 0, 'work after release is refused');
-  });
-
-  test('mutation: with the refuse logic removed, the refusing cases go green (the tests can fail)', () => {
-    const mutant = fs.readFileSync(GUARD, 'utf8').replace(/exit 1\n/, 'exit 0\n');
-    assert.notStrictEqual(mutant, fs.readFileSync(GUARD, 'utf8'), 'mutation applied');
-    for (const [label, setup, allowed] of CASES.filter(c => !c[2])) {
-      const dir = guardedRepo(mutant);
-      setup(dir);
-      assert.strictEqual(tryCommit(dir).status, 0, `mutant still refused: ${label}`);
-      assert.strictEqual(allowed, false);
-    }
-  });
-}
-
-// ── the context-budget hook ─────────────────────────────────────────────────
-
-console.log('\nharness skills: context-budget hook template');
-
-function transcript(tokens, extra = []) {
-  const dir = tmp('ctx-budget-');
-  const file = path.join(dir, 't.jsonl');
-  const lines = [
-    { type: 'user', message: { content: 'hi' } },
-    { type: 'assistant', message: { model: 'claude-opus', usage: { input_tokens: 10, cache_read_input_tokens: tokens - 10, cache_creation_input_tokens: 0 } } },
-    ...extra
-  ];
-  fs.writeFileSync(file, `${lines.map(l => JSON.stringify(l)).join('\n')}\n`);
-  return file;
-}
-
-function runHook(event, file, raw) {
-  const input = raw ?? JSON.stringify({ hook_event_name: event, transcript_path: file });
-  // Hermetic: no developer settings file or window variable moves the limit.
-  const env = { ...process.env, HOME: tmp('ctx-budget-home-') };
-  for (const key of ['CONTEXT_BUDGET_WARN', 'CONTEXT_BUDGET_LIMIT', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'CLAUDE_PROJECT_DIR']) delete env[key];
-  const result = spawnSync(process.execPath, [BUDGET], { input, encoding: 'utf8', env });
-  return { status: result.status, out: result.stdout ? JSON.parse(result.stdout) : null };
-}
-
-test('under the warning budget: the model gets the figure, Stop prints nothing', () => {
-  const file = transcript(219_000);
-  const prompt = runHook('UserPromptSubmit', file);
-  assert.strictEqual(prompt.status, 0);
-  assert.match(prompt.out.hookSpecificOutput.additionalContext, /~219K \(under 220K/);
-  assert.strictEqual(runHook('Stop', file).out, null);
-});
-
-test('past the warning budget: Stop stays silent, the owner never manages the context', () => {
-  const { status, out } = runHook('Stop', transcript(221_000));
-  assert.strictEqual(status, 0);
-  assert.strictEqual(out, null);
-});
-
-test('past the limit: the model is told to persist state and keep working, never to hand off', () => {
-  const { out } = runHook('UserPromptSubmit', transcript(261_000));
-  const text = out.hookSpecificOutput.additionalContext;
-  assert.match(text, /over the 260K budget/);
-  assert.doesNotMatch(text.replace(/never ask for a new session/gi, ''), /new session|hand ?off/i);
-});
-
-test('the skill references never tell a run to start a new session', () => {
-  for (const file of fs.readdirSync(path.join(BOOTSTRAP, 'reference'))) {
-    const text = fs.readFileSync(path.join(BOOTSTRAP, 'reference', file), 'utf8');
-    for (const line of text.split('\n')) {
-      if (/\b(start|open) a new session\b/i.test(line)) {
-        // Only allowed where the line records or forbids it.
-        assert.match(line, /never|origin|said|budget rule|reversed|recommended|"start a new session"/i, `${file}: ${line.trim()}`);
-      }
-    }
-  }
-});
-
-test('sidechain (subagent) usage is ignored — the main thread figure wins', () => {
-  const file = transcript(100_000, [{ type: 'assistant', isSidechain: true, message: { model: 'claude-sonnet', usage: { input_tokens: 900_000 } } }]);
-  const { out } = runHook('UserPromptSubmit', file);
-  assert.match(out.hookSpecificOutput.additionalContext, /~100K/);
-});
-
-test('malformed input or a missing transcript never fails the turn', () => {
-  assert.deepStrictEqual(runHook('Stop', null, 'not json'), { status: 0, out: null });
-  assert.deepStrictEqual(runHook('Stop', '/nonexistent/t.jsonl'), { status: 0, out: null });
-});
 
 // ── reference text (js.8) ───────────────────────────────────────────────────
 
@@ -623,12 +447,6 @@ test("harness-targets.md: ZCode's shells name the host, and its guards run from 
   assert.ok(pre.every(e => e.hooks.every(h => h.type === 'command' && h.timeout === 10)), 'a ZCode guard has no timeout of 10');
 });
 
-test("edit-guard.mjs's header names ZCode and its hooks.enabled switch", () => {
-  const head = fs.readFileSync(path.join(BOOTSTRAP, 'templates', 'edit-guard.mjs'), 'utf8').split('\n').slice(0, 24).join('\n');
-  assert.ok(head.includes('ZCode'), "edit-guard.mjs's header does not name ZCode");
-  assert.ok(/hooks\.enabled: true/.test(head), "edit-guard.mjs's header does not say ZCode needs hooks.enabled: true");
-});
-
 test('autoCompactWindow only lowers: context.md names the order and what the hook cannot see; runner.md and harness-targets.md say so', () => {
   const context = squashed('reference/context.md');
   for (const need of ['--autocompact', 'modelSettings', 'managed settings', '--settings', 'CONTEXT_BUDGET_LIMIT']) {
@@ -798,13 +616,13 @@ test("the record and Gate 2 measure a deliverable from its own start, and Gate 2
 
 test("the step markers name the done command, tell review-gate's rounds from a step's, and keep an eleven-step install's own ids", () => {
   const runner = squashed('reference/runner.md');
-  assert.ok(runner.includes('so `done` (`node scripts/unit-step.mjs <unit> <step> done`) is needed only after the last step and before a stop'), 'runner.md does not give the done command');
+  assert.ok(runner.includes('so `done` (`harness run unit-step <unit> <step> done`) is needed only after the last step and before a stop'), 'runner.md does not give the done command');
   const core = fs.readFileSync(path.join(TEMPLATES, 'scripts', 'lib', 'unit-step-core.mjs'), 'utf8');
   assert.ok(core.includes("export const EVENTS = ['start', 'done'];"), 'unit-step-core.mjs has no done event');
   assert.ok(runner.includes("review-gate counts fix rounds, not step rounds, so its `--round 1` runs inside step 8's round 2"), 'runner.md does not tell review-gate rounds from step rounds');
   assert.ok(runner.includes('keep their numbers, and those numbers are their step ids: in the markers, the dispatch tags and the ledger'), "an eleven-step install's numbers are not its step ids");
   assert.ok(runner.includes('Such an install reads this file\'s step numbers through the correspondence: "step 9" is its ship step.'), 'runner.md does not say how an eleven-step install reads its step numbers');
-  assert.ok(runner.includes('**The plain `node scripts/harness-due.mjs` runs once, at the end of the run**, never after each land'), 'the plain due-check does not run once, at the end of the run');
+  assert.ok(runner.includes('**The plain `harness due` runs once, at the end of the run**, never after each land'), 'the plain due-check does not run once, at the end of the run');
 });
 
 test('a Missed by harness that comes after the land gets a commit of its own, and the row is undated until then', () => {
@@ -813,7 +631,7 @@ test('a Missed by harness that comes after the land gets a commit of its own, an
   assert.ok(at9 >= 0, 'runner.md has no step 9 heading');
   const step9 = runner.slice(at9, runner.indexOf('**Step 10', at9));
   assert.ok(step9.includes('**A Missed that comes after the land** — the merge policy merged, and the owner spoke later — goes in a commit of its own that edits that row'), 'step 9 has no rule for a Missed after the land');
-  assert.ok(step9.includes('(under `SCOPE=repo` the guard refuses a mainline commit while any row is held)') && step9.includes("Until it is committed the row has no date, and the retro's digest says so (`learning.md`)"), "step 9's Missed rule does not say where it commits or what the retro shows");
+  assert.ok(step9.includes('(under `SCOPE=repo` the guard refuses a mainline commit while any row is held)') && step9.includes('Until it is committed the row has no date, and the daily note says so (`learning.md`)'), "step 9's Missed rule does not say where it commits or what the retro shows");
   const log = squashed('reference/log-format.md');
   assert.ok(log.includes('filled from what the owner volunteered at Gate 2, before the land commit, never asked as a question'), "log-format.md's Missed row does not say it is filled before the land commit");
   assert.ok(log.includes('One the owner volunteers after the land gets a commit of its own (`runner.md` › Step 9)'), "log-format.md's Missed row does not cover one that comes after the land");
@@ -878,9 +696,9 @@ test('scope-guard.md: the steps file is committed when the state file is, and st
   assert.ok(squashed('reference/scope-guard.md').includes('Committed when the state file is, at the same three points — where the project keeps its state files out of git, both stay on this machine — and kept after the unit lands'), 'scope-guard.md commits the steps file whatever the state file does');
 });
 
-test("learning.md: the digest is committed as written, and a row is dated by git blame -w with only the repository's ignore file, as retro-gather runs it", () => {
+test("learning.md keeps the retro digest out of the repository (v14), and a row is dated by git blame -w with only the repository's ignore file, as retro-gather runs it", () => {
   const learning = squashed('reference/learning.md');
-  assert.ok(learning.includes('**The digest is committed as the retro wrote it.**') && learning.includes("list `REPORTS_DIR` in the project formatter's ignore file (`.prettierignore` or its equivalent)"), "learning.md does not keep the digest out of the project's formatter");
+  assert.ok(learning.includes('**The digest stays out of the repository (v14).**') && learning.includes('`REPORTS.retro` in `harness-due-core` defaults to `null`'), 'learning.md does not keep the retro digest out of the repository');
   const at = learning.indexOf('**How a row gets its date.**');
   assert.ok(at >= 0 && learning.includes('› How a row gets its date)'), 'learning.md has no "How a row gets its date" paragraph for the retro to cite');
   const para = learning.slice(at, learning.indexOf('`[M]`', at));
@@ -906,17 +724,22 @@ const metadataVersion = dir => {
   assert.ok(version, `${path.basename(dir)}'s SKILL.md names no metadata version`);
   return Number(version[1]);
 };
-/** A template module's exports, run in node: RegExps (alone or in a list) as their source text. */
-function exported(rel, names) {
-  const url = require('url').pathToFileURL(path.join(TEMPLATES, rel)).href;
+/**
+ * A template module's exports, run in node: RegExps (alone or in a list) as their source text. A
+ * literal and a b('<module>', 'X', <default>) binding read alike: HARNESS_BINDINGS=off gives every
+ * b() its template default, whatever .agents/harness.json the working directory has. `root` holds
+ * `rel` (default: the templates).
+ */
+function exported(rel, names, root = TEMPLATES) {
+  const url = require('url').pathToFileURL(path.join(root, rel)).href;
   const code = `const m = await import(${JSON.stringify(url)}); const show = (v) => (v instanceof RegExp ? String(v) : Array.isArray(v) ? v.map((x) => (x instanceof RegExp ? String(x) : x)) : v); console.log(JSON.stringify(Object.fromEntries(${JSON.stringify(names)}.map((n) => [n, show(m[n])]))));`;
-  const run = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' });
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env: { ...process.env, HARNESS_BINDINGS: 'off' } });
   assert.strictEqual(run.status, 0, run.stderr);
   return JSON.parse(run.stdout);
 }
 const cleanGit = { env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } };
 
-test("upgrade.md has a version row 13 for 2.2.3-js.16, and both skills, the manifest example and the upgrade's last step name its newest row", () => {
+test("upgrade.md has a version row 14 for 2.2.3-js.18, and both skills, the manifest example and the upgrade's last step name its newest row", () => {
   const text = upgradeMd();
   assert.match(text, /^\| 6 \| 2\.2\.3-js\.8 \| /m, 'the version table has no row 6 for 2.2.3-js.8');
   assert.match(text, /^\| 7 \| 2\.2\.3-js\.10 \| /m, 'the version table has no row 7 for 2.2.3-js.10');
@@ -926,6 +749,7 @@ test("upgrade.md has a version row 13 for 2.2.3-js.16, and both skills, the mani
   assert.match(text, /^\| 11 \| 2\.2\.3-js\.14 \| /m, 'the version table has no row 11 for 2.2.3-js.14');
   assert.match(text, /^\| 12 \| 2\.2\.3-js\.15 \| /m, 'the version table has no row 12 for 2.2.3-js.15');
   assert.match(text, /^\| 13 \| 2\.2\.3-js\.16 \| /m, 'the version table has no row 13 for 2.2.3-js.16');
+  assert.match(text, /^\| 14 \| 2\.2\.3-js\.18 \| /m, 'the version table has no row 14 for 2.2.3-js.18');
   const table = text.slice(text.indexOf('## Version table'));
   const newest = Math.max(...[...table.matchAll(/^\| (\d+) \| /gm)].map(m => Number(m[1])));
   for (const dir of [BOOTSTRAP, DELEGATE]) {
@@ -934,7 +758,7 @@ test("upgrade.md has a version row 13 for 2.2.3-js.16, and both skills, the mani
   assert.ok(text.includes(`"skillVersion": ${newest},`), 'the manifest example is not at the newest version');
   const flat = squashed('reference/upgrade.md');
   assert.ok(flat.includes(`and the manifest written at \`skillVersion\` ${newest}.`), 'the upgrade does not end at the newest version');
-  assert.ok(flat.includes('a v12 install the v13 row, a v11 install the v12 and v13 rows, a v10 install the v11 to v13 rows, a v3 install the v4 to v13 rows, a v2 install the v3 row as well'), 'Skipping versions does not route a v12, v11, v10 or v3 install to v13');
+  assert.ok(flat.includes('a v13 install the v14 row, a v12 install the v13 and v14 rows, a v11 install the v12 to v14 rows, a v3 install the v4 to v14 rows, a v2 install the v3 row as well'), 'Skipping versions does not route a v13, v12, v11 or v3 install to v14');
 });
 
 test('v11: the owner key asks on Claude Code, a claim hears only what blocks it, and FULL is the session\'s, its known reds no fix round', () => {
@@ -949,11 +773,11 @@ test('v11: the owner key asks on Claude Code, a claim hears only what blocks it,
   assert.ok(squashed('reference/harness-targets.md').includes('it refuses, ending `` The owner runs it: `! <the command>` ``'), "harness-targets.md does not give the owner key's refusal");
   const runner = squashed('reference/runner.md');
   for (const part of [
-    'prints only what blocks the claim: `DUE preflight` and `WAIT`.',
+    'prints only what blocks the claim: `DUE preflight`, `WAIT` and `BUDGET`.',
     '`WAIT <unit> — …`, exit 1 with `--claim`: a harness unit while a product unit is held or parked',
     '**Never a unit, never mid-unit, never the reason to pause one.**',
     '**Asks are the run\'s last action.**',
-    'Executors and reviewers run `bash scripts/run-gates.sh --since <slice base>`, never FULL',
+    'Executors and reviewers run `harness gates --since <slice base>`, never FULL',
     '**Known reds.**',
     'prints `KNOWN` instead of `FAIL`: it counts as no failure, is never a fix round, never a reason to re-run FULL and never cached.',
   ]) assert.ok(runner.includes(part), `runner.md lacks: ${part}`);
@@ -1075,7 +899,8 @@ test('upgrade.md: a reference change takes a version, the base gets a sheet row,
 
 test('upgrade.md names, as the cores that land together, exactly the import sets of the template cores', () => {
   const lib = path.join(TEMPLATES, 'scripts', 'lib');
-  const cores = fs.readdirSync(lib).filter(f => f.endsWith('.mjs') && !f.endsWith('.test.mjs')).map(f => f.slice(0, -4));
+  // bindings.mjs is the loader every core reads its [B] values through, not a core: importing it ties no two cores
+  const cores = fs.readdirSync(lib).filter(f => f.endsWith('.mjs') && !f.endsWith('.test.mjs') && f !== 'bindings.mjs').map(f => f.slice(0, -4));
   const up = Object.fromEntries(cores.map(core => [core, core]));
   const find = core => (up[core] === core ? core : (up[core] = find(up[core])));
   for (const core of cores) {
@@ -1128,8 +953,7 @@ test("upgrade.md's v6 section states each new binding's template default, and ea
   const source = rel => fs.readFileSync(path.join(TEMPLATES, rel), 'utf8');
   const lib = name => `scripts/lib/${name}.mjs`;
   const list = words => words.map(word => `\`${word}\``).join(', ');
-  assert.match(source('harness-guard.sh'), /^MAINLINE="main" /m, "the commit guard's MAINLINE default is not main");
-  assert.ok(v6.includes('`MAINLINE` in the commit guard (`main`)'), 'the v6 section does not state MAINLINE');
+  // the guards' bindings (MAINLINE, SCOPE, MERGE_GUARD, HOOK_FILES, PROTECTED) are checked in harness-guard-scope.test.js
   assert.ok(v6.includes("**New bindings, each defaulting to v5's behaviour but two.**") && v6.includes('The two: v5 ran `codex` from `PATH` (bind `CODEX_CANDIDATES` to `[]` to keep that), and v5 skipped the instruction files as docs, which v6 reviews'), 'the v6 section says every new binding keeps v5\'s behaviour');
   assert.ok(v6.includes('The `rules` block comes from a template (`templates/agents-rules.md`, 8 bytes longer): where the manifest records that `template`, the block reads `template newer` and merges as Step 2 merges a block; where it records none, the block is regenerated and diffed with the rest.'), 'the v6 section regenerates a rules block its manifest records as template-backed');
   const { CODEX_CANDIDATES } = exported(lib('codex-run-core'), ['CODEX_CANDIDATES']);
@@ -1147,7 +971,6 @@ test("upgrade.md's v6 section states each new binding's template default, and ea
   assert.ok(v6.includes('`LOG_COLUMNS` in `unit-record-core.mjs`'), 'the v6 section does not state LOG_COLUMNS');
   const conflicts = v6.slice(v6.indexOf('**Where else the merge conflicts.**'), v6.indexOf('**What the owner reviews again.**'));
   const bound = [
-    ['harness-guard.sh', ['SCOPE']], [lib('harness-guard.test'), ['MERGE_GUARD', 'HOOK_FILES']], ['edit-guard.mjs', ['PROTECTED']],
     ['scripts/check-agent-docs.mjs', ['budgets', 'statePattern', 'pathPrefixes']], [lib('docs-drift-core'), ['IGNORE_TOKENS', 'GENERIC']],
     [lib('estimate-core'), ['TIERS']], [lib('harness-due-core'), ['MAIN', 'PHASE_OF', 'COMMANDS']], [lib('harness-host-core'), ['MODELS_FILE']],
     [lib('retro-core'), ['REPORTS_DIR', 'PLANS_DIR']], [lib('review-gate-core'), ['TESTS']], [lib('unit-record-core'), ['MAX_COMMITS']],
@@ -1155,7 +978,8 @@ test("upgrade.md's v6 section states each new binding's template default, and ea
   for (const [file, names] of bound) {
     for (const name of names) {
       assert.ok(conflicts.includes(`\`${name}\``), `the conflict list does not name ${name}`);
-      assert.match(source(file), new RegExp(`^\\s*(?:export const |const )?${name}(?:=| = |: )`, 'm'), `${file} binds no ${name}`);
+      // a literal and a b('<module>', '<name>', <default>) binding alike; a line break may follow the =
+      assert.match(source(file), new RegExp(`^\\s*(?:export const |const )?${name}(?:=|\\s+=\\s+|: )`, 'm'), `${file} binds no ${name}`);
     }
   }
 });
@@ -1323,36 +1147,70 @@ test("upgrade.md's v9 section moves the run's blocks, asks the stakes and the re
 
 // ── RECORDS: one pattern in the gates and both review wrappers ───────────────
 
-/** The RECORDS pattern each file binds, as regex source text. */
-function recordsPatterns(gates, codexCore, claudeCore) {
-  const shell = gates.match(/^RECORDS='([^']*)'$/m);
-  const js = text => (text.match(/^export const RECORDS = \/(.*)\/;$/m) || [])[1];
-  return { gates: shell && shell[1], codex: js(codexCore), claude: js(claudeCore) };
+/** A module's RECORDS default as regex source text, read through exported(): a literal or a b() binding. */
+function recordsSource(rel, root) {
+  const shown = exported(rel, ['RECORDS'], root).RECORDS;
+  return typeof shown === 'string' && shown.startsWith('/') ? shown.slice(1, shown.lastIndexOf('/')) : undefined;
+}
+
+/** The RECORDS pattern each file binds, as regex source text; `root` holds the cores (default: the templates). */
+function recordsPatterns(gates, root) {
+  return {
+    gates: gateBindings(gates).get('RECORDS'),
+    codex: recordsSource('scripts/lib/codex-run-core.mjs', root),
+    claude: recordsSource('scripts/lib/claude-run-core.mjs', root),
+  };
 }
 
 test('RECORDS: run-gates.sh, codex-run-core.mjs and claude-run-core.mjs bind one pattern', () => {
-  const read = rel => fs.readFileSync(path.join(BOOTSTRAP, 'templates', rel), 'utf8');
-  const gates = read('run-gates.sh');
-  const codex = read('scripts/lib/codex-run-core.mjs');
-  const claude = read('scripts/lib/claude-run-core.mjs');
-  const seen = recordsPatterns(gates, codex, claude);
+  const gates = fs.readFileSync(path.join(TEMPLATES, 'run-gates.sh'), 'utf8');
+  const seen = recordsPatterns(gates);
   for (const [file, source] of Object.entries(seen)) assert.ok(source, `no RECORDS binding found in the ${file} file`);
   // the shell copy is an ERE; a JS literal escapes the slashes it needs to
   const plain = source => source.replace(/\\\//g, '/');
   assert.strictEqual(plain(seen.codex), seen.gates, 'codex-run-core RECORDS differs from run-gates.sh');
   assert.strictEqual(seen.claude, seen.codex, 'claude-run-core RECORDS differs from codex-run-core');
-  // mutant: a wrapper that widens its copy must fail the check
-  const wider = recordsPatterns(gates, codex.replace('steps\\.jsonl)', 'steps\\.jsonl|log\\.md)'), claude);
+  // mutant: a wrapper that widens its copy must fail the check (a copy of the lib, the core edited there)
+  const root = tmp('hb-records-');
+  const lib = path.join(root, 'scripts', 'lib');
+  fs.cpSync(path.join(TEMPLATES, 'scripts', 'lib'), lib, { recursive: true });
+  const codexFile = path.join(lib, 'codex-run-core.mjs');
+  const codex = fs.readFileSync(codexFile, 'utf8');
+  const widened = codex.replace('steps\\.jsonl)', 'steps\\.jsonl|log\\.md)');
+  assert.notStrictEqual(widened, codex, 'mutation did not apply');
+  fs.writeFileSync(codexFile, widened);
+  const wider = recordsPatterns(gates, root);
   assert.notStrictEqual(wider.codex, seen.codex, 'mutation did not apply');
   assert.notStrictEqual(plain(wider.codex), seen.gates, 'a widened codex-run RECORDS still matches');
+  // both binding forms read alike: the literal and the loader's b('<module>', 'RECORDS', <default>)
+  fs.writeFileSync(path.join(lib, 'records-literal.mjs'), `export const RECORDS = /${seen.codex}/;\n`);
+  fs.writeFileSync(path.join(lib, 'records-bound.mjs'), `import { b } from './bindings.mjs';\nexport const RECORDS = b('records-bound', 'RECORDS', /${seen.codex}/);\n`);
+  for (const form of ['records-literal', 'records-bound']) {
+    assert.strictEqual(recordsSource(`scripts/lib/${form}.mjs`, root), seen.codex, `RECORDS reads differently in the ${form} form`);
+  }
 });
 
 // ── the shipped run-gates test: an install's bindings never reach it ──────────
 
-/** run-gates.sh's [B] bindings, each name to the value its line assigns, quotes dropped. */
+/**
+ * run-gates.sh's [B] bindings, each name to the value its line assigns, quotes dropped. A binding is
+ * a NAME=value line in a run of comment and assignment lines that a `# [B]` comment opens (a blank
+ * or any other line ends the run), or a line that carries its own trailing `# [B]` comment. A value
+ * is a bare word or '...', a quote inside written '\'' as `harness bindings --sh` prints it.
+ */
 function gateBindings(gates) {
-  const lines = gates.matchAll(/^# \[B\][^\n]*\n(?:#[^\n]*\n)*([A-Z_]+)=(?:'([^']*)'|(\S*))$/gm);
-  return new Map([...lines].map(m => [m[1], m[2] ?? m[3]]));
+  const assign = /^([A-Z_][A-Z0-9_]*)=(?:'((?:[^']|'\\'')*)'|(\S*))(?:\s+(#.*))?$/;
+  const out = new Map();
+  let open = false;
+  for (const line of gates.split('\n')) {
+    if (/^# \[B\]/.test(line)) open = true;
+    else if (!line.startsWith('#')) {
+      const m = line.match(assign);
+      if (!m) open = false;
+      else if (open || /^#\s*\[B\]/.test(m[4] || '')) out.set(m[1], m[2] !== undefined ? m[2].replace(/'\\''/g, "'") : m[3]);
+    }
+  }
+  return out;
 }
 
 /** What runCopy gives each binding: its RUN_GATES_ env value, or SCOPED_PATHS's template constant. */
@@ -1385,6 +1243,13 @@ test('run-gates.test.mjs: runCopy gives every [B] binding the template value (or
   const runTest = fs.readFileSync(path.join(BOOTSTRAP, 'templates', 'scripts', 'lib', 'run-gates.test.mjs'), 'utf8');
   assert.ok(gateBindings(gates).size >= 12, `too few bindings found: ${[...gateBindings(gates).keys()]}`);
   assert.deepStrictEqual(bindingMismatches(gates, runTest), []);
+  // the same bindings read alike inline: NAME='...' lines under one [B] comment, as `harness bindings --sh`
+  // prints them (a quote as '\''), or each line marked # [B] itself; a blank line ends a run
+  const want = gateBindings(gates);
+  const shLines = [...want].map(([name, value]) => `${name}='${value.replace(/'/g, "'\\''")}'`);
+  assert.deepStrictEqual(gateBindings(`# [B] bindings\n${shLines.join('\n')}\n\nSINCE=""\n`), want);
+  assert.deepStrictEqual(gateBindings(shLines.map(line => `${line}  # [B]\n\n`).join('')), want);
+  assert.strictEqual(gateBindings("# [B] x\nMAINLINE='ma'\\''in'\n").get('MAINLINE'), "ma'in");
   // mutants: a runCopy that drops SERIAL, or runs two gates at once, must fail the check
   const dropped = runTest.replace(/^ {4}RUN_GATES_SERIAL: '',\n/m, '');
   assert.notStrictEqual(dropped, runTest, 'mutation did not apply');

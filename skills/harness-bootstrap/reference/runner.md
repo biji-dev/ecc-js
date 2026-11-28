@@ -18,31 +18,45 @@ loses nothing but the current step.
 queue; `/task-runner <unit>` runs that unit, then the queue; `/task-runner <unit>
 only`, that unit alone. It runs under the standing grant (`gate-design.md` › The
 standing grant); a kickoff only narrows it. After a land, announce the next unit in
-one line and start it, in this order: a unit that can land; answered parked units;
-the next ready **original plan row**; follow-ups the owner scheduled, one at a time
-and only when no plan row is ready. Stop only on a command's word — all left
-waiting on the owner (`gate-design.md` › Parking a unit), a `Stop:` line, the host's
-own usage limit — or when nothing passes the relevance test: then end on
-`DONE — <what landed>`, adding `owner: <n> open` when something waits on the owner
-(the `OWED` lines go to the digest, › Due-checks). Never invent work. An admission
-refusal for memory (exit 97) re-queues the run with no owner message, and two in a
-row go into the state line as a fact, never a question; a second family out of
-quota is `degraded`, never a stop, and a pass its safety filter refused reruns on
-Opus (`refused`).
+one line and start it, **in queue order, never by instruction:** a unit that can land,
+or a parked one whose wait cleared; then the owner's product asks (a request, a
+follow-up the owner scheduled); then the next ready **product row**; only then a
+harness item that passed `harness check`, inside the budget (› The harness lane).
+At each teardown, and when intake queues a row, rewrite the registry's ready table
+from the plan: the product rows ready to claim, in this order (`commit-guard.md` ›
+The registry). Stop only on a command's word — all left waiting on the owner (`gate-design.md` ›
+Parking a unit), a `Stop:` line, the host's own usage limit — or when nothing passes
+the relevance test: then end on `DONE — <what landed>`, adding `owner: <n> open` when
+something waits on the owner (the `OWED` lines go to the digest, › Due-checks). Never
+invent work. **A wait never holds the lane:** past 15 minutes the unit parks
+(`gate-design.md` › Parking a unit); an admission or disk refusal re-queues with no
+owner message (`machine.md`); a second family past 90% of its meter is switched or
+`degraded` in one line (`cross-model.md`); a refused pass reruns on Opus (`refused`).
 > Origin: 28 of 118 sessions in the third project ended in a hand-off, about 90%
 > forced by a "start a new session" budget rule; v7's offers drew 94 keep-lines, 38
 > `/clear`s and 33 "what's next" prompts in 14 days (`rules.md` §3).
+> Origin, the v13 week: "product first" was an instruction, and harness units still
+> held three installs' product slot for 154 h, about 90 h and 26.5 h.
 
 `[M]` **Asks are the run's last action.** A unit whose landing needs the owner key (a
-`GUARDS` diff or an upgrade, `commit-guard.md`) parks with its merge ready and the
-run goes on. Before asking, the session runs everything the merge hook will run —
-the landing check and any merge-time suite — on a branch that already holds the
-mainline's tip. At the run's end it asks in one chat line ("2 guard merges ready: …
-— merge?") and ends its turn; on the owner's yes it runs each
-`HARNESS_LANDING=owner git merge --no-ff <branch>` itself, one at a time, so each
-dialog appears while the owner is looking. **It never prints a command for the
-owner to type.** The owner-fact cards go out in the same message. The end message adds one `Later (harness): …` line, the digest and, with
-the product queue dry, the `cleanup available:` line (`hygiene.md`).
+`GUARDS` diff, `commit-guard.md`) parks with its merge ready and the run goes on.
+Before asking, the session runs everything the merge hook will run — the landing
+check and any merge-time suite — on a branch that already holds the mainline's tip.
+The asks go out in the day's owner window (`gate-design.md` › Owner stops), one chat
+line ("2 guard merges ready: … — merge?") with the open cards. **An owner-key merge
+is one prompt:** on the yes the session runs each `HARNESS_LANDING=owner git merge
+--no-ff <branch>` itself, one at a time, and never prints a command for the owner to
+type. The end message adds one `Later (harness): …` line, the digest, the week's
+visible result and, with the product queue dry, `cleanup available:` (`hygiene.md`).
+
+`[M]` **Never silent.** A long step prints a heartbeat line every 5 minutes (`<unit>
+s<step> · <what runs> · <elapsed>`) and a done notice. Silence over 20 minutes with
+work in flight makes the controller check the task list and the wrappers' `--status`.
+> Origin: about 18 h of silent stalls in the v13 week; "stuck?" asked 6 times.
+
+`[M]` **Something users can see every week** — a deploy, a store release or a demo
+(`gate-design.md` › The deploy list); when none is possible, the daily note says why.
+> Origin: one install's 7 fixes landed and waited undeployed.
 
 `[M]` **The relevance test.** Anything that is not a plan row or the owner's own
 request — a unit, a fix round, a review lane, a card option, a follow-up — passes
@@ -65,15 +79,17 @@ generated or large file is never `Read` in the main session (`context.md`). **A
 report is a claim** it checks against the plan, the diff and the Scope block before
 acting on it.
 
-`[M]` Short, pointing at the harness file rather than restating it. Production
-runners grew to about 250 lines; past that, move rules into the harness file and
-cite them.
+`[M]` **This file is the runner** (`$HARNESS_HOME/runtime/current/reference/runner.md`).
+A project keeps one page of at most 80 lines, `.agents/skills/task-runner/SKILL.md`
+with its relative symlink at `.claude/skills/task-runner` (`harness-targets.md`): the
+plan file, the ids, the product rules and a pointer here. Beside it, `process.md`
+holds the run's blocks (`harness-targets.md` › The run's blocks), read before step 0
+and on every resume.
 
-`[M]` **Generated to `.agents/skills/task-runner/SKILL.md`**, with a committed
-relative symlink at `.claude/skills/task-runner` (`harness-targets.md`). An
-upgrade keeps an existing runner's name through the manifest's `roles`. Beside it,
-`process.md` holds the run's blocks (`harness-targets.md` › The run's blocks); the
-runner reads it before step 0 and on every resume.
+`[M]` **Commands come from the runtime.** `harness run <script> …` runs what an
+install before v14 ran as `node scripts/<script>.mjs …`; `harness due` is the
+due-checks, and `harness gates …` passes its flags to the runtime's `run-gates.sh`;
+this file writes `harness gates …`, which a v13 copy runs as `bash scripts/run-gates.sh …`.
 
 ## Task type first — before the tier
 
@@ -98,7 +114,13 @@ skills and agents — are read by the agent-docs lint, so a change to them is
 `[M]` **Under a controller, a Docs-light or records-only diff takes no FULL slot.**
 It merges when its own checks pass: `run-gates.sh` prints `REUSED` for it through
 `DOCS_ONLY` (prose no gate reads) or `RECORDS` (state and steps files), so the
-mainline's check costs nothing. **A records-only diff never runs FULL.**
+mainline's check costs nothing. **A docs, records-only or harness-only diff never
+runs FULL.** A FULL run without `--since` whose changes since the merge base each
+match `LIGHT_PATHS` (harness files: `.agents/`, `.githooks/`, `.claude/`, `.codex/`,
+`.zcode/`, `docs/harness/`, and the `.state.md` and `.steps.jsonl` records),
+`RECORDS` or `DOCS_ONLY` runs light: the `always` gates only, `SKIP <name> (light:
+…)` for the others, `SUMMARY … (light)`. A FULL record of the same key answers it
+first (`REUSED`); a light record never answers a FULL run.
 > Origin, the v12 study: one install spent four FULL starts on a change request's
 > text edits.
 
@@ -149,7 +171,11 @@ step.
 `[M]` **One FULL per unit, last.** The closing steps run before the verify, so after
 the FULL only the land commit follows, and it holds `RECORDS` paths alone (the state
 and steps files; `RECORDS` in `run-gates.sh`). Those paths leave the gate cache's
-key, so the land commit and the merge print `REUSED`. Ledgers from before v13 keep
+key, so the land commit and the merge print `REUSED`. On the mainline's tip, a merge
+commit is measured against its first parent when the mainline's reflog says that
+parent was its previous tip (`refs/heads/<MAINLINE>@{1}`), so the merge of a branch
+that ran FULL, paths-skipped or light prints `REUSED`; with no such reflog entry (a
+fresh clone, CI) or after a fast-forward, every gate runs. Ledgers from before v13 keep
 their ids: `8c` is still the claim audit.
 > Origin, the v12 study: 2–3 FULL runs per landed unit and about 30 re-runs on an
 > unchanged tree. The claim audit, comment fixes and doc sweeps changed the tree after
@@ -158,10 +184,10 @@ their ids: `8c` is still the claim audit.
 
 ## Step markers
 
-`[M]` **Every step's start is a command, never prose:** `node scripts/unit-step.mjs <unit>
-<step> start`, chained onto the step's first command (`node scripts/unit-step.mjs EP-7 8
-start && node scripts/review-gate.mjs …`) so a marker costs no turn of its own. A start
-closes the step before it, so `done` (`node scripts/unit-step.mjs <unit> <step> done`) is
+`[M]` **Every step's start is a command, never prose:** `harness run unit-step <unit>
+<step> start`, chained onto the step's first command (`harness run unit-step EP-7 8
+start && harness run review-gate …`) so a marker costs no turn of its own. A start
+closes the step before it, so `done` (`harness run unit-step <unit> <step> done`) is
 needed only after the last step and before a stop.
 Step ids are the sequence's own (`0a`, `0`, `1` … `8a`, `8b`, `8c`, `8d`, `9`, `10`), `g1` and
 `g2` for the gates; a step's second round passes `--round 2`. review-gate counts fix
@@ -187,12 +213,12 @@ work time and the dollars per step (`log-format.md`).
 
 ## Due-checks
 
-`[M]` **Step 0 starts with `node scripts/harness-due.mjs --claim <row id>`**, which
-prints only what blocks the claim: `DUE preflight` and `WAIT`. **The plain `node
-scripts/harness-due.mjs` runs once, at the end of the run**, never after each land
-(› Shape). It reads the log, the follow-ups doc, the reports, git and the free disk,
-prints one line for each thing the harness owes, the digest capped at `DIGEST_LINES`
-(5), and never asks a question. What each line makes the runner do:
+`[M]` **Step 0 starts with `harness due --claim <row id>`**, which prints only what
+blocks the claim: `DUE preflight`, `WAIT` and `BUDGET`. **The plain `harness due` runs
+once, at the end of the run**, never after each land (› Shape). It reads the log, the
+follow-ups doc, the reports, git, the free disk and the newest daily note, prints a
+line per thing owed, the digest capped at `DIGEST_LINES` (5), and never asks. An
+install not yet on v14 runs `node scripts/harness-due.mjs` the same way:
 > Origin: due items printed 190 times, 77 of them while a product unit was held; the
 > valve was 31 owner stops and 6 owner-typed commands.
 
@@ -200,7 +226,9 @@ prints one line for each thing the harness owes, the digest capped at `DIGEST_LI
 |---|---|
 | `OWED <id> since <date> — <what>`: an owner input older than 3 days (`Owner supplies:`, `Owner decides:`), or a card asked twice (`gate-design.md` › Who decides) | goes in the digest, once a day; the end line carries only `owner: <n> open` |
 | `INBOX <unit> <gate> since <time> · <cards>`: a parked unit (`gate-design.md` › Parking a unit) | runs on with the next ready unit; once answered (its Cards cell), it is the next unit claimed |
-| `WAIT <unit> — …`, exit 1 with `--claim`: a harness unit while a product unit is held or parked | **stops the claim**; the product units go first (› The harness freeze). `--owner` skips it, on the owner's word only |
+| `WAIT <unit> — …`, exit 1 with `--claim`: a harness unit while a product unit is held or parked, or while a product row is ready | **stops the claim**; the product goes first (› The harness lane). `--owner` skips it, on the owner's word only |
+| `BUDGET <unit> — harness spend <n>% of the week's spend, over 15%`, exit 1 with `--claim` | **stops the claim** until the week's harness share is back under the budget (› The harness lane). `--owner` skips it |
+| `ALARM <measure> <value> — <cause>`: a fixed alarm in the newest daily note (no product claim in 24 h while rows are ready, a harness share over 15%, a stall over 20 minutes, …) | goes in the end message once. **Never a stop and never a unit:** an alarm about product claims or the harness share makes the next claim a product row |
 | `SPLIT <unit> — …`: a held branch past the deliverable's line cap | lands the green slices, flag-off where unfinished; the rest is the next unit. No question |
 | `DUE preflight <phase>`, exit 1: the claimed row opens a phase with no report | **stops the claim** and runs the phase preflight (`preflight.md`); its escalations become Gate 1 cards. A phase already under way is named, never stopped |
 | `REPORT sweep\|retro\|hygiene — <why> — <command>` | runs the command in the background only once the product queue is empty, or on the owner's word; the report rides in the next land commit. **Never a unit, never mid-unit, never the reason to pause one.** Cadences count product landings only; before the flip they print `HELD …` |
@@ -217,10 +245,10 @@ next check.
 > because someone asked; two ran overdue, and one "sweep due" note lived in a
 > session's memory only.
 
-`[B]` In `scripts/lib/harness-due-core.mjs`: `MAIN`, `LOG`, `FOLLOW_UPS`, `REPORTS`
-(`null` for a kind the project does not run), `STATE_DIR`, `PHASE_OF`, `CADENCE`,
-`OWED_DAYS`, `DIGEST_LINES`, `SPLIT_LINES`,
-`DISK_MIN_GB`, `WORKTREE_IDLE_HOURS`, `COMMANDS`.
+`[B]` `harness-due-core.mjs`'s, set in `.agents/harness.json`: `MAIN`, `LOG`,
+`FOLLOW_UPS`, `REPORTS` (`null` for a kind the project does not run), `STATE_DIR`,
+`PHASE_OF`, `CADENCE`, `OWED_DAYS`, `DIGEST_LINES`, `SPLIT_LINES`, `DISK_MIN_GB`,
+`WORKTREE_IDLE_HOURS`, `COMMANDS`, `HARNESS_SHARE_MAX` (0.15).
 
 ## Which steps each tier runs
 
@@ -250,26 +278,34 @@ without the plan check, lane A and the separate doc sweep; step 8 is `--tier ful
 
 ## The harness lane
 
-`[M]` **A diff of harness paths alone** (`HARNESS` in `review-gate-core.mjs`; a
-doc changes no tier's review) runs Small's column with these changes: step 1 is an
-impact note; 4 and 8c do not run; 5–7 are the shipped tests and
-`check-agent-docs.mjs`; step 8 is `--tier harness`: one cross-family review, the
-adversarial pass on round 2, and round 3 drops the change. Gate 1 is the claim
-line and Gate 2 merge when green, except that the owner takes both for a diff to
-a guard (the commit guard, its hooks, the command guard) or a gate (`run-gates.sh`,
-`review-gate.mjs`, the `gates` block), a reviewed block or the rules block — the
-landing check says `NONE` on those paths (`GUARDS`). A diff Trivial fits stays Trivial unless it edits one.
+`[M]` **A diff of harness paths alone** (`HARNESS` in `review-gate-core.mjs`: the
+bindings `.agents/harness.json`, the stubs, the project page; a doc changes no
+tier's review) runs Small's column with these changes: step 1 is an impact note; 4
+and 8c do not run; 5–7 are `harness bindings --check` and the agent-docs lint, never
+FULL; step 8 is `--tier harness`: one cross-family review, the adversarial pass on
+round 2, and round 3 drops the change. Gate 1 is the claim line and Gate 2 merge
+when green, except that the owner takes both for a diff to a guard (the commit
+guard, its hooks, the command guard) or a gate (the `gates` block), a reviewed block
+or the rules block — the landing check says `NONE` on those paths (`GUARDS`). A
+diff Trivial fits stays Trivial unless it edits one.
 > Origin: seven of one install's first eight units were its own harness, each Full.
 
-`[M]` **The harness freeze: no harness unit inside a project**, except an upgrade
-(one unit between product units, merged with the owner key; a version whose rows
-are all a replace, a keep or a clean merge has no owner card, else the owner sees
-only its new C cards and reviewed blocks, `upgrade.md`), the flip
-(`foundation.md`), a vendor-trap skill (`vendor-skill.md`) and a guard or gate
-broken now, which passes the relevance test as critical. Any other harness finding
-is one line in `docs/harness/upstream-notes.md`, read at the next skill round;
-that file is not a queue. An owner's request runs when asked, its claim line
-saying what it displaces. `harness-due --claim`'s `WAIT` checks the freeze.
+`[M]` **The harness freeze: no harness unit inside a project**, not even an
+upgrade: an upgrade is a host update plus `harness migrate` (`upgrade.md`). The one
+exception is a guard or gate broken now: it is fixed inside the product unit it
+blocks, as product work. The flip (`foundation.md`) is the foundation stage's own
+step. **A harness problem is one line, then back to product:** the project agent
+appends `- YYYY-MM-DD | <unit id or none> | <what happened, one sentence> | evidence: <path[:line] or transcript:<session id or file>:<line>> | cost: <n>h or $<n> or none | where: template or bindings`
+to `docs/harness/upstream-notes.md`, never a unit, never a card. That file is not a
+queue: the weekly harness round runs `harness check` in the skill's own repository,
+which builds what passes. No harness self-test and no records-only unit in a
+product repository.
+> Origin, the v13 week: about half the spend was harness work on the harness.
+
+`[M]` **A fix to the project's own bindings** runs only in idle capacity, inside the
+budget: 15% of the spend over the last 7 days' daily notes (`HARNESS_SHARE_MAX`),
+one Small item in flight, never a worker lane, never while a product row is ready;
+`harness due --claim`'s `WAIT` and `BUDGET` check it. An owner's request runs when asked.
 
 ## Batched rows
 
@@ -288,7 +324,7 @@ own (`segment.md` › Halting).
 ## Per-step notes
 
 **Step 0a — resume.** `[M]` A held row, an answered parked one (moved back to the
-active table first) or an existing unit branch means resume, not start. **The checkout first:** `node scripts/unit-step.mjs --where [<unit>]`; one
+active table first) or an existing unit branch means resume, not start. **The checkout first:** `harness run unit-step --where [<unit>]`; one
 candidate, `cd` there; several, ask — never pick by plan file. Read the state file;
 the row's `Step` says where the run *thought* it got to — **verify, do not trust the marker.** Restart from the earliest step you cannot
 evidence; redoing a step is cheap and never wrong. Commit uncommitted work first,
@@ -296,10 +332,13 @@ as its own commit. Never reclaim a row you do not own.
 
 **Step 0 — claim.**
 - `[M]` **The due-checks first** (› Due-checks): a missing preflight for the phase
-  this row opens, or a `WAIT` line, stops the claim before anything is held.
-- `[M]` **The host, once a session:** `node scripts/harness-host.mjs`. Its first line
+  this row opens, or a `WAIT` or `BUDGET` line, stops the claim before anything is held.
+- `[M]` **The host, once a session:** `harness run harness-host`. Its first line
   gives each role's model on this host for the claim line and the switch line, and
   each `HAZARD` line goes to the owner (`gate-design.md` › Model and effort).
+- `[M]` **No permission stop, no false ask.** The runtime pre-creates the worktree,
+  so a claim never waits on a permission prompt; never ask what a rule here decides.
+  > Origin: two installs waited 10 h and 12.9 h on permission prompts in one week.
 - `[M]` **State the claim line:** unit, type, tier, whether it touches the risk map's
   critical code or a never-auto category, both gate decisions, the model for each
   role, and on Small the Scope block. The state file's `Never-auto:` line copies the
@@ -327,14 +366,13 @@ as its own commit. Never reclaim a row you do not own.
   worktree convention. **Every kind of unit has a branch form:** plan items carry
   their id; the code half of an approved change request carries the request's id (or runs on
   `change/<slug>`, matched by the Branch cell, when requests carry none);
-  harness work, vendor-trap skills and follow-ups no unit owns run on
-  `harness/<slug>`, matched by the Branch cell, and that branch is the unit's id in
-  the registry, the log row and the merge subject: the cadences and the retro tell
-  harness work from product work by it. Write the generated paths with
+  a bindings fix and follow-ups no unit owns run on `harness/<slug>`, matched by
+  the Branch cell, and that branch is the unit's id in the registry, the log row
+  and the merge subject: the cadences and the budget tell harness work from
+  product work by it (an older install's `harness-<slug>` ids count as harness work too). Write the generated paths with
   `<unit>` (the id or the slug), never the plan's id shape alone.
 - `[M]` **In the foundation stage** (`foundation.md`) the skeleton is the one
-  product unit, Full and owner-merged; the flip follows it, and no other harness
-  unit runs first unless it blocks the flip.
+  product unit, Full and owner-merged; the flip follows it.
 - `[M]` **An owner's own push, rename or commit is a fact:** one decision-log line,
   never a finding, a follow-up or a card. Where a rule binds pushes, this claim
   carries one check row over the pushed range.
@@ -376,7 +414,7 @@ as its own commit. Never reclaim a row you do not own.
    open, do and see. **A table past the cap splits here** (`gate-design.md` ›
    Milestone size).
 2. **The P and C decision cards** — nothing else is asked.
-3. **The estimate**: `node scripts/estimate.mjs --log <harness log> --tier <tier>`
+3. **The estimate**: `harness run estimate --log <harness log> --tier <tier>`
    — per unit, p25–p75 for work time, owner wait, Claude % and Codex %, with
    its cohort size, or "no history" — and the second family's weekly meter from its
    ledger. A range from this project's log, never a single number.
@@ -388,17 +426,18 @@ as its own commit. Never reclaim a row you do not own.
    implementer. The owner may change any executor cell in the reply (› Executor
    override).
 
-Under the standing grant the sheet goes to the digest and the unit goes on; a
-Gate 1 that waits on the owner parks the unit (`gate-design.md` › Parking a unit).
+Under the standing grant Gate 1 goes ahead on its recorded recommendation: the sheet
+goes to the digest and the unit goes on. Only a card the grant never covers parks it
+(`gate-design.md` › Parking a unit).
 
-`[M]` **Unit 1 of an approved intake runs `node scripts/intake.mjs --gate1 <request>
+`[M]` **Unit 1 of an approved intake runs `harness run intake --gate1 <request>
 --state <state file>` first.** `Gate 1: auto — …` skips the sheet, quoted in the
 ledger's Gate 1 row; `Gate 1: owner — …` opens the sheet with that line
 (`intake.md` › Unit 1's Gate 1).
 
 **Step 2 — implement.**
 - `[M]` **An executor per slice, from the risk map** (`gate-design.md`): critical
-  slices to the Opus `implementer` agent, serially, never in parallel; cold slices
+  slices to the Opus `ecc:implementer` agent, serially, never in parallel; cold slices
   **to the second family first** (`codex-run implement-cold`) while its budget guard
   allows, else to Sonnet builders through `delegate-tasks`; the session may
   implement Small itself. Never-auto, migration and auth slices are Opus only unless
@@ -414,15 +453,16 @@ ledger's Gate 1 row; `Gate 1: owner — …` opens the sheet with that line
   (`codex-run` exit 4) falls back to Sonnet and says so in the ledger.
 - `[M]` **One slice per agent.** A fix round is split by area into several.
   > Origin: one agent handed a whole fix round ran 309 calls, to 368K of context.
-- `[M]` **Every brief has a `Traps:` line**: each vendor-trap skill
-  (`vendor-skill.md`) whose library or tool the slice touches, by path (a gate or
-  script slice counts the package manager), or `Traps: none`. `--rules-for` finds
+- `[M]` **Every brief has a `Traps:` line**: each trap skill whose library or tool
+  the slice touches, by name (`Traps: ecc:postgres-traps, ecc:drizzle-traps`; a
+  project-local one by path, `vendor-skill.md`; a gate or script slice counts the
+  package manager), or `Traps: none`. `--rules-for` finds
   rule files by their `paths:` globs, never a trap skill, and one no brief names
   goes unused.
   > Origin: in one project agents read the trap skills its briefs named 45 times, and
   > the four no brief named once (2026-10-05 to 26).
 - `[M]` **After each slice:** read its report and `git diff --stat`, run the drift
-  check, then `node scripts/review-gate.mjs --base <slice base> --kind slice
+  check, then `harness run review-gate --base <slice base> --kind slice
   --writer <role>` (the role that wrote it) and dispatch what it names — for a
   slice under a critical path, the **second family's review** over that slice's
   diff before the next slice builds on it (`codex-run review`); a cold slice,
@@ -441,7 +481,7 @@ ledger's Gate 1 row; `Gate 1: owner — …` opens the sheet with that line
   restore, paste the green line.
 - `[M]` A slice runs its targeted tests only — **once per batch of edits**, the
   related tests of every file it touched in one command, not one run per file.
-  Executors and reviewers run `bash scripts/run-gates.sh --since <slice base>`, never
+  Executors and reviewers run `harness gates --since <slice base>`, never
   FULL: the command guard refuses it in a subagent (`full-verify-executor`) and
   `run-gates.sh` under `HARNESS_ROLE=executor`, which the wrappers set. The
   session runs a scoped verify after a slice that crossed packages, and the FULL
@@ -452,7 +492,7 @@ ledger's Gate 1 row; `Gate 1: owner — …` opens the sheet with that line
 - `[M]` Commit at every meaningful step, naming paths, never `git add -A`.
 - `[M]` Mutation runs follow `rules.md` §1.
 
-**Step 4 — conform.** `[M]` Dispatch `plan-conformance-auditor` with
+**Step 4 — conform.** `[M]` Dispatch `ecc:plan-conformance-auditor` with
 `model: "sonnet"`, `effort: "high"`. A fix round that introduces a new blocking
 finding trips the tripwire (`rules.md` §2). A scoped re-audit only after a fix round that
 touches a plan item. Tell it which columns are written at land.
@@ -470,7 +510,7 @@ whose server is its child) or its command line matches the hook's `KEEP` binding
 listening one at 6 hours or once its directory is gone.
 
 **Step 8 — review.**
-- `[M]` Run `node scripts/review-gate.mjs --base <merge base> --kind unit --tier
+- `[M]` Run `harness run review-gate --base <merge base> --kind unit --tier
   <tier> --writer <role>` (the role that wrote it; `mixed` when the second family
   wrote part of it, `bounded` when Opus and Sonnet wrote it together) and dispatch
   exactly the reviewers it names, independent ones in **one message**, with `model`
@@ -500,9 +540,10 @@ listening one at 6 hours or once its directory is gone.
   fix diff only; `--writer` is the role that wrote the fix, as for the unit. With
   `--state <the state file>` it reads the ledger's `8 fix rN` rows and refuses a
   `--round` below the highest (exit 2): rounds count on, never restart. Write the
-  `8 fix rN` row when round N opens; a state file with no `## Ledger` exits 2. On critical
-  code round 3 is the redesign the adversarial pass reads, round 4 the cut; none
-  asks. P2s go in one batch round: a round that closed only P2s is `defer`, no
+  `8 fix rN` row when round N opens; a state file with no `## Ledger` exits 2. **A
+  product unit gets 2 fix rounds;** round 3 is the cut, the unfixed part the next
+  ready row, plus one landing-fix loop (`gate-design.md` › Fix rounds); none asks.
+  P2s go in one batch round: a round that closed only P2s is `defer`, no
   re-review of its own, on cold code and on critical code from round 3 (the landing
   check reads it). **A new P2 a re-review finds is a follow-up, never a round.**
 - `[M]` **The P3 batch**, at `production: live` only, runs once per slice set after
@@ -514,15 +555,15 @@ listening one at 6 hours or once its directory is gone.
 **Step 8a — docs.**
 - `[M]` **The doc sweep**, only when the diff changes a public behaviour, a named
   invariant, a module description or user-visible output. List stale docs with
-  `node scripts/docs-drift.mjs --since <merge base>` — a script, not an Opus lane —
+  `harness run docs-drift --since <merge base>` — a script, not an Opus lane —
   and hand the candidates to a Sonnet runner or the second family's `docs` kind to
   rewrite the stale sections, never append. A change to a rule file updates every
   document that repeats the rule (`rules.md` §1).
 
 **Step 8b — write the record, from the diff.** `[M]` Now — not during the run and
 not from memory, and before the FULL verify, so the verify reads the record that
-lands. **Generate the fields:** `node scripts/unit-record.mjs --state
-<state file> --steps <steps file> --gates <the last scoped verify's output> --cost "$(node scripts/unit-cost.mjs
+lands. **Generate the fields:** `harness run unit-record --state
+<state file> --steps <steps file> --gates <the last scoped verify's output> --cost "$(harness run unit-cost
 --line --session <every session id since the start, comma-separated> --since <start>)"` prints commits, diffstat, the gate
 SUMMARY line, finding counts by severity and by source, elapsed, each step's time, the ledger and the
 draft log row from git, the state file and the steps file, never retyped. `<start>` is the state
@@ -542,7 +583,7 @@ only.
 > in the record or a commit message, not the code.
 
 **Step 8c — claim audit.** `[M]` **Full units with critical code only**, before the
-FULL verify. Dispatch `claim-auditor` on the bounded model (`model: "sonnet"`,
+FULL verify. Dispatch `ecc:claim-auditor` on the bounded model (`model: "sonnet"`,
 `effort: "high"`, `claim-auditor.md`) over the **behaviour claims** of each "Done
 when" line — its evidence, the test titles and counts that back it, the `Demo:`
 line, the controls. Blocking, **one round**: a `FALSE CLAIMS` is fixed and that
@@ -558,12 +599,12 @@ what lands.
   claim fixes and every test a step added: every gate, one line each, each red
   attributed against the merge base, working tree included. Only the session runs it,
   here and in step 9's re-verify. Admission holds it until the machine has room
-  (`machine.md`), else `NOT ADMITTED` and exit 97, which re-queues the run (the
-  board's queue or the state file) with no owner message; a gate past `GATE_TIMEOUT`
+  (`machine.md`), and a refusal requeues inside run-gates (97 is not used), so the
+  session never re-queues it by hand, with no owner message; a gate past `GATE_TIMEOUT`
   (3600 s) is `FAIL <name> … (timeout after <n>s)`. A FULL red is diagnosed from its
   log before any re-run, and a re-run on the same tree names its changed cause in one
   line. Where the project bound
-  `SNAPSHOT_COPY`, it is `bash scripts/run-gates.sh --snapshot` once the unit's work
+  `SNAPSHOT_COPY`, it is `harness gates --snapshot` once the unit's work
   is committed: the gates read what lands, and no scratch file or note reaches them.
   `run-gates.sh` reuses an
   all-PASS result for the same tree (`REUSED <tree>`) — and for a tree that differs
@@ -589,14 +630,16 @@ what lands.
   RETRY_FLAKY=1`): a gate that failed by its exit status (not a timeout, an instant
   exit or a missing count line), whose command is one run-counted call and whose
   every failing test sits in a file the merge base has, the diff leaves alone and
-  that spells its title, runs again. A pass prints `PASS <name> … (flaky: <ids>,
+  that spells its title, runs again, only the failing tests' files when run-counted
+  can narrow the command (`run-counted: narrowed to <n> file(s)`), else the whole
+  command; a vitest or playwright command with `--shard` is never narrowed. A pass prints `PASS <name> … (flaky: <ids>,
   retried)`, is cached, and appends a line to the flakes register
   (`<git common dir>/run-gates-cache/flakes.jsonl`, shared by the worktrees); a second
-  failure is `FAIL`. The retro turns a test that flaked 3 times in 7 days into one
+  failure is `FAIL`. The daily note turns a test that flaked 3 times in 7 days into one
   follow-up line, never a unit. A FULL red after its retry is diagnosed from its log
   before any re-run, and a flake never goes to `fix-cold`. **No record yet:** when a FULL gate
   fails only on tests in files the diff left alone and nothing printed `KNOWN`, run
-  `bash scripts/run-gates.sh --snapshot` once in a checkout at the mainline's tip
+  `harness gates --snapshot` once in a checkout at the mainline's tip
   (detached is fine), then the branch's FULL again; branches cut at or before that
   commit reuse the record, and after the next merge a red that persists needs one
   more such run.
@@ -615,11 +658,11 @@ review round is outstanding. Decided by merge when green (`gate-design.md`): the
 brief goes to the digest; one that waits on the owner parks the unit.
 
 **Step 9 — land.**
-- `[M]` **Order:** run the guard → `node scripts/review-gate.mjs --landing <branch>
+- `[M]` **Order:** run the guard → `harness run review-gate --landing <branch>
   --base <mainline>`, its `PASS` line copied into the state file's `Landing:` line →
   land commit **on the unit branch**: the closed state file and the FULL's SUMMARY
   line, `RECORDS` paths only, its message holding the `Landing:` line and the
-  trailers `node scripts/unit-record.mjs --state <state file> --trailer` prints
+  trailers `harness run unit-record --state <state file> --trailer` prints
   (`Unit:`, and `Never-auto:` for a never-auto product category; a state file with no
   `Never-auto:` line, or one that names no category, exits 2, so a claim that skipped it
   cannot land silently; the deploy
@@ -630,7 +673,7 @@ brief goes to the digest; one that waits on the owner parks the unit.
   (`commit-guard.md`).
 - `[M]` **Re-verify if the mainline moved** since step 8d's verify, before an
   auto-merge, on the merged tree: when the mainline's delta touches none of the
-  unit's changed paths, `bash scripts/run-gates.sh --since <the unit's verified
+  unit's changed paths, `harness gates --since <the unit's verified
   commit>`, which runs every `always` gate and promotes itself to FULL when a delta
   path lies outside `SCOPED_PATHS` (the lockfile, the manifests, the build and test
   config); otherwise FULL. `run-gates.sh` reuses the step 8d result when the tree is
@@ -642,7 +685,7 @@ brief goes to the digest; one that waits on the owner parks the unit.
   owner spoke later — goes in a commit of its own that edits that row: on the
   mainline where the guard allows it, else on the branch of the unit in flight
   (under `SCOPE=repo` the guard refuses a mainline commit while any row is held).
-  Until it is committed the row has no date, and the retro's digest says so
+  Until it is committed the row has no date, and the daily note says so
   (`learning.md`).
 - `[M]` **Every action idempotent.** A resumed run reaches land twice.
 - `[M]` Write the merge message to a file, its subject `Merge <branch>: <title>`;
@@ -659,28 +702,31 @@ their completion notice, never a sleep loop, each recorded at its start — also
 `node ~/.agents/harness/machine-sweep/machine-sweep.mjs --record <pid>` where the
 machine sweep is installed (`machine.md`).
 **What is still running comes from commands, never memory:** the host's task list,
-`codex-run.mjs --status` (or `claude-run.mjs`), `machine-sweep.mjs --status`; a live
+`harness run codex-run --status` (or `claude-run`), `machine-sweep.mjs --status`; a live
 run is never relaunched, a dead one's partial writes are checked first.
 Stop everything started, by recorded PID only (a unit stack with
 `bash scripts/unit-stack.sh down`), and
-confirm nothing still listens on the claimed ports. If a library behaved contrary to
-its documentation, write the vendor skill now (`vendor-skill.md`). Close out the
-follow-ups doc (`scope-guard.md`), then the no-hand-off close above.
+confirm nothing still listens on the claimed ports. A browser session the unit
+opened (the browser automation tool's session or daemon) is closed the same way.
+A library that behaved contrary to its documentation is one upstream note
+(`vendor-skill.md`). Close out the follow-ups doc (`scope-guard.md`), then the
+no-hand-off close above.
 
 `[B]` Validation commands · reviewer routing · plan path and column names · the
 version or release step · where artifacts live.
 
 ## The implementer agent
 
-`[M]` Generated to `.claude/agents/implementer.md`: `model: opus`, `effort: high`,
-`tools: Read, Edit, Write, Grep, Glob, Bash`, `autoCompactWindow: 250000` — a
-backstop; the slice keeps it small (`context.md` › The window, the gate wait and
-the base). The frontmatter window only lowers: it applies when 250000 is below the
-window the subagent inherits; it needs Claude Code v2.1.296 or later and a plain
-integer (`250000`, not `250k`). Dispatched with
-`model` and `effort` passed explicitly — `"sonnet"` for a cold slice. Its file
-carries the **Tool discipline** section verbatim
-(`context.md`) and says:
+`[M]` **A plugin agent, `ecc:implementer`** (Codex: `implementer`; the auditors in
+`gate-design.md` › Review lineup). No install writes its own agent file; the agent
+reads the project's facts from `.agents/harness.json`, `AGENTS.md` and the project
+page. Frontmatter: `model: opus`, `effort: high`, `tools: Read, Edit, Write, Grep, Glob,
+Bash`, `autoCompactWindow: 250000` — a backstop; the slice keeps it small
+(`context.md` › The window, the gate wait and the base). The frontmatter window only
+lowers: it applies when 250000 is below the window the subagent inherits; it needs
+Claude Code v2.1.296 or later and a plain integer (`250000`, not `250k`).
+Dispatched with `model` and `effort` passed explicitly — `"sonnet"` for a cold
+slice. It carries the **Tool discipline** section verbatim (`context.md`) and says:
 
 - work only in the worktree the brief names, by absolute path;
 - read `AGENTS.md`, every rule file the brief lists (`--rules-for`) and every trap
@@ -729,3 +775,7 @@ requests carry none.
 `[M]` No step decides whether the work is *right* — only whether it matches the
 plan, runs, survives review, reaches its readers, and says only true things about
 itself. Product judgment stays at the gates.
+
+`[M]` **No invented stop:** a controller stops only where this skill's rules or the
+owner's say so.
+> Origin: on 2026-11-23 a controller would not start product while harness work was open.

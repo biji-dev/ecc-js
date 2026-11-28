@@ -18,6 +18,7 @@ const { pathToFileURL } = require('url');
 const ROOT = path.join(__dirname, '..', '..');
 // LEFTOVER_UNDER_TEST points the suite at another copy of the hook; unset, it tests the shipped file.
 const HOOK = process.env.LEFTOVER_UNDER_TEST || path.join(ROOT, 'skills', 'harness-bootstrap', 'templates', 'leftover-processes.mjs');
+const LOADER = path.join(ROOT, 'skills', 'harness-bootstrap', 'templates', 'scripts', 'lib', 'bindings.mjs');
 const LSOF = process.platform !== 'win32' && spawnSync('lsof', ['-v'], { encoding: 'utf8' }).error?.code !== 'ENOENT';
 const UID = typeof process.getuid === 'function' ? process.getuid() : 0;
 
@@ -80,15 +81,19 @@ function listen(cwd, args = []) {
 
 function mutant(from, to, source = fs.readFileSync(HOOK, 'utf8')) {
   assert.ok(source.includes(from), `not in the shipped file: ${from}`);
-  const script = path.join(tmp('leftover-m-'), 'leftover-processes.mjs');
+  const dir = tmp('leftover-m-');
+  const script = path.join(dir, 'leftover-processes.mjs');
   fs.writeFileSync(script, source.replace(from, to));
+  // From harness v14 a hook imports ./scripts/lib/bindings.mjs, so the copy carries it.
+  fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(LOADER, path.join(dir, 'scripts', 'lib', 'bindings.mjs'));
   return script;
 }
 
 // Hermetic: an emulator or a VM running on this machine is named whoever started it, so every case
 // but the machine-wide one runs a copy that names none.
-const MACHINE_WIDE = 'const MACHINE_WIDE = /^(qemu-system|emulator64-)/;';
-const QUIET = mutant(MACHINE_WIDE, 'const MACHINE_WIDE = /(?!)/;');
+const MACHINE_WIDE = "const MACHINE_WIDE = b('leftover-processes', 'MACHINE_WIDE', /^(qemu-system|emulator64-)/);";
+const QUIET = mutant(MACHINE_WIDE, "const MACHINE_WIDE = b('leftover-processes', 'MACHINE_WIDE', /(?!)/);");
 const quiet = (from, to) => mutant(from, to, fs.readFileSync(QUIET, 'utf8'));
 
 const outputs = [];
@@ -220,7 +225,7 @@ const HINT = " — each outlived the shell that started it (one that listens is 
     assert.deepStrictEqual(why(at('07:00:00'), { keep: /server\.js/, gone: () => true }), [], 'KEEP names it');
     assert.deepStrictEqual(why(at('07:00:00'), { managed: new Set([91001]) }), [], 'its service manager runs it');
     assert.match(hook.formatReaped([{ name: 'pnpm', pid: 7, elapsed: 7 * 3_600_000, why: 'listening' }, { name: 'zsh', pid: 8, elapsed: 660_000 }]), /^reaped 2: pnpm \(pid 7, 7h, listening\), zsh \(pid 8, 11m\) — /);
-    assert.match(fs.readFileSync(HOOK, 'utf8'), /^const LISTEN_HOURS = 6; \/\/ \[B\] /m);
+    assert.match(fs.readFileSync(HOOK, 'utf8'), /^const LISTEN_HOURS = b\('leftover-processes', 'LISTEN_HOURS', 6\); \/\/ \[B\] /m);
   });
 
   await test('kept: an orphan whose command line, or a child\'s, matches the KEEP binding; none is kept by default', () => {
@@ -235,7 +240,7 @@ const HINT = " — each outlived the shell that started it (one that listens is 
     const g = /\bqueue:work\b/g;
     assert.deepStrictEqual([pick([worker], { keep: g }), pick([worker], { keep: g })], [[], []], 'nor from call to call');
     assert.deepStrictEqual(pick([worker], { keep: /queue:work/y }), [], 'a y flag matches anywhere too');
-    assert.match(fs.readFileSync(HOOK, 'utf8'), /^const KEEP = null; \/\/ \[B\] /m);
+    assert.match(fs.readFileSync(HOOK, 'utf8'), /^const KEEP = b\('leftover-processes', 'KEEP', null\); \/\/ \[B\] /m);
   });
 
   await test('kept elsewhere: a `zsh -c` at 10% CPU, a `node` at 90%, a shell with no `-c`, and nothing in a checkout when there is none', () => {
@@ -441,7 +446,7 @@ const HINT = " — each outlived the shell that started it (one that listens is 
     const env = { LEFTOVER_PS: fixture([psLine({ ...argvRoot, args: `${argvRoot.args} queue:work` }).replace(PROJECT, dir)]), LEFTOVER_REAP_MINUTES: undefined };
     assert.match(runHook('SessionStart', dir, { env })?.hookSpecificOutput?.additionalContext ?? '', /^reaped 1: node \(pid 91002, 11m\) — /, 'control: KEEP is empty');
     for (const re of ['/\\bqueue:work\\b/g', '/queue:work/y'])
-      assert.strictEqual(runHook('SessionStart', dir, { script: quiet('const KEEP = null;', `const KEEP = ${re};`), env }), null, re);
+      assert.strictEqual(runHook('SessionStart', dir, { script: quiet("const KEEP = b('leftover-processes', 'KEEP', null);", `const KEEP = b('leftover-processes', 'KEEP', ${re});`), env }), null, re);
   });
 
   await test('lsof exit 1 counts as no match only with nothing on stderr; both scans run with -w', () => {

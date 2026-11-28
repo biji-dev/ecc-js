@@ -18,13 +18,14 @@ import { openSync, readSync, fstatSync, closeSync, readFileSync, writeFileSync, 
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { b } from './scripts/lib/bindings.mjs';
 
-const WARN = Number(process.env.CONTEXT_BUDGET_WARN ?? 220_000); // [B] past this, the model sends reading to subagents
-export const GATE_TEXT = 150_000; // [B] past this, an owner gate goes out as text, not a question tool
-const MARGIN = 40_000; // [B] the limit sits this far under the auto-compact window (compaction fired ~33K under it)
-const DEFAULT_LIMIT = 260_000; // [B] with no window set: the harness's 300K window less MARGIN
+const WARN = Number(process.env.CONTEXT_BUDGET_WARN ?? b('context-budget', 'WARN', 220_000)); // [B] past this, the model sends reading to subagents
+export const GATE_TEXT = b('context-budget', 'GATE_TEXT', 150_000); // [B] past this, an owner gate goes out as text, not a question tool
+const MARGIN = b('context-budget', 'MARGIN', 40_000); // [B] the limit sits this far under the auto-compact window (compaction fired ~33K under it)
+const DEFAULT_LIMIT = b('context-budget', 'DEFAULT_LIMIT', 260_000); // [B] with no window set: the harness's 300K window less MARGIN
 const TAIL_BYTES = 4 * 1024 * 1024;
-const BAND = 25_000; // [B] tokens of growth between PostToolUse reminders
+const BAND = b('context-budget', 'BAND', 25_000); // [B] tokens of growth between PostToolUse reminders
 
 /** A window size as Claude Code takes it — 300000, "300000" or "300k" — or null. */
 function parseSize(value) {
@@ -141,10 +142,12 @@ export function budgetMessage(event, ctx, { warn = WARN, limit = DEFAULT_LIMIT, 
   return null;
 }
 
-async function main() {
+export async function main(raw) {
   try {
-    let raw = '';
-    for await (const chunk of process.stdin) raw += chunk;
+    if (raw === undefined) {
+      raw = '';
+      for await (const chunk of process.stdin) raw += chunk;
+    }
     const input = JSON.parse(raw || '{}');
     const ctx = input.transcript_path ? lastContextTokens(input.transcript_path) : null;
     if (ctx == null) return;

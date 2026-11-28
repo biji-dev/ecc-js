@@ -79,6 +79,7 @@ function boundText(text = fs.readFileSync(TEMPLATE, 'utf8')) {
 // Hermetic git: no developer HOME, global or system config, and no GIT_* from a calling hook.
 const ENV = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
 for (const key of Object.keys(ENV)) if (key.startsWith('GIT_') && !key.startsWith('GIT_CONFIG')) delete ENV[key];
+for (const key of ['HARNESS_BINDINGS', 'HARNESS_BINDINGS_REF']) delete ENV[key]; // the repository's own .agents/harness.json is read
 Object.assign(ENV, { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' });
 
 function git(cwd, ...args) {
@@ -107,8 +108,10 @@ function world(text = boundText()) {
     u1: path.join(main, '.worktrees', 'u1'),
     u2: path.join(main, '.worktrees', 'u2'),
     fake,
+    // HARNESS_HOME is a temp dir with no shim unless a test puts one there: the block's defaults stand.
+    harnessHome: path.join(base, 'harness-home'),
     run(cwd, args, extra = {}) {
-      const env = { ...ENV, HOME: base, FAKE: fake, PATH: `${path.join(fake, 'bin')}${path.delimiter}${process.env.PATH}`, ...extra };
+      const env = { ...ENV, HOME: base, HARNESS_HOME: w.harnessHome, FAKE: fake, PATH: `${path.join(fake, 'bin')}${path.delimiter}${process.env.PATH}`, ...extra };
       const r = spawnSync('/bin/bash', [script, ...args], { cwd, encoding: 'utf8', env });
       return { status: r.status, out: r.stdout, err: r.stderr, all: `${r.stdout}${r.stderr}` };
     },
@@ -291,6 +294,64 @@ test('the shipped [B] block is unbound: up names the block to edit and starts no
   const w = world(fs.readFileSync(TEMPLATE, 'utf8'));
   w.registry([[1, '.worktrees/u1', 'slot 1']]);
   refused(w.run(w.u1, ['up', '1']), /stack_up is not bound - edit the \[B\] block of scripts\/unit-stack\.sh/);
+});
+
+console.log('\nharness unit-stack: bindings from .agents/harness.json');
+
+const RUNTIME_CLI = path.join(ROOT, 'skills', 'harness-bootstrap', 'runtime', 'harness.mjs');
+const shq = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+
+/** The shipped script in a world whose HARNESS_HOME holds a shim running this worktree's runtime, and u1's harness.json. */
+function boundWorld(harnessJson) {
+  const w = world(fs.readFileSync(TEMPLATE, 'utf8'));
+  assert.ok(!w.harnessHome.startsWith(`${os.homedir()}${path.sep}`), `HARNESS_HOME ${w.harnessHome} is under the real home`);
+  fs.mkdirSync(path.join(w.harnessHome, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(w.harnessHome, 'bin', 'harness'), `#!/bin/sh\nexec ${shq(process.execPath)} ${shq(RUNTIME_CLI)} "$@"\n`, { mode: 0o755 });
+  fs.mkdirSync(path.join(w.u1, '.agents'), { recursive: true });
+  fs.writeFileSync(path.join(w.u1, '.agents', 'harness.json'), JSON.stringify(harnessJson));
+  return w;
+}
+
+const LOCKS = { schema: 1, registry: 'docs/locks.md', bindings: { 'unit-stack': { SLOTS: '7 8', STACK_HEALTHY: 'return 0' } } };
+
+test('a bound registry, slot range and stack_healthy body are the ones the script uses', () => {
+  const w = boundWorld(LOCKS);
+  fs.mkdirSync(path.join(w.main, 'docs'), { recursive: true });
+  fs.renameSync(path.join(w.main, '.claude', 'registry.md'), path.join(w.main, 'docs', 'locks.md'));
+  const free = w.run(w.u1, ['free-slot']);
+  assert.strictEqual(free.status, 0, free.all);
+  assert.strictEqual(free.out.trim(), '7');
+  fs.writeFileSync(path.join(w.u1, '.unit-stack.env'), 'UNIT_SLOT=7\n');
+  const status = w.run(w.u1, ['status']);
+  assert.strictEqual(status.status, 0, status.all);
+  assert.match(status.out, /^unit-stack: answering$/m, 'the bound stack_healthy body ran');
+  // the same world without the shim: the block's defaults, so slot 7 is no slot and the registry is not found
+  fs.rmSync(path.join(w.harnessHome, 'bin', 'harness'));
+  refused(w.run(w.u1, ['status']), /\.unit-stack\.env holds no valid UNIT_SLOT/);
+});
+
+test('with the shim, a missing bound registry names the binding in .agents/harness.json', () => {
+  const w = boundWorld(LOCKS);
+  refused(w.run(w.u1, ['free-slot']), /no registry at .*\/docs\/locks\.md: bind registry in \.agents\/harness\.json/);
+});
+
+test('a harness.json with a binding error stops the script: the block\'s defaults never stand in', () => {
+  const w = boundWorld({ schema: 1, bindings: { 'unit-stack': { slots: '7 8' } } });
+  const r = w.run(w.u1, ['free-slot']);
+  refused(r, /^unit-stack: the bindings in \.agents\/harness\.json have problems: run harness bindings --check$/m);
+  assert.strictEqual(r.out, '', 'no slot was printed');
+});
+
+test('the shim is looked for under HARNESS_HOME only, never under HOME', () => {
+  const w = world();
+  const homeShim = path.join(path.dirname(w.main), '.agents', 'harness', 'bin', 'harness');
+  fs.mkdirSync(path.dirname(homeShim), { recursive: true });
+  fs.writeFileSync(homeShim, `#!/bin/sh\necho called >${shq(path.join(w.fake, 'home-shim'))}\nexit 1\n`, { mode: 0o755 });
+  assert.ok(!w.harnessHome.startsWith(`${os.homedir()}${path.sep}`), `HARNESS_HOME ${w.harnessHome} is under the real home`);
+  const r = w.run(w.u1, ['free-slot']);
+  assert.strictEqual(r.status, 0, r.all);
+  assert.strictEqual(r.out.trim(), '1');
+  assert.strictEqual(fs.existsSync(path.join(w.fake, 'home-shim')), false, 'the shim under HOME ran');
 });
 
 console.log('\nharness unit-stack: mutation');

@@ -17,7 +17,7 @@ const CLI_REL = 'unit-cost.mjs';
 const SOURCES_REL = path.join('lib', 'run-sources.mjs');
 
 // The number of tests in the shipped suite. Adding or removing a test changes this on purpose.
-const EXPECTED_TESTS = 77;
+const EXPECTED_TESTS = 80;
 
 let passed = 0;
 let failed = 0;
@@ -103,7 +103,7 @@ test('the shipped unit-cost suite passes with the pinned test count', () => {
   assert.strictEqual(tapCount(out, 'tests'), EXPECTED_TESTS);
 });
 
-mutantFails('pricing a 1h cache write at the 5m rate', 'export const CACHE_WRITE_1H = 2;', 'export const CACHE_WRITE_1H = 1.25;');
+mutantFails('pricing a 1h cache write at the 5m rate', "export const CACHE_WRITE_1H = b('unit-cost-core', 'CACHE_WRITE_1H', 2);", "export const CACHE_WRITE_1H = b('unit-cost-core', 'CACHE_WRITE_1H', 1.25);");
 mutantFails('dropping the flat cache-write fallback', 'if (w1h + w5m === 0) w5m = num(usage.cache_creation_input_tokens);', '');
 mutantFails('counting a repeated (message.id, requestId) twice', 'if (i === undefined) {', 'if (true) {');
 mutantFails('keeping the first copy\'s usage instead of the copy with the most output', '} else if (r.output > out[i].output) {', '} else if (false) {');
@@ -159,6 +159,7 @@ mutantFails('taking the ledger window from the usage rows only', 'const times = 
 mutantFails('ignoring that a session is still running a tool', 'lines.some((l) => l.live) ? Date.now() : null', 'null', CLI_REL);
 mutantFails('placing a run made through a link by its unresolved path', 'const d = realPath(dir);', 'const d = path.resolve(dir);', SOURCES_REL);
 mutantFails('missing a thread archived to archived_sessions', "walk(path.join(path.dirname(dir), 'archived_sessions'));", '', SOURCES_REL);
+mutantFails('listing a rollout kept in both forms twice', "return out.filter((p) => !isZst(p) || !plain.has(path.basename(p, '.zst'))).sort();", 'return out.sort();', SOURCES_REL);
 
 /** A synthetic projects dir (one session, one subagent) and a Codex ledger under a fresh temp root. */
 function fixture() {

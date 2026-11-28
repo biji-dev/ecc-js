@@ -3,7 +3,7 @@
 is harness-bootstrap's reference/rules.md §1 verbatim; every why clause is condensed from that
 rule's recorded origin. Never compose a why clause: a paraphrase that drifts from the incident
 reads as invented.
-[B] binding: the rule-origins path in the first paragraph, and the project's names in the
+[B] binding: the rule-origins path in the first paragraph, the upstream-notes path, and the project's names in the
 parenthesised pointers (the runner, the claim auditor, the guard, the context section). A rule
 the project already states in its own words stays in its words: keep the bold rule, and in place
 of its why clause write `Stated in the project's words: <path> › <heading>`. No section is left
@@ -47,7 +47,7 @@ Each rule was produced by a failure in another project; the incident behind each
 - **A re-tier into a never-auto category invalidates the reviews already run.** A unit added an authorization layer mid-run and merged reviewed at the lower tier.
 - **A conformance verdict is not evidence of correctness.** Conformance returned CLEAN on code with a CRITICAL nine tasks running.
 - **An implementer may always raise a gate, never lower one.**
-- **Ask the owner only what only the owner can decide.** 81% of 373 owner questions were process or technical; 89% took the recommendation.
+- **Ask the owner only what only the owner can decide.** 81% of 373 owner questions were process or technical; 89% took the recommendation. A controller invents no stop: only the skill's rules and the owner's apply; one refused to start product while a harness unit was open.
 - **Taste is not a risk tier.** Copy, naming and visual identity are a `taste` card, decided by the grant unless `ASK` lists `taste`; never a reason for Full.
 - **Never-auto product code merges when green; the owner reads it at deploy, and the owner key is for `GUARDS` only.** About 60 owner-key dialogs froze controllers for about 1,800 minutes; about 1 in 6 protected a harness file.
 - **Decide the reversible; ask a card at most twice.** About 90 of 169 controller stops needed no owner; one unanswered card was listed 11 times.
@@ -78,9 +78,9 @@ Each rule was produced by a failure in another project; the incident behind each
 - **Every subagent brief forbids host-level operations by default** — no image pulls, daemon commands, global installs, shared-service restarts or repository-wide suite runs. The local dev stack is the agent's: `docker compose` up and down on the project's own compose file, migrations and seeds against a local database, and package installs in the project run without asking; remote hosts, production, other projects' containers, deleting volumes and global installs stay the owner's. One install's day had 12 dev-stack commands typed by the owner. A dev server or worker that must keep running starts with the host's own background option (Claude Code: the Bash tool's `run_in_background`), never a shell `&`: once its shell has ended, the leftover hook reaps an `&` job 10 minutes old unless something in it listens, and a listening one at 6 hours or once its directory is gone.
 - **Chain an edit script to its commit with `&&`** — a half-applied script was committed under a message describing the whole change.
 - **A check whose result a commit message asserts is a precondition of the commit, not something remembered.** Lint failed, and the next commit said "eslint clean".
-- **Harness changes land between runs, never during one.**
+- **Harness changes land between runs, never during one.** A harness problem found in a run is one line in `docs/harness/upstream-notes.md`, then back to product, never a unit or a card: in one week about half the spend went to harness work, and one install landed no product in 6.4 days.
 - **Never hand the context to the owner: no new session, hand-off, `/compact` or `/clear`.** 94 keep-lines and 38 clears in 14 days.
-- **Start the next ready unit; never make the owner say what is next.** Housekeeping units were chained by hand.
+- **Start the next ready unit; never make the owner say what is next.** In queue order: a unit that can land, the owner's product asks, the next ready product row, and only then a harness item inside its budget; a wait over 15 minutes (an owner card, host admission, a quota, a lock) parks the unit and the next ready product row starts. Harness units held one install's product slot for 154 h; a median unit spent 50–80% of its time waiting.
 - **A run's turn ends on a state line that names who is waiting.** `RUNNING — <what> (<task id>)`, `WAITING ON OWNER — <question>`, `WAITING ON CONTROLLER <name> — <what>`, `DONE — <what landed>`, `BLOCKED — <cause>; <who acts>`; a worker never says "you". The owner asked "what's next" 33 times.
 - **Low memory is never an owner stop.** "Wait for the owner's go" after low memory cost one install 6 stops and 189 minutes.
 - **State is written at every step boundary and committed at Gate 1, before the FULL verify and at land.** Units made 12–28 harness commits each.

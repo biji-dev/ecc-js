@@ -12,18 +12,84 @@ Code is the default target; the others are additive.
 | `AGENTS.md` and a Kimi config the owner names | Kimi |
 | nothing | ask; default to Claude Code plus `AGENTS.md`, so a second agent can join later |
 
+## What a v14 install holds
+
+`[M]` **The facts in the repository, the code on the host.** Since v14 the code, the
+agents and the hooks live once per host under `$HARNESS_HOME` (default
+`~/.agents/harness`), and every install holds the same four things, whichever agents
+read it:
+
+| Path | Holds |
+|---|---|
+| `.agents/harness.json` | the bindings: only the values that differ from the defaults; over 150 lines is a warning to trim, over 1000 an error |
+| `.githooks/pre-commit`, `pre-merge-commit`, `reference-transaction`, `pre-push` | four stubs of at most 16 lines that hand each hook to `harness git-hook <name>`, with `core.hooksPath` set to `.githooks` (absolute); a project's own hook is `<name>.local` beside its stub. When the runtime or a node is missing, a commit, move or push of the mainline is refused, and `pre-commit`, `pre-merge-commit` and `pre-push` run only that `.local`. Under husky `core.hooksPath` stays at `.husky/_`, and each `.husky/<name>` calls its stub first |
+| `.agents/skills/task-runner/SKILL.md` | the project page, at most 80 lines: the plan or change documents, the id shape, the product rules and one pointer to the runtime's runner |
+| the pointer block in `AGENTS.md` | one block, `harness:begin pointer` to `harness:end pointer`, that sends every agent to the page and the runtime's runner; beside it only the `rules`, `policy`, `risk-map`, `merge` and `earned` blocks |
+
+It holds no harness copy: no scripts from `templates/`, no `.claude/hooks/`, no
+generated agent, no `process.md` and no manifest. Per agent host, `harness install`
+does the rest once:
+
+- **Claude Code:** the hooks go into `~/.claude/settings.json`, with a backup, and do
+  nothing outside a harness repository; `EnterWorktree` goes into its
+  `permissions.allow` (uninstall takes it out only if install added it). The agents are the plugin's:
+  `ecc:claim-auditor`, `ecc:blast-radius-auditor`, `ecc:plan-conformance-auditor`,
+  `ecc:implementer` and `ecc:crosscheck-auditor`.
+- **Codex:** the hooks go into `~/.codex/hooks.json`, which Codex asks the owner to
+  trust once. The agents are `~/.codex/agents/<name>.toml`, the same names without
+  `ecc:`, each with its `model`, `model_reasoning_effort = "high"` and `sandbox_mode`
+  (`read-only` for an auditor, `workspace-write` for the implementer); a file without
+  the generated header is the owner's and stays.
+- **ZCode:** the hooks go into `~/.zcode/cli/config.json`. ZCode has no user agents,
+  so a ZCode install keeps its per-repository agent files; the project's
+  `.zcode/config.json` keeps only its own entries.
+
+`[M]` **The guards are the runtime's; a project adds data.** In
+`.agents/harness.json`, `bindings.edit-guard.PROTECTED` adds path patterns
+(`{re, flags?}`) to the edit guard's built-in ones, and
+`bindings.command-guard.EXTRA_RULES` adds command rules
+(`{name, re, flags?, reason, cite?, owner?}`), checked after the built-in ones; an
+entry that is not usable is dropped and logged as a `guard-error`. `pre-push` alone
+refuses a force push or delete of a protected branch: `bindings.command-guard.MAINLINE`
+when bound, else the `mainline` field's names with `main` and `master`, the mainline
+always among them. `harness guard matrix` runs the 76 rows of
+`runtime/guard/matrix.json` with the default bindings. The guards' known limits, each
+with its backstop, are in `runtime/guard/known-limits.md`.
+
+`[M]` **`harness migrate --check` is the test.** It passes when the page is at most 80
+lines and names the plan file, the ids and the product rules, `AGENTS.md` holds the
+pointer block, no harness copy is left, the stubs and `core.hooksPath` are current,
+and each value migrate refused is still bound or named on the page (`upgrade.md` ›
+Upgrading to v14). It fails while the old command guard's function rules are not
+rewritten as `bindings.command-guard.EXTRA_RULES` (`MIGRATE check FAIL
+command-guard.EXTRA_RULES: the old install's function rules (<names>) are not
+rewritten: …`) and on a guard list entry that is not usable (`MIGRATE check FAIL
+bindings bindings.<module>.<NAME>[<i>]: <why>; the guard drops it`). `harness doctor`
+checks the host side:
+the runtime, the shim and its PATH link, the node it finds (PATH, then the login shell; 18 or later), the host file, the registry (schema 2, each
+entry homed here), each agent host's wiring, Claude Code's `EnterWorktree` allow entry,
+Codex's agent files and a hook's no-op time outside a repository. Inside a harness
+repository homed here that the registry lacks it prints `DOCTOR WARN repo-unregistered
+<top>: harness migrate --apply`. It cannot read whether Codex trusts the hooks, so
+`codex-hook-trust` is always a `WARN` naming how to approve them.
+
+`[M]` **The sections below are the per-repository forms up to v13:** what
+`harness-status.js` fingerprints, and what `harness migrate` reads, carries and
+deletes. Their budgets, the symlink rule and the rules for the instruction files still
+hold for `AGENTS.md`, `CLAUDE.md` and the page.
+
 ## The shared layout
 
 `[M]` **One owner per fact, readable by every agent:**
 
 | File | Holds | Read by |
 |---|---|---|
-| `AGENTS.md` | rules (one clause of origin + link), the stakes line and never-auto policy, risk map, merge policy, tripwire slots, commands, the `run` pointer | every agent; Claude Code through `@AGENTS.md` |
-| `.agents/skills/task-runner/process.md` | the run's blocks: task types, tiers, gate table, stops, scope guard, context, triggers, models | the runner, before step 0 and on resume |
+| `AGENTS.md` | rules (one clause of origin + link), the stakes line and never-auto policy, risk map, merge policy, tripwire slots, commands, the pointer block (the `run` pointer up to v13) | every agent; Claude Code through `@AGENTS.md` |
+| `.agents/skills/task-runner/process.md` | up to v13, the run's blocks: task types, tiers, gate table, stops, scope guard, context, triggers, models; a v14 install folds them into the page | the runner, before step 0 and on resume |
 | `CLAUDE.md` | line 1 `@AGENTS.md`, then only Claude specifics: model map, agent names, skills, hooks | Claude Code |
 | `.agents/skills/<name>/` | the real skill files | Codex, ZCode, Kimi |
 | `.claude/skills/<name>` | a **committed relative symlink** to `../../.agents/skills/<name>` | Claude Code |
-| `.claude/agents/*.md` | auditor and reviewer definitions | Claude Code; others receive them as briefs |
+| `.claude/agents/*.md` | auditor and reviewer definitions, up to v13 and on ZCode; from v14 the plugin's agents | Claude Code; others receive them as briefs |
 
 `[M]` **Propose the split; do not impose it.** A project that uses only Claude Code
 and already keeps everything in `CLAUDE.md` may keep `CLAUDE.md` as the harness
@@ -135,7 +201,8 @@ call it; never maintain the same sequence in three skill files.
   path). Never an environment variable the hook documentation does not list: an
   inline hook reading `$CLAUDE_FILE_PATHS` depends on something no release promises
   to set, and fails silently the day it stops.
-- **The command guard** — `templates/command-guard.mjs`, a `PreToolUse` hook on
+- **The command guard** — up to v13 (since v14 the runtime's eight-rule text guard,
+  `commit-guard.md` › The owner key), `templates/command-guard.mjs`, a `PreToolUse` hook on
   `Bash`, installed to `.claude/hooks/command-guard.mjs`. It parses the command
   (heredocs and quoted text removed, split on shell operators, wrappers such as
   `env`, `sudo`, `timeout`, `nice`, `xargs`, `command`, `exec`, `time` and `nohup`
@@ -150,10 +217,15 @@ call it; never maintain the same sequence in three skill files.
   (`read`, `printf -v`, `for`, a nameref, `${NAME:=…}`); `NAME+=` and `NAME[i]=`
   count as assignments;
   `NODE_OPTIONS` and `$HOME/…` entries pass, as the guard's node runs with every
-  `NODE_*` unset; a
-  `git config` write of `core.hooksPath` (setting it to the project's `[B]`
-  `HOOKS_DIR`, to `<top>/<HOOKS_DIR>` or to
-  `"$(git rev-parse --show-toplevel)/<HOOKS_DIR>"` stays allowed), a force-push or delete of the mainline,
+  `NODE_*` unset (the shim moves each to `HARNESS_CALLER_NODE_*`; only `harness run`,
+  `harness gates` and `harness tests time` give them back, to the product code they
+  start, and a harness check never does); a
+  `git config` write of `core.hooksPath` (setting it to husky's relative `[B]`
+  `HOOKS_DIR`, to the main checkout's `<top>/<HOOKS_DIR>`, to
+  `"$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/<HOOKS_DIR>"` where the common git dir is a
+  `.git`, or in the main checkout to `"$(git rev-parse --show-toplevel)/<HOOKS_DIR>"` stays allowed; in a
+  linked worktree of a repository whose git dir is kept outside the main checkout every form is refused,
+  and the refusal says to set it in the main checkout), a force-push or delete of the mainline,
   (`landing-override`) a line that sets `HARNESS_LANDING` in any form but the owner
   key, or a git line that names it other than to read it, its refusal naming the
   one-line form,
@@ -179,8 +251,8 @@ call it; never maintain the same sequence in three skill files.
   a name built from pieces and a script file pass: its header lists the limits. `EXTRA_RULES`
   is `[B]`, and each rule gets the command's `env` and `background`. A commit message
   that *mentions* `--no-verify` passes. It exits 2 to block and 0 on any error. **The
-  owner key** (`commit-guard.md`; and a mainline push under `Push deploys: yes`,
-  `push-deploys`) exits 0 with an `ask` that shows the landing verdict where the mode
+  owner key** (`commit-guard.md`; a mainline push under `Push deploys: yes` goes this
+  way, since `pre-push` refuses it otherwise, `push-deploys`) exits 0 with an `ask` that shows the landing verdict where the mode
   asks (`default`, `acceptEdits`, `auto`, `plan`); elsewhere, and on Codex, ZCode and
   Kimi, it refuses, ending `` The owner runs it: `! <the command>` ``. It stops an
   agent's own mistakes and the obvious retry, not a determined adversary — its header lists what it cannot see.
@@ -193,10 +265,12 @@ call it; never maintain the same sequence in three skill files.
 - **The edit guard** — `templates/edit-guard.mjs`, a `PreToolUse` hook on `Edit`,
   `Write`, `MultiEdit` and `NotebookEdit`, installed to `.claude/hooks/edit-guard.mjs`.
   It reads the paths from stdin (`tool_input.file_path`, `notebook_path`) and refuses,
-  with exit 2, an edit of a `[B]` `PROTECTED` path: env files that hold secrets
-  (`.env`, `.envrc`, `*.env` and their suffixed forms such as `.env.local`) and
-  installed packages, while a committed template such as `.env.example` or
-  `.env.production.sample` stays editable. It tests the
+  with exit 2, an edit of a path its `PATTERNS` match: the `[B]` `BUILT_IN` patterns,
+  env files that hold secrets (`.env`, `.envrc`, `*.env` and their suffixed forms
+  such as `.env.local`) and installed packages, always, plus each entry of a
+  `PROTECTED` binding, which can only add (since v14, where binding `BUILT_IN` does
+  nothing; up to v13 `PROTECTED` was the whole list). A committed template such as
+  `.env.example` or `.env.production.sample` stays editable. It tests the
   path as written and the path the write lands on, through symlinks, and matches
   without case (macOS and Windows volumes ignore it): `.ENV`, or `deps/` linked to
   `node_modules/`, is refused too. It replaces

@@ -27,6 +27,7 @@
  * judge, never counted as proof. The week's original plan rows, the owner wait per landed row, the
  * oldest thing owed to the owner and an escaped-defect proxy sit beside them.
  */
+import { b } from './bindings.mjs';
 import { fmtMinutes, groupUnits, leftOutRows, leftOutWarning, parseLog, percentile, tables } from './estimate-core.mjs';
 import {
   dedupeRows,
@@ -49,18 +50,18 @@ import { UNIT_ID_SOURCE, stepIntervals } from './unit-step-core.mjs';
 // [B] Where the digests go (committed), and where the log, the follow-ups doc and the unit plans
 // (state and steps files) live. FOLLOW_UPS may also be a list of paths; an entry ending in `/*.md`
 // is every markdown file in that directory, sorted by name.
-export const REPORTS_DIR = 'docs/harness/reports';
-export const LOG = 'docs/harness/log.md';
-export const FOLLOW_UPS = 'docs/harness/follow-ups.md';
-export const PLANS_DIR = 'docs/plans';
+export const REPORTS_DIR = b('retro-core', 'REPORTS_DIR', 'docs/harness/reports');
+export const LOG = b('retro-core', 'LOG', 'docs/harness/log.md');
+export const FOLLOW_UPS = b('retro-core', 'FOLLOW_UPS', 'docs/harness/follow-ups.md');
+export const PLANS_DIR = b('retro-core', 'PLANS_DIR', 'docs/plans');
 // [B] The follow-ups doc's shape. The status column is the leftmost one whose name starts with any of
 // STATUS_COLUMNS (lowercase); a cell is of a kind when it starts with one of that kind's words, case
 // ignored and leading `*`, `_` and backticks skipped, followed by a non-letter or the cell's end
 // (kinds in this order; anything else is `other`). A table with a column starting with one of
 // SEVERITY_COLUMNS makes a row a P3 only by that cell; one without any cell may.
-export const STATUS_COLUMNS = ['status'];
-export const STATUS_WORDS = { open: ['open'], scheduled: ['scheduled'], fixed: ['fixed'], dropped: ['dropped'] };
-export const SEVERITY_COLUMNS = ['sev', 'priority'];
+export const STATUS_COLUMNS = b('retro-core', 'STATUS_COLUMNS', ['status']);
+export const STATUS_WORDS = b('retro-core', 'STATUS_WORDS', { open: ['open'], scheduled: ['scheduled'], fixed: ['fixed'], dropped: ['dropped'] });
+export const SEVERITY_COLUMNS = b('retro-core', 'SEVERITY_COLUMNS', ['sev', 'priority']);
 // [B] The date a row was filed, when the project writes it into the row: a RegExp whose first group is a
 // `YYYY-MM-DD` date. An open row's cells are tried in order and the first one it matches decides: that
 // cell's date (UTC midnight) is the filing date and the row's age counts from it; if the date does not
@@ -69,25 +70,25 @@ export const SEVERITY_COLUMNS = ['sev', 'priority'];
 // cell, so that a date in a note or a status cell is not read as a filing date: `/^(\d{4}-\d{2}-\d{2})$/`
 // for a Filed column, `/^[A-Z]+-(\d{4}-\d{2}-\d{2})\b/` for an id that carries the date. The skill's weekly
 // job reads only the paths its registry names, so it always dates by line.
-export const FILED_AT = null;
+export const FILED_AT = b('retro-core', 'FILED_AT', null);
 // [B] The log columns the retro reads beyond estimate-core's COLUMNS, matched the same way (prefix).
-export const EXTRA_COLUMNS = { defects: 'defects', missed: 'missed by harness', friction: 'friction', deliverable: 'deliverable' };
+export const EXTRA_COLUMNS = b('retro-core', 'EXTRA_COLUMNS', { defects: 'defects', missed: 'missed by harness', friction: 'friction', deliverable: 'deliverable' });
 // [B] An outlier is at least OUTLIER_X times its cohort's median, in a cohort of at least MIN_COHORT.
-export const OUTLIER_X = 2;
-export const MIN_COHORT = 3;
+export const OUTLIER_X = b('retro-core', 'OUTLIER_X', 2);
+export const MIN_COHORT = b('retro-core', 'MIN_COHORT', 3);
 // [B] A step under this share of its unit's dollars (percent) is never an outlier, however rare.
-export const MIN_SHARE = 5;
+export const MIN_SHARE = b('retro-core', 'MIN_SHARE', 5);
 // [B] Candidates: cache-expiry rewrites above this share of main-thread dollars; an open follow-up
 // older than this many days.
-export const REWRITE_ALERT_PERCENT = 5;
-export const QUEUE_ALERT_DAYS = 14;
+export const REWRITE_ALERT_PERCENT = b('retro-core', 'REWRITE_ALERT_PERCENT', 5);
+export const QUEUE_ALERT_DAYS = b('retro-core', 'QUEUE_ALERT_DAYS', 14);
 // [B] A test id that flaked at least FLAKE_MIN times in the FLAKE_DAYS days before the window's end (the
 // gate runner's flakes register, retro-gather's readFlakes) is a follow-up line in the digest, never a unit.
-export const FLAKE_DAYS = 7;
-export const FLAKE_MIN = 3;
+export const FLAKE_DAYS = b('retro-core', 'FLAKE_DAYS', 7);
+export const FLAKE_MIN = b('retro-core', 'FLAKE_MIN', 3);
 // [B] An untagged dispatch's step, from words in its description; the first match wins. Units from
 // before the step tag carry none, so this is how their subagent cost finds its step.
-export const STEP_WORDS = [
+export const STEP_WORDS = b('retro-core', 'STEP_WORDS', [
   [/\b8d\b|full verify/i, '8d'],
   [/\b8c\b|claim/i, '8c'],
   [/\b8b\b|\brecord\b/i, '8b'],
@@ -99,7 +100,7 @@ export const STEP_WORDS = [
   [/review|\blane b\b|blast|adversar|silent|security|test.analy|verify|\bfix/i, '8'],
   [/\bslice\b|implement/i, '2'],
   [/\bplan\b|ground|investigat|research|explor/i, '1'],
-];
+]);
 // ---- end [B]
 
 export const BASELINE_WEEKS = 4;
@@ -231,8 +232,8 @@ export function previousData(text) {
   }
 }
 
-/** Whether a log row's unit id names a harness unit (`harness/<slug>`), not a product one. */
-export const isHarnessUnit = (id) => /^[`'"]?harness\/[A-Za-z0-9]/i.test(String(id ?? '').trim());
+/** Whether a log row's unit id names a harness unit (`harness/<slug>`, or an older install's `harness-<slug>`), not a product one. */
+export const isHarnessUnit = (id) => /^[`'"]?harness[/-][A-Za-z0-9]/i.test(String(id ?? '').trim());
 
 // The branch a merge subject merges, the first form that matches: GitHub's `from <owner>/<branch>`, git's
 // remote-tracking `'<remote>/<branch>'` and `Merge branch '<branch>'`, the runner's `Merge <branch>: <title>`.

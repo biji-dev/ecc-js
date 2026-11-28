@@ -311,10 +311,18 @@
       "continuous-learning-v2"
     ],
     "own": [
+      "bun-traps",
       "coordinate-sessions",
       "delegate-tasks",
+      "drizzle-traps",
+      "guard-audit",
       "harness-bootstrap",
-      "skill-advisor"
+      "hono-traps",
+      "iteration-review",
+      "pnpm-traps",
+      "postgres-traps",
+      "skill-advisor",
+      "tanstack-traps"
     ]
   },
   "agents": {
@@ -403,7 +411,13 @@
       "pr-test-analyzer",
       "gan-evaluator"
     ],
-    "own": []
+    "own": [
+      "blast-radius-auditor",
+      "claim-auditor",
+      "crosscheck-auditor",
+      "implementer",
+      "plan-conformance-auditor"
+    ]
   },
   "commands": {
     "keep": [

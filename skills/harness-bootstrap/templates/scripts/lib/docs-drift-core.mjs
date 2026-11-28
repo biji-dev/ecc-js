@@ -13,10 +13,11 @@
  * spent $181 in 14 days mostly finding P3 docs drift -- mechanical work. This lists the
  * candidates deterministically; a cheap model rewrites only the stale sections it lists.
  */
+import { b } from './bindings.mjs';
 
 // ---- [B] project bindings — the project's doc tree
 // Which files count as documents (globs relative to the repo top; see globToRegExp).
-export const DOC_GLOBS = [
+export const DOC_GLOBS = b('docs-drift-core', 'DOC_GLOBS', [
   '*.md',
   'docs/**/*.md',
   'harness/**/*.md',
@@ -24,9 +25,9 @@ export const DOC_GLOBS = [
   '.claude/skills/**/*.md',
   '.agents/skills/**/*.md',
   '.claude/agents/**/*.md',
-];
+]);
 // Historical documents: they record what was true when written, so a mention there is not drift.
-export const HISTORICAL_GLOBS = [
+export const HISTORICAL_GLOBS = b('docs-drift-core', 'HISTORICAL_GLOBS', [
   'docs/plans/**',
   'docs/archive/**',
   'docs/**/archive/**',
@@ -39,9 +40,9 @@ export const HISTORICAL_GLOBS = [
   '**/*-log.md',
   'CHANGELOG.md',
   'harness/units/**',
-];
+]);
 // Directories the document walk never enters (a name matches at any depth; a path from the top too).
-export const EXCLUDE_DIRS = [
+export const EXCLUDE_DIRS = b('docs-drift-core', 'EXCLUDE_DIRS', [
   'node_modules',
   '.git',
   'dist',
@@ -51,10 +52,10 @@ export const EXCLUDE_DIRS = [
   '.claude/worktrees',
   '.review-work',
   '.codex-runs',
-];
-export const MIN_IDENT = 4; // shorter identifiers are too generic to search
+]);
+export const MIN_IDENT = b('docs-drift-core', 'MIN_IDENT', 4); // shorter identifiers are too generic to search
 // Files every project changes all the time: their paths and names are never tokens.
-export const IGNORE_TOKENS = [
+export const IGNORE_TOKENS = b('docs-drift-core', 'IGNORE_TOKENS', [
   'package.json',
   'package-lock.json',
   'pnpm-lock.yaml',
@@ -62,9 +63,9 @@ export const IGNORE_TOKENS = [
   'bun.lockb',
   'bun.lock', // bun 1.2 and later
   'tsconfig.json',
-];
+]);
 // File stems and exported names so common that a mention proves nothing.
-export const GENERIC = ['index', 'main', 'utils', 'types', 'config', 'default', 'test', 'README', 'decide'];
+export const GENERIC = b('docs-drift-core', 'GENERIC', ['index', 'main', 'utils', 'types', 'config', 'default', 'test', 'README', 'decide']);
 // ---- end [B]
 
 /** Exit codes the caller branches on. */

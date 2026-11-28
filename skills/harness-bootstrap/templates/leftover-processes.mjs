@@ -30,14 +30,15 @@ import * as fs from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { b } from './scripts/lib/bindings.mjs';
 
-const WORKTREES = '.worktrees'; // [B] where this project's worktrees live, relative to the main checkout
-const MACHINE_WIDE = /^(qemu-system|emulator64-)/; // [B] executables named whoever started them (an Android emulator is ~2 GB)
-const REAP_MINUTES = 10; // [B] an orphan this old is reaped
-const LISTEN_HOURS = 6; // [B] an orphan in the checkout whose subtree listens is reaped at this age, and at once when its directory is gone (6: the sweep's idle-worktree hours)
-const STUCK_MINUTES = 30; // [B] a tool shell this old with no CPU is stuck
-const DISK_NOTICE_GB = 5; // [B] the desktop notification's free-space floor
-const KEEP = null; // [B] a regex: an orphan whose command line, or a child's, matches is never reaped (an owner-named worker, e.g. /\bqueue:work\b/)
+const WORKTREES = b('leftover-processes', 'WORKTREES', '.worktrees'); // [B] where this project's worktrees live, relative to the main checkout
+const MACHINE_WIDE = b('leftover-processes', 'MACHINE_WIDE', /^(qemu-system|emulator64-)/); // [B] executables named whoever started them (an Android emulator is ~2 GB)
+const REAP_MINUTES = b('leftover-processes', 'REAP_MINUTES', 10); // [B] an orphan this old is reaped
+const LISTEN_HOURS = b('leftover-processes', 'LISTEN_HOURS', 6); // [B] an orphan in the checkout whose subtree listens is reaped at this age, and at once when its directory is gone (6: the sweep's idle-worktree hours)
+const STUCK_MINUTES = b('leftover-processes', 'STUCK_MINUTES', 30); // [B] a tool shell this old with no CPU is stuck
+const DISK_NOTICE_GB = b('leftover-processes', 'DISK_NOTICE_GB', 5); // [B] the desktop notification's free-space floor
+const KEEP = b('leftover-processes', 'KEEP', null); // [B] a regex: an orphan whose command line, or a child's, matches is never reaped (an owner-named worker, e.g. /\bqueue:work\b/)
 const RUNAWAY_CPU = 0.3; // a shell spinning at this share of one core since it started
 const STUCK_CPU = 0.01; // a tool shell's subtree under this share is waiting, not working
 const LIST_MINUTES = 60; // the leftover listing repeats this often at most
@@ -558,9 +559,11 @@ async function reapAndRead(event, root) {
   return { rows, listeners, cwds, selfChain, reaped: formatReaped(reap) };
 }
 
-async function main() {
-  let raw = '';
-  for await (const chunk of process.stdin) raw += chunk;
+export async function main(raw) {
+  if (raw === undefined) {
+    raw = '';
+    for await (const chunk of process.stdin) raw += chunk;
+  }
   const input = JSON.parse(raw || '{}');
   const event = input.hook_event_name;
   if (!['SessionStart', 'Stop', 'UserPromptSubmit'].includes(event)) return;

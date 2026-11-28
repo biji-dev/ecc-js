@@ -17,12 +17,12 @@ const TEMPLATES = path.join(ROOT, 'skills', 'harness-bootstrap', 'templates');
 
 // The number of tests in each shipped suite. Adding or removing a test changes this on purpose.
 const SUITES = {
-  'command-guard': 58,
-  'edit-guard': 9,
-  'harness-guard': 58,
+  'command-guard': 26,
+  'edit-guard': 14,
+  'harness-guard': 65,
   'context-budget': 8,
   'session-resume': 20,
-  'run-gates': 38,
+  'run-gates': 49,
 };
 
 // Where each template lands in a project (SKILL.md, Phase C).
@@ -31,6 +31,7 @@ const LAYOUT = [
   ['edit-guard.mjs', '.claude/hooks/edit-guard.mjs'],
   ['context-budget.mjs', '.claude/hooks/context-budget.mjs'],
   ['session-resume.mjs', '.claude/hooks/session-resume.mjs'],
+  ['scripts/lib/bindings.mjs', '.claude/hooks/scripts/lib/bindings.mjs'],
   ['harness-guard.sh', '.githooks/pre-commit'],
   ['harness-guard.sh', '.githooks/pre-merge-commit'],
   ['harness-guard.sh', '.githooks/reference-transaction'],
@@ -38,7 +39,7 @@ const LAYOUT = [
   ['scripts/run-counted.mjs', 'scripts/run-counted.mjs'],
   ['scripts/lib/run-counted-core.mjs', 'scripts/lib/run-counted-core.mjs'],
   // what the guard's landing check runs (scripts/review-gate.mjs --landing) and every file it imports
-  ...['review-gate.mjs', 'lib/review-gate-core.mjs', 'lib/harness-host-core.mjs', 'lib/run-sources.mjs', 'lib/unit-cost-core.mjs', 'lib/unit-step-core.mjs'].map(f => [`scripts/${f}`, `scripts/${f}`]),
+  ...['review-gate.mjs', 'lib/review-gate-core.mjs', 'lib/bindings.mjs', 'lib/harness-host-core.mjs', 'lib/run-sources.mjs', 'lib/unit-cost-core.mjs', 'lib/unit-step-core.mjs'].map(f => [`scripts/${f}`, `scripts/${f}`]),
   ...Object.keys(SUITES).map(name => [`scripts/lib/${name}.test.mjs`, `scripts/lib/${name}.test.mjs`]),
 ];
 
@@ -66,9 +67,18 @@ function test(name, fn) {
 }
 
 const cleanup = [];
+// A run that fails or throws removes its copies on exit. A signal skips 'exit', and this file is
+// synchronous, so a signal handler would only run at the end: each dir carries its run's pid instead,
+// and a run removes the dirs of runs no longer alive (186 were once left in the temp dir).
+process.on('exit', () => { for (const dir of cleanup) fs.rmSync(dir, { recursive: true, force: true }); });
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+for (const name of fs.readdirSync(os.tmpdir())) {
+  const m = /^harness-project-(?:home-)?(\d+)-[A-Za-z0-9]{6}$/.exec(name);
+  if (m && Number(m[1]) !== process.pid && !alive(Number(m[1]))) fs.rmSync(path.join(os.tmpdir(), name), { recursive: true, force: true });
+}
 
 function tmp(prefix) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}${process.pid}-`)));
   cleanup.push(dir);
   return dir;
 }
@@ -144,7 +154,7 @@ function runSuite(dir, name, only = null) {
     cwd: dir,
     encoding: 'utf8',
     env: hermeticEnv(),
-    timeout: 120_000,
+    timeout: 300_000,
   });
 }
 
@@ -207,10 +217,11 @@ mutantFails(
   "if (t === '--no-verify') return false;\n  }\n  return false;",
 );
 mutantFails(
-  'a command guard whose MAINLINE was rebound, which its own suite would loop over',
-  '.claude/hooks/command-guard.mjs',
-  "export const MAINLINE = ['main', 'master'];",
-  "export const MAINLINE = ['mainline'];",
+  'a commit guard that lets the mainline be deleted, the local half of the push rule MAINLINE names (DEC-43)',
+  GUARD_COPIES,
+  '        refuse "delete-mainline: this deletes $MAINLINE',
+  '        exit 0; refuse "delete-mainline: this deletes $MAINLINE',
+  { only: 'a deletion of the mainline' },
 );
 mutantFails(
   'a command guard whose HOOKS_DIR was rebound, which its own suite would allow',
@@ -227,14 +238,14 @@ mutantFails(
 mutantFails(
   'an edit guard that checks only the lexical path, so a link to a protected path gets through',
   '.claude/hooks/edit-guard.mjs',
-  'PROTECTED.some((re) => re.test(rel) || re.test(real))',
-  'PROTECTED.some((re) => re.test(rel))',
+  'PATTERNS.some((re) => re.test(rel) || re.test(real))',
+  'PATTERNS.some((re) => re.test(rel))',
 );
 mutantFails(
   'an edit guard that checks only the physical path, so a .env link to an allowed file gets through',
   '.claude/hooks/edit-guard.mjs',
-  'PROTECTED.some((re) => re.test(rel) || re.test(real))',
-  'PROTECTED.some((re) => re.test(real))',
+  'PATTERNS.some((re) => re.test(rel) || re.test(real))',
+  'PATTERNS.some((re) => re.test(real))',
 );
 mutantFails(
   'an edit guard that drops `..` from a link target as text, so alias -> jump/../x gets through',
@@ -334,14 +345,14 @@ mutantFails(
 mutantFails(
   'a context budget whose GATE_TEXT was rebound, which its own suite would read back',
   '.claude/hooks/context-budget.mjs',
-  'export const GATE_TEXT = 150_000;',
-  'export const GATE_TEXT = 1_000_000;',
+  "export const GATE_TEXT = b('context-budget', 'GATE_TEXT', 150_000);",
+  "export const GATE_TEXT = b('context-budget', 'GATE_TEXT', 1_000_000);",
 );
 mutantFails(
   'a context budget whose WARN default was rebound, which its own suite would read back',
   '.claude/hooks/context-budget.mjs',
-  'const WARN = Number(process.env.CONTEXT_BUDGET_WARN ?? 220_000);',
-  'const WARN = Number(process.env.CONTEXT_BUDGET_WARN ?? 900_000);',
+  "const WARN = Number(process.env.CONTEXT_BUDGET_WARN ?? b('context-budget', 'WARN', 220_000));",
+  "const WARN = Number(process.env.CONTEXT_BUDGET_WARN ?? b('context-budget', 'WARN', 900_000));",
 );
 mutantFails(
   'a session resume that counts row 0, the mainline, as held',
@@ -358,8 +369,8 @@ mutantFails(
 mutantFails(
   'a session resume whose STATE_DIR was rebound, which its own suite would read back',
   '.claude/hooks/session-resume.mjs',
-  "export const STATE_DIR = 'docs/plans';",
-  "export const STATE_DIR = 'docs/state';",
+  "export const STATE_DIR = b('session-resume', 'STATE_DIR', 'docs/plans');",
+  "export const STATE_DIR = b('session-resume', 'STATE_DIR', 'docs/state');",
 );
 mutantFails(
   'a runner that matches the count regex on the coloured log',

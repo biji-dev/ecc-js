@@ -24,7 +24,7 @@ const ALLOWED = [
 const HOOK = fileURLToPath(new URL('../../.claude/hooks/edit-guard.mjs', import.meta.url));
 const ROOT = path.resolve(path.dirname(HOOK), '..', '..');
 // Imported by its path at run time: the hook exists in the project, never beside this template.
-const { PROTECTED, editedPaths, protectedHit } = await import(pathToFileURL(HOOK).href);
+const { PATTERNS, editedPaths, protectedHit } = await import(pathToFileURL(HOOK).href);
 
 const pipe = (payload) => spawnSync(process.execPath, [HOOK], { input: typeof payload === 'string' ? payload : JSON.stringify(payload), encoding: 'utf8' });
 const claude = (tool, rel) => ({
@@ -36,10 +36,10 @@ const patchOf = (lines) => ['*** Begin Patch', ...lines, '*** End Patch', ''].jo
 const codex = (lines, cwd = ROOT) => ({ tool_name: 'apply_patch', tool_input: { command: patchOf(lines) }, cwd });
 const PATCHES = (rel) => [[`*** Add File: ${rel}`, '+x'], [`*** Update File: ${rel}`, '@@', '-a', '+b'], [`*** Delete File: ${rel}`], ['*** Update File: README.md', `*** Move to: ${rel}`, '@@', '-a', '+b']];
 
-test('the bound lists agree with PROTECTED', () => {
-  assert.ok(PROTECTED.length > 0, 'PROTECTED is empty: the hook allows every edit');
-  for (const rel of REFUSED) assert.ok(PROTECTED.some((re) => re.test(rel)), `${rel} is in REFUSED but PROTECTED allows it`);
-  for (const rel of ALLOWED) assert.ok(!PROTECTED.some((re) => re.test(rel)), `${rel} is in ALLOWED but PROTECTED refuses it`);
+test('the bound lists agree with PATTERNS, the list the hook checks', () => {
+  assert.ok(PATTERNS.length > 0, 'PATTERNS is empty: the hook allows every edit');
+  for (const rel of REFUSED) assert.ok(PATTERNS.some((re) => re.test(rel)), `${rel} is in REFUSED but PATTERNS allows it`);
+  for (const rel of ALLOWED) assert.ok(!PATTERNS.some((re) => re.test(rel)), `${rel} is in ALLOWED but PATTERNS refuses it`);
 });
 
 test('Claude Code: Edit, Write, MultiEdit and NotebookEdit of a protected path are refused through the hook', () => {
@@ -171,5 +171,112 @@ test('a `..` after a link climbs out of where the link leads, as the file system
     });
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+// A temp git repository (its real path) with `harness` as its .agents/harness.json, or none; no global or system git config.
+function harnessRepo(harness) {
+  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'edit-guard-top-')));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
+  const g = spawnSync('git', ['init', '-q'], { cwd: top, env: { ...env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8' });
+  assert.equal(g.status, 0, g.stderr);
+  if (harness) {
+    fs.mkdirSync(path.join(top, '.agents'));
+    fs.writeFileSync(path.join(top, '.agents', 'harness.json'), `${JSON.stringify(harness, null, 2)}\n`);
+  }
+  return top;
+}
+const ownPatterns = (list) => ({ schema: 1, project: 'shop', bindings: { 'edit-guard': { PROTECTED: list } } });
+// The hook run as a host runs it: spawned in `cwd`, the input's cwd the same, the bindings read from there.
+const pipeIn = (cwd, payload) => {
+  const env = { ...process.env };
+  delete env.HARNESS_BINDINGS;
+  delete env.HARNESS_BINDINGS_REF;
+  return spawnSync(process.execPath, [HOOK], { cwd, env, input: JSON.stringify({ ...payload, cwd }), encoding: 'utf8' });
+};
+const writeAt = (top, rel) => ({ tool_name: 'Write', tool_input: { file_path: path.join(top, rel) } });
+
+test("the root is the input cwd's harness repository: its own PROTECTED patterns are refused beside the built-ins", () => {
+  const top = harnessRepo(ownPatterns([{ re: '^generated/', flags: '' }]));
+  const plain = harnessRepo(null);
+  try {
+    const gen = pipeIn(top, writeAt(top, 'generated/api.ts'));
+    assert.equal(gen.status, 2, gen.stderr);
+    assert.match(gen.stderr, /^BLOCKED \(protected-path\): generated\/api\.ts is a path an agent never edits/);
+    assert.equal(pipeIn(top, writeAt(top, 'src/a.ts')).status, 0, 'src/a.ts is refused');
+    assert.equal(pipeIn(top, writeAt(top, '.env')).status, 2, 'the built-in patterns do not stay');
+    const none = pipeIn(plain, writeAt(plain, 'generated/api.ts'));
+    assert.equal(none.status, 0, `a repository with no harness.json refuses generated/api.ts: ${none.stderr}`);
+  } finally {
+    for (const d of [top, plain]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test('a bad PROTECTED entry is dropped, never the guard: the built-ins and the good entries still refuse', () => {
+  const top = harnessRepo(ownPatterns(['^generated/', { re: 5 }, { re: '(' }, { re: '^gen2/' }]));
+  try {
+    for (const [rel, exit] of [['.env', 2], ['gen2/x.ts', 2], ['generated/api.ts', 0]]) {
+      const r = pipeIn(top, writeAt(top, rel));
+      assert.equal(r.status, exit, `${rel}: ${r.stderr}`);
+      if (exit === 2) assert.match(r.stderr, /^BLOCKED \(protected-path\): [^\n]*\n$/, rel);
+      else assert.equal(r.stderr, '', rel);
+    }
+  } finally {
+    fs.rmSync(top, { recursive: true, force: true });
+  }
+});
+
+test('a binding of edit-guard.BUILT_IN changes nothing: both built-ins still refuse', () => {
+  const both = harnessRepo({ schema: 1, project: 'shop', bindings: { 'edit-guard': { BUILT_IN: [], PROTECTED: [{ re: '^gen/' }] } } });
+  const only = harnessRepo({ schema: 1, project: 'shop', bindings: { 'edit-guard': { BUILT_IN: [] } } });
+  try {
+    for (const [rel, exit] of [['.env', 2], ['node_modules/x/y.js', 2], ['gen/a.ts', 2], ['src/a.ts', 0]]) {
+      const r = pipeIn(both, writeAt(both, rel));
+      assert.equal(r.status, exit, `BUILT_IN and PROTECTED bound, ${rel}: ${r.stderr}`);
+    }
+    for (const rel of ['.env', 'node_modules/x/y.js']) {
+      const r = pipeIn(only, writeAt(only, rel));
+      assert.equal(r.status, 2, `only BUILT_IN bound, ${rel}: ${r.stderr}`);
+    }
+  } finally {
+    for (const d of [both, only]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test('with no harness.json, PATTERNS is BUILT_IN by source and flags (two entries) and PROTECTED is BUILT_IN', () => {
+  const plain = harnessRepo(null);
+  try {
+    const env = { ...process.env };
+    delete env.HARNESS_BINDINGS;
+    delete env.HARNESS_BINDINGS_REF;
+    const probe = [
+      `const g = await import(${JSON.stringify(pathToFileURL(HOOK).href)});`,
+      'const shape = (list) => (Array.isArray(list) ? list.map((re) => [re.source, re.flags]) : null);',
+      'process.stdout.write(JSON.stringify({ same: g.PROTECTED === g.BUILT_IN, builtIn: shape(g.BUILT_IN), patterns: shape(g.PATTERNS) }));',
+    ].join('\n');
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', probe], { cwd: plain, env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    const got = JSON.parse(r.stdout);
+    assert.equal(got.same, true, 'PROTECTED is not BUILT_IN with no harness.json');
+    assert.equal(got.builtIn?.length, 2, `BUILT_IN: ${JSON.stringify(got.builtIn)}`);
+    assert.deepEqual(got.patterns, got.builtIn, 'PATTERNS is not BUILT_IN with no harness.json');
+  } finally {
+    fs.rmSync(plain, { recursive: true, force: true });
+  }
+});
+
+test("a Codex patch from a subdirectory: the root is found up from the input's cwd", () => {
+  const top = harnessRepo(ownPatterns([{ re: '^generated/', flags: '' }]));
+  const src = path.join(top, 'src');
+  fs.mkdirSync(src);
+  try {
+    const up = pipeIn(src, codex(['*** Add File: ../generated/api.ts', '+x'], src));
+    assert.equal(up.status, 2, up.stderr);
+    assert.match(up.stderr, /^BLOCKED \(protected-path\): generated\/api\.ts is /);
+    // src/generated/api.ts, which ^generated/ does not match
+    const here = pipeIn(src, codex(['*** Add File: generated/api.ts', '+x'], src));
+    assert.equal(here.status, 0, here.stderr);
+  } finally {
+    fs.rmSync(top, { recursive: true, force: true });
   }
 });

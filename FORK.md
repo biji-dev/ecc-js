@@ -18,8 +18,8 @@ upstream README/AGENTS edits merge without conflicts.
 
 | Surface | Count | Source of truth |
 | --- | --- | --- |
-| Skills | 140 upstream + 3 own | `fork/slim.json` `skills.keep`, `skills.own` |
-| Agents | 36 | `fork/slim.json` `agents.keep` |
+| Skills | 140 upstream + 12 own | `fork/slim.json` `skills.keep`, `skills.own` |
+| Agents | 36 upstream + 5 own | `fork/slim.json` `agents.keep`, `agents.own` |
 | Commands | 66 | `fork/slim.json` `commands.keep` |
 | Rule packs | 5 (common, typescript, web, react, react-native) | `fork/slim.json` `rules.keep` |
 | Hooks | 12 top-level entries, gated by an allowlist | `fork/slim.json` `hooks`, `ecc/setup.json` |
@@ -225,9 +225,21 @@ keeping it again restores both. Drop a name out of `pinned` as well, or
 List them under `own` in `fork/slim.json`. The `biji-` prefix is optional: every
 own name is fork-owned, and `verify.js` and the sync refuse an upstream item with
 the same name. Own skills are claimed by the `fork-own` install module
-automatically. Current own skills: `skill-advisor`, `harness-bootstrap`,
-`delegate-tasks`, `coordinate-sessions`. [docs/HARNESS.md](docs/HARNESS.md)
-documents the last three.
+automatically. Current own items:
+
+- skills: `skill-advisor`; the harness skills `harness-bootstrap`,
+  `delegate-tasks`, `coordinate-sessions`, `iteration-review` and `guard-audit`;
+  and six vendor-trap skills, `bun-traps`, `drizzle-traps`, `hono-traps`,
+  `pnpm-traps`, `postgres-traps` and `tanstack-traps`;
+- agents: `implementer`, `plan-conformance-auditor`, `blast-radius-auditor`,
+  `claim-auditor` and `crosscheck-auditor`, which the harness dispatches as
+  `ecc:<name>`.
+
+`skills/harness-bootstrap/runtime/` is the `harness` command: `harness install`
+copies the skill from there into `~/.agents/harness/runtime/<version>/` once per
+host, so a plugin update never changes a running repository's harness. Its
+tests run here only. [docs/HARNESS.md](docs/HARNESS.md) documents the harness
+skills, the agents and the runtime.
 
 ## Releases and versions
 
@@ -244,6 +256,16 @@ documents the last three.
   whatever the round changed. `tests/fork/harness-doc.test.js` fails when the
   stated skills version falls behind, and a round that keeps the number relies on
   this line. `docs/` does not ship, so the doc needs no bump of its own.
+- `skills/harness-bootstrap/runtime/replay/releases.json` is generated, never
+  hand-edited: run `node skills/harness-bootstrap/runtime/replay/releases-gen.mjs
+  --write` in a full clone (not a shallow one) that has `main` or `origin/main`,
+  and commit the file. It finds the releases itself (first-parent history over
+  SKILL.md and the template core, each version from SKILL.md's `version:`), so no
+  commit list is kept. `tests/fork/harness-replay.test.js` pins its newest entry
+  to SKILL.md's version, the template core's bytes, its bound values and its
+  masked code digest, so the version-bump commit and any change to
+  `review-gate-core.mjs`, a module it imports, or their `[B]` values regenerate
+  it in the same commit.
 - No tags. `fork/state.json` (`lastUpstreamTag`, `lastUpstreamRef`) and the
   `chore(sync): merge upstream vX.Y.Z` merge commits are the record of each
   sync. Never push the `upstream/v*` tags to origin (never `git push --tags`).

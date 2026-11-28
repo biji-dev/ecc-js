@@ -13,26 +13,27 @@
  * the project's own rows shows the spread; below a handful of rows it shows nothing and says so
  * instead of inventing a median.
  */
+import { b } from './bindings.mjs';
 import { parseOwnerWait, splitRow } from './unit-record-core.mjs';
 
 // ---- [B] project bindings
 // [B] How many rows a metric needs before it is shown (the log's own "armed at 3" rule).
-export const MIN_ROWS = 3;
+export const MIN_ROWS = b('estimate-core', 'MIN_ROWS', 3);
 // [B] The tiers a Gate 1 estimate can be asked for.
-export const TIERS = ['small', 'full'];
+export const TIERS = b('estimate-core', 'TIERS', ['small', 'full']);
 // [B] The words the log's Tier cells start with; a row whose tier is none of them is left out of every
 // tier figure. Replace them with the project's own (S, M, L); the longest word is tried first, so
 // `hot-small` is read whole beside `hot`. What `--tier` accepts is TIERS, above.
-export const TIER_WORDS = ['trivial', 'hot-small', 'small', 'full', 'docs'];
+export const TIER_WORDS = b('estimate-core', 'TIER_WORDS', ['trivial', 'hot-small', 'small', 'full', 'docs']);
 // [B] The log's column headers, matched case-insensitively by prefix (a leading `★` or `*` ignored).
-export const COLUMNS = {
+export const COLUMNS = b('estimate-core', 'COLUMNS', {
   unit: 'unit',
   type: 'type',
   tier: 'tier',
   elapsed: 'elapsed',
   ownerWait: 'owner wait',
   cost: 'cost',
-};
+});
 // ---- end [B]
 
 // metric key -> label in the estimate line

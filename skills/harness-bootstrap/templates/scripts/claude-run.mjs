@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // harness-bootstrap claude-run (generated YYYY-MM-DD). The one entry point for every Claude call from a
-// host that is not Claude Code. [M] mechanism (ships as-is): everything below except LEDGER_DIR [B];
-// the models and the dollar cap [B] live at the top of scripts/lib/claude-run-core.mjs.
+// host that is not Claude Code. [M] mechanism (ships as-is): everything below except LEDGER_DIR [B],
+// which comes from .agents/harness.json through ./lib/bindings.mjs, the template default standing when
+// unbound; the models and the dollar cap [B] live in scripts/lib/claude-run-core.mjs.
 /**
  * The mirror of codex-run for Codex and ZCode hosts: `claude -p`, read-only (Read, Grep, Glob),
  * no settings, hooks or MCP servers, capped in dollars, with an HONEST exit code and one result line.
@@ -76,10 +77,11 @@ import {
   resolveRoute,
   reviewPrompt,
 } from './lib/claude-run-core.mjs';
+import { b } from './lib/bindings.mjs';
 import { baseTreeOf, currentBranch, rangeText, snapshotTree } from './lib/snapshot-tree.mjs';
 
 // [B] Where the ledger lives, relative to the main checkout (gitignore it).
-const LEDGER_DIR = '.claude-runs';
+const LEDGER_DIR = b('claude-run', 'LEDGER_DIR', '.claude-runs');
 
 const CLAUDE = process.env.CLAUDE_BIN || 'claude';
 

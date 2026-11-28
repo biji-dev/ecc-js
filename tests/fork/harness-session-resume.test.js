@@ -420,6 +420,17 @@ test("standingGrant reads the merge block's Grant: and Push deploys: lines, the 
   assert.deepStrictEqual(got[5], { grant: null, pushDeploys: null });
 });
 
+// DEC-16: the v14 standing grant has a fourth part (runtime/migrate/files-plan.mjs V14_GRANT)
+const STANDING_V14 = ['merge when green', 'push after merge', 'recommendation on reversible cards', 'Gate 1 on its recommendation'].join(` ${String.fromCodePoint(0xb7)} `);
+
+test('the four-part v14 grant is echoed whole, under the clip', () => {
+  const { main } = checkout();
+  put(main, 'AGENTS.md', mergeBlock(`Grant: ${STANDING_V14}`, 'Push deploys: yes'));
+  put(main, '.claude/registry.md', registry());
+  assert.ok(STANDING_V14.length < 160, `${STANDING_V14.length} characters`);
+  assert.strictEqual(source(main, 'compact').split('\n')[1], `standing grant (AGENTS.md \u203a merge): ${STANDING_V14}; push deploys: yes`);
+});
+
 test('the standing grant line sits right after the first line, on every source, and with no row on a compaction', () => {
   const { main } = checkout();
   put(main, 'AGENTS.md', mergeBlock(`Grant: ${STANDING}`, 'Push deploys: no'));
@@ -527,6 +538,9 @@ test('the hook still runs when its path goes through a symlinked directory', () 
   const base = tmp('session-resume-l-');
   fs.mkdirSync(path.join(base, 'real'));
   fs.copyFileSync(HOOK, path.join(base, 'real', 'session-resume.mjs'));
+  // From harness v14 a hook imports ./scripts/lib/bindings.mjs, so the copy carries it.
+  fs.mkdirSync(path.join(base, 'real', 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'skills', 'harness-bootstrap', 'templates', 'scripts', 'lib', 'bindings.mjs'), path.join(base, 'real', 'scripts', 'lib', 'bindings.mjs'));
   fs.symlinkSync(path.join(base, 'real'), path.join(base, 'link'), 'dir');
   const text = runHook(main, { script: path.join(base, 'link', 'session-resume.mjs') });
   assert.ok(text, 'the hook printed nothing through the symlink');
@@ -567,7 +581,7 @@ test('a small MAX_BYTES binding is still a cap: the text is never longer, whatev
   put(main, '.claude/registry.md', registry({ held: [heldRow(1, 'CR-021', { step: '5 implement — étape' })] }));
   put(main, 'docs/plans/CR-021.state.md', stateFile({ next: ['the next step'] }));
   for (const cap of [200, 120, 61, 1]) {
-    const script = mutant('export const MAX_BYTES = 4000;', `export const MAX_BYTES = ${cap};`);
+    const script = mutant("export const MAX_BYTES = b('session-resume', 'MAX_BYTES', 4000);", `export const MAX_BYTES = b('session-resume', 'MAX_BYTES', ${cap});`);
     const text = runHook(main, { script });
     assert.ok(Buffer.byteLength(text) <= cap, `${Buffer.byteLength(text)} bytes over a cap of ${cap}`);
     assert.ok(!text.includes('�'), 'a character was split');
@@ -679,8 +693,12 @@ console.log('\nharness session-resume: mutation');
 function mutant(from, to) {
   const text = fs.readFileSync(HOOK, 'utf8');
   assert.ok(text.includes(from), `not in the shipped file: ${from}`);
-  const script = path.join(tmp('session-resume-m-'), 'session-resume.mjs');
+  const dir = tmp('session-resume-m-');
+  const script = path.join(dir, 'session-resume.mjs');
   fs.writeFileSync(script, text.replace(from, () => to));
+  // From harness v14 a hook imports ./scripts/lib/bindings.mjs, so the copy carries it.
+  fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'skills', 'harness-bootstrap', 'templates', 'scripts', 'lib', 'bindings.mjs'), path.join(dir, 'scripts', 'lib', 'bindings.mjs'));
   return script;
 }
 

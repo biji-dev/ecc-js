@@ -1,6 +1,7 @@
 // harness-bootstrap claude-run core (generated YYYY-MM-DD). Pure core of scripts/claude-run.mjs.
 // [M] mechanism (ships as-is): everything below the [B] block. [B] binding: the block right
-// below -- the models `claude --model` takes, the dollar cap of one run and RECORDS.
+// below -- the models `claude --model` takes, the dollar cap of one run and RECORDS -- whose values
+// come from .agents/harness.json through ./bindings.mjs, the template default standing when unbound.
 /**
  * The route table, the `claude -p` argv, the owner's switch, the host and sandbox checks and the
  * run verdict of claude-run, the second family for a host that is not Claude Code. No I/O here,
@@ -12,17 +13,18 @@
  * ~/.claude): it ran 177 s, then returned `is_error` with "API Error: Can't reach the API
  * server", at $0.
  */
+import { b } from './bindings.mjs';
 import { detectHost } from './harness-host-core.mjs';
 
 // ---- [B] project bindings
 // [B] The models by role, as `claude --model` takes them: aliases follow the newest release.
-export const CATALOG = { judgment: 'opus', bounded: 'sonnet' };
+export const CATALOG = b('claude-run-core', 'CATALOG', { judgment: 'opus', bounded: 'sonnet' });
 // [B] Dollars one run may spend (`--max-budget-usd`).
-export const BUDGET_USD = 5;
+export const BUDGET_USD = b('claude-run-core', 'BUDGET_USD', 5);
 // [B] The records the harness writes while a unit runs (its state file and its step ledger), as
 // run-gates.sh's RECORDS and codex-run-core.mjs's name them: keep the three equal. A tree that moved
 // only in these paths during a review did not move under the reviewer, so the row still counts at landing.
-export const RECORDS = /(^|\/)[^/]+\.(state\.md|steps\.jsonl)$/;
+export const RECORDS = b('claude-run-core', 'RECORDS', /(^|\/)[^/]+\.(state\.md|steps\.jsonl)$/);
 // ---- end [B]
 
 /**

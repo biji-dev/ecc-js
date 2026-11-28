@@ -6,7 +6,9 @@ between. The upgrade must tell the three apart: a generated file nobody touched
 and content the project earned or reviewed (keep it). **Evidence:** four installs
 on one machine, none stamped consistently — one plan install with its guard as a
 snippet in `CLAUDE.md`, one whose 118 KB `CLAUDE.md` had no `AGENTS.md`, two change
-installs that predated this skill.
+installs that predated this skill. From v14 a repository holds no harness copy:
+`harness migrate` moves an install to the runtime (› Upgrading to v14), and Steps 1 to
+3 serve an install with no manifest first.
 
 **`[M]` mechanism · `[B]` binding**
 
@@ -211,11 +213,11 @@ test that pins what the template changed (a message, the rule that refuses a
 command) fails as well: the owner keeps the project's value or takes the template's.
 
 `[M]` After applying, write `.agents/harness-manifest.json` and commit it with the
-change (then register the repository for the weekly job, `learning.md` › The weekly
-job):
+change. From v14 it is a handover: `harness migrate` reads it, carries its values into
+`.agents/harness.json` and deletes it with the copies (› Upgrading to v14):
 
 ```json
-{ "schema": 1, "skill": "harness-bootstrap", "skillVersion": 13, "generated": "<date>",
+{ "schema": 1, "skill": "harness-bootstrap", "skillVersion": 14, "generated": "<date>",
   "modes": ["change"], "targets": ["claude", "codex"],
   "roles": { "runner": "task-runner" },
   "entries": [
@@ -298,7 +300,7 @@ a `SKILL.md`: frontmatter must be the first line.
 | `guard-missing`, `guard-snippet-only`, `lock-missing` | install the registry and the git hook; delete the snippet once the hook is tested |
 | `merge-unguarded` | install the same guard as `pre-merge-commit` (`commit-guard.md`) |
 | `ref-unguarded` | install the same guard as `reference-transaction`; with husky, the `prepare` step writes its stub (`commit-guard.md` › Installing) |
-| `hooks-path-relative` | `git config core.hooksPath "$(git rev-parse --show-toplevel)/<path>"`, and the same line in the setup or `prepare` step; with husky, after `husky` |
+| `hooks-path-relative` | `git config core.hooksPath "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/<path>"` (the main checkout's, from any worktree, where the common git dir is a `.git`; else the main checkout's absolute path), and the same line in the setup or `prepare` step; with husky, after `husky` |
 | `hooks-path-missing` | a moved clone: run the install line again |
 | `id-pattern-truncates`, `id-pattern-invalid` | bind `ID_PATTERN` to the full id shape and run the self-test (`commit-guard.md`); until then the guard refuses the branches that own those rows |
 | `skill-link-drift`, `skill-unlinked` | one real file under `.agents/skills/`, a committed relative symlink under `.claude/skills/` — unless the two copies are deliberate per-agent wrappers over one shared script (`harness-targets.md`); then keep both and say so. A directory becomes the symlink in two commits, the removal and then the link, where a pre-commit tool such as lint-staged stashes the tree; a copy serves where the project refuses committed symlinks |
@@ -353,11 +355,12 @@ entry is stale, and the sheet's list of what the owner reviews again.
 | 11 | 2.2.3-js.14 | the owner is asked last and once: the **owner key** (`commit-guard.md`; the command guard asks for `HARNESS_LANDING=owner git merge --no-ff` and a deploying push, refuses any other form, and adds `unbounded-wait` and `full-verify-executor`); **asks are the run's last action**; **task first** (`harness-due.mjs --claim` prints only `DUE preflight` and `WAIT`, the plain run once at the end of the run, reports only once the product queue is empty; the `HOLD` valve goes); unsure → the grant on reversible C cards; the local dev stack is the agent's; **act, don't warn** (the leftover hook reaps and reports on every Claude Code install, the memory notice goes; admission and a gate timeout in `run-gates.sh`, FULL only by the session; `DISK_MIN_GB` 10); known reds; session-resume on UserPromptSubmit; `.gitattributes` union merges for record docs; cleanup on the owner's word. The rest is in *Upgrading to v11* below |
 | 12 | 2.2.3-js.15 | pay only for the steps that find: a round that fixed only P2s is **`defer`** on cold code and on critical code from round 3 (`gate-design.md` › the fix-round table); Small's lane A carries the **claim checklist** and the claim audit is Full only; the **Opus `code-reviewer`** reads what the second family wrote, a Sonnet one only when the second family is unavailable; lane B's Opus auditor only when a reader sits outside the diff; **known reds in code** (`run-gates.sh` prints `KNOWN`, run-counted prints the failing tests); codex-run's **`refused`** (exit 5, that pass on Opus) and **verdict copies**, the retro's *Yield by step*; session-resume names only this checkout's row, and an executor's run that would be FULL exits 99; the guard trusts a fetch into the mainline on git before 2.50; the own skill **coordinate-sessions**. The rest is in *Upgrading to v12* below |
 | 13 | 2.2.3-js.16 | the owner at deploy, not at every merge: never-auto product code **merges when green** with a `Never-auto:` trailer and reaches the owner on the **deploy list** (`deploy-list.mjs`, `gate-design.md` › The deploy list); the **owner key for `GUARDS` only**, asked in chat first and raised by the session; `NONE` becomes **`RE-REVIEW`** where a critical path was never read; reversible kinds decided, a card asked at most twice then `OWED`; **state lines that name who waits**; **one FULL per unit, last** (8a docs, 8b record, 8c claims on Sonnet for critical code, 8d FULL verify), `RECORDS` reused at the land and the merge; the `paths` gate mode, `GATE_JOBS`, `RETRY_FLAKY`, the host-wide FULL lease; `SCOPE=checkout` by default; per-slice review only on critical slices and fix rounds counted and capped; `credential-read`; state committed at three points; regenerated from `runner.md`, `gate-design.md`, `context.md`, `scope-guard.md` and `claim-auditor.md` |
+| 14 | 2.2.3-js.18 | one runtime per host instead of a copy per repository: the **`harness` CLI** under `~/.agents/harness/runtime/<v>` with a `current` link and a shim (`harness install`, `doctor`, `rollback`, `migrate`); the repository keeps **`.agents/harness.json`** (its values only, read by `templates/scripts/lib/bindings.mjs`, tested by `templates/scripts/lib/bindings.test.mjs`), four git stubs and a short project page; the hooks in user settings, silent outside a harness repository; the daily iteration review (`harness review`), test time (one FULL per landing, `harness tests time`), the generic guard (`harness guard matrix`) and the runner's queue and stop rules. The rest is in *Upgrading to v14* below |
 | 2 · foundation | 2.2.1-js.11 | the foundation stage for repositories that are documents only (`foundation.md`): manifest `stage` and `flipAfter`, hazard `foundation-stage-has-tests`; the rules block copied from `templates/agents-rules.md`; Phase C fits the project's tooling, lets project rules tighten tiers, and ends with a fresh-agent review of the install. Additive — `skillVersion` stays 2 |
 
 `[M]` **Skipping versions.** An install takes every row above its manifest's
-`skillVersion` in one upgrade — a v12 install the v13 row, a v11 install the v12 and v13
-rows, a v10 install the v11 to v13 rows, a v3 install the v4 to v13 rows, a v2 install the v3 row as well — on one sheet, never one upgrade per version. A component more than
+`skillVersion` in one upgrade — a v13 install the v14 row, a v12 install the v13 and v14
+rows, a v11 install the v12 to v14 rows, a v3 install the v4 to v14 rows, a v2 install the v3 row as well — on one sheet, never one upgrade per version. A component more than
 one row changed gets one sheet row, proposed from the current template; its older
 form is never installed on the way. What a skipped row changes in a block the
 manifest records as `reviewed` (the policy; the gate table where the owner reviewed
@@ -366,9 +369,9 @@ Cost) and decision-row columns (`Class`, `Reversal cost`) are structure the
 scaffolds gain, in place (Step 3). An install
 with no manifest starts from the fingerprints (Step 1): its entries are `legacy`,
 and the current core table names what is `missing`. The upgrade ends as an install
-does: the repository registered for the weekly job (`learning.md` › The weekly job),
-`harness-due.mjs` and `harness-host.mjs` run once, and the manifest written at
-`skillVersion` 13.
+did up to v13: `harness-due.mjs` and `harness-host.mjs` run once, and the manifest
+written at `skillVersion` 14. `harness migrate` then moves it to the runtime, so every
+upgrade ends at `harness migrate --check` (› Upgrading to v14).
 
 `[M]` **The upgrade cadence.** An install upgrades only between units, and only
 when a defect in its version costs product work or the owner asks; a new version
@@ -430,8 +433,10 @@ same values; those re-pins are where its merge conflicts.
 `[M]` **Where else the merge conflicts.** Where the project set the binding: the
 commit guard's `SCOPE` (`MAINLINE` follows it) and its test's `MERGE_GUARD`
 (`HOOK_FILES` follows it); the edit guard's `PROTECTED` (its env pattern changed:
-keep the project's entries, take the pattern); `check-agent-docs.mjs`'s `budgets`,
-`statePattern` and `pathPrefixes`; `docs-drift-core.mjs`'s
+keep the project's entries, take the pattern; since v14 the guard checks `PATTERNS`,
+the `BUILT_IN` patterns always and then the usable entries of a `PROTECTED` binding,
+which holds only the project's own and can only add);
+`check-agent-docs.mjs`'s `budgets`, `statePattern` and `pathPrefixes`; `docs-drift-core.mjs`'s
 `IGNORE_TOKENS` (`bun.lock`) and `GENERIC` (`decide`); `estimate-core.mjs`'s
 `TIERS`; `harness-due-core.mjs`'s `MAIN`, `PHASE_OF` and `COMMANDS` (whose defaults
 now name the reference that holds each procedure); `harness-host-core.mjs`'s
@@ -455,7 +460,9 @@ ledgers count the unit's worktree only. `codex-run.mjs` runs `max` as `xhigh` un
 know, so a gate that passes one fails until it goes. The FULL verify ends step 8a,
 so its time moves from step 8 to 8a in the by-step figures: compare the two steps
 together across the upgrade. Once per machine, run `retro-weekly.mjs --install`
-again (`learning.md` › The weekly job), so the job carries `CODEX_HOME`.
+again (`learning.md` › The weekly job), so the job carries `CODEX_HOME`. From v14
+`harness install` removes that job and schedules the iteration review instead
+(`learning.md` › Schedule).
 
 ### Upgrading to v7
 
@@ -808,3 +815,451 @@ files), measured, with no change proposed: narrowing it is a later
 version's call, with data. The one-file scoped run's time, before and after. The FULL
 verify moves from step 8a to 8d, so compare steps 8a to 8d together across the
 upgrade in the by-step figures.
+
+### Upgrading to v14
+
+`[M]` **The runtime first, once per host.** `node <skill dir>/runtime/harness.mjs
+install`, then `harness doctor` until it ends `DOCTOR OK` (SKILL.md › Phase C). The
+same install removes the old Monday retro job, the launchd label
+`local.harness.retro-weekly` or its crontab line, and keeps a copy under
+`$HARNESS_HOME/backup/`; neither `harness rollback` nor `harness uninstall` puts it
+back. It does this, and schedules the review, only in the account's own home; any
+other home prints `INSTALL legacy-retro SKIP <home> is not the account home`. It also
+moves `$HARNESS_HOME/repos.json` to schema 2 and keeps only the entries homed on this host
+(`REGISTRY KEEP|DROP|UNKNOWN <path>`, after a `repos.json.bak-<stamp>` copy). No
+repository runs `retro-weekly.mjs --install` again.
+
+`[M]` **Which installs it takes.** An install with a manifest goes straight to
+`harness migrate`: no sheet, no owner card and no upgrade unit. Migrate checks no
+version: v6 is the oldest layout it is tested on, not a floor. An install with no
+manifest takes Steps 1 to 3 first, and migrate reads the manifest they write.
+`MIGRATE BLOCKED no harness install found` means there is neither a manifest nor a
+bindings file; `MIGRATE READY nothing to do` means the bindings file is already there
+(`--apply` still rewrites any stub that is not current and registers the repository).
+Run it in the main checkout: a linked worktree blocks before anything is read, `MIGRATE
+BLOCKED a linked worktree of <main>: run harness migrate in that checkout; this
+worktree takes the migration when it merges <mainline>`.
+
+`[M]` **The script half.** In the repository, between units:
+
+- `harness migrate --dry-run` writes nothing. It prints one line per step,
+  `MIGRATE <step> OK|DIFF|FAIL|SKIP …`, and ends `MIGRATE READY` or `MIGRATE BLOCKED
+  <reason>`: each `[B]` value it carries (`MIGRATE bindings OK carry <module>.<NAME> ->
+  <field>`), the copies it deletes and keeps (`MIGRATE files OK delete <n> keep <n>`),
+  each project hook that moves, and each permission grant it rewrites or keeps
+  (`MIGRATE grants REWRITE|KEEP <file>:<line>`), and each held row (`MIGRATE registry
+  OK held <unit> <branch>`, a checklist line too): a held row that locks this checkout
+  refuses the migration commit (the scope check), so finish or park that unit first,
+  or ask the owner to drop it. A gate that runs a test under `node --test` that is not
+  in the tree is `MIGRATE gates FAIL <gate> runs <file> under node --test, which is
+  not in the tree` and blocks: a pre-step that deletes a test drops it from each gate
+  that runs it (recounting the gate's `--min`), or drops the gate. Its last line before the end is
+  `MIGRATE register OK|ADD <project>|SKIP <why>`; a schema 1 registry is `MIGRATE
+  register FAIL … run harness install`, then `MIGRATE BLOCKED register`.
+- **How a `[B]` value is read.** Migrate reads each old copy as text and never
+  imports or runs it: a JS value is what `runtime/replay/strict-b.mjs` (strictB) reads
+  as a literal, by the grammar under "Holds more than values" below, so a function, a
+  call or an import is refused, never evaluated. A value is carried only when strictB
+  accepts exactly one entry for its NAME, that value names no other NAME v14 reads
+  that the install names more often than the template, and the **token rule**
+  passes: the whole-word count of the NAME in the install's `[B]` region, code,
+  comments and strings alike, is not above the template's. The
+  template is the version the manifest records for that file, else the version whose
+  text matches exactly, else the highest count over every shipped version (at least
+  1). The NAME as the second argument of its own `b('<module>', '<NAME>', …)` is not
+  counted. A `\u` or `\x` escape outside an accepted entry, where the template has
+  none, refuses every NAME v14 reads there that has no accepted entry. Each refusal
+  names its rule: `token` (`named <n> times, the template <m>`, `its value names
+  <module>.<X>`, `identifier escape`), `scanner` (`joined to a function statement`,
+  `joined to a statement`, `declared in the same const as <NAME>`, `declared outside a
+  [B] block`) or `strictB`. `grep 'refused by token'` over an install's dry run lists
+  its token refusals. A `const` in a function or arrow body is no binding; one in an
+  `if` or a bare block, and any `export const`, still is (fails closed). A `[B]`
+  comment above helper code is read at the first later `const` of a NAME v14 reads, by
+  depth-0 tokens (never one in a comment, a template or a body) before the next
+  marker, unless the marker's first `const` is a binding some shipped version
+  declared: a retired binding keeps its marker. A NAME v14 reads that a shipped
+  version had in `[B]`, declared at the top level outside every `[B]` block, is refused.
+- **A refused value that v14 reads blocks.** It prints `MIGRATE bindings LOCALFIX
+  <file> <NAME> (<why>; refused by <rule>)`, and the plan ends `MIGRATE BLOCKED bind
+  <module>.<NAME> by hand in .agents/harness.json: the install's code was <region
+  text> at <file>:<line> (refused by <rule>)`, so the template default never runs in
+  its place. Bind it in `.agents/harness.json` by hand, on `harness/v14` before
+  `--apply` (migrate merges into the file), and run the dry run again: an explicit
+  binding is the acknowledgement, even when it equals the default, and the plan then
+  prints `MIGRATE bindings DIFF <module>.<NAME> unparsed at <file>:<line>, resolved by
+  existing`. A binding there that does not take effect still blocks, the reason
+  ending `; <field> in .agents/harness.json does not take effect` (a `run-gates` or
+  `unit-stack` NAME bound to a number or a boolean, where the default is a string,
+  takes effect). Write that file uncommitted, with `mainline` whenever it is not
+  `main`, and commit it only with migrate's own output. Nothing else silences a
+  refused value: migrate has no key form of `--accept`.
+- **A refused value v14 does not read** never blocks: `MIGRATE bindings LOCALFIX
+  <file> <NAME> (<why>; v14 does not read <module>.<NAME>; refused by <rule>)`. Nor
+  does a line in a region that belongs to no NAME, a function statement or a stray
+  expression: `MIGRATE bindings LOCALFIX <file> line <n> (<why>)`. Both reach the
+  checklist, and `--check` fails until the project page names each one. A file whose
+  regions cannot be read at all blocks: `unparsed <module> at <file>[:<line>]: <why>`.
+- **A function value.** strictB refuses every function, with two exceptions. A
+  function whose whole body is `null` (`() => null`, `function () { return null; }`)
+  carries as `null` when v14 reads that NAME and a `null` binding takes effect there.
+  A `harness-due-core.PHASE_OF` function never blocks: it is a page line, `MIGRATE
+  bindings LOCALFIX <file> line <n> (PHASE_OF holds a function, which v14 does not
+  take …)`. Its fix is to bind `harness-due-core.PHASE_OF` as a RegExp `{re, flags}`
+  (the first group is the phase), `null` (no phases) or `{match: {re, flags}, phase:
+  'P-$1'}`, or to let v14's default stand.
+- **The size budget.** Migrate never trims `.agents/harness.json`. A file over 150
+  lines pretty-printed is `MIGRATE bindings WARN <n> lines, over the 150-line budget:
+  drop values that restate a default or that the project no longer uses`, plus a
+  checklist item, `trim .agents/harness.json: … ; largest: <name> <k> lines, …`, which
+  drops a whole key only where it equals the default: never part of an object binding
+  (`b()` takes it whole, so a missing key is gone) and never a hand-bound name. It
+  never blocks. Over 1000 lines, or a guard part over 50, is a validation error and
+  blocks. `harness-status.js` reads 151 to 1000 lines as its `bindings-large`
+  proposal, in the same words, and over 1000 as `bindings-invalid`.
+- **A one-branch `command-guard.MAINLINE`** from v13 becomes the `mainline` field
+  (`MIGRATE bindings OK carry command-guard.MAINLINE -> mainline`; one that another
+  module's mainline outvotes stays `bindings.command-guard.MAINLINE`), so v14's
+  `pre-push` protects that branch plus `main` and `master`. To protect only that
+  branch, bind `bindings.command-guard.MAINLINE` in `.agents/harness.json`. A list of
+  two or more branches stays that binding.
+- **`--accept <file>`** is replay's accept file (below), given at most once and passed
+  on as an absolute path; a value that is not a regular file is exit 2, `harness
+  migrate: --accept <value>: not a file`. Only `--apply` runs the replay, so
+  `--dry-run` and `--check` print `MIGRATE accept SKIP replay runs only at --apply`
+  just before their last line. At `--apply` a file the replay holds in force is copied
+  byte for byte to `.agents/harness/migrate-accept.json`, `MIGRATE accept OK copied
+  <file> to .agents/harness/migrate-accept.json (<n> accepted)`; one that is not prints
+  `MIGRATE accept SKIP not in force (<why>)`.
+- **Gates.** A gate that runs `node scripts/<x>.mjs` for a script the runtime holds
+  runs `harness run <x>`, a `NAME=value` prefix kept (`MIGRATE gates REWRITE <gate>
+  <from> -> <to>`); an `env -u …` prefix is not rewritten and blocks, naming `harness
+  run <x>`. So does a script after a node wrapper's unquoted `--` (`node
+  scripts/gate-scope.mjs <dir> -- node scripts/run-counted.mjs …`), wrapper after
+  wrapper. The wrapper then finds `harness` on PATH, where `harness gates` puts
+  `$HARNESS_HOME/bin` first. Run outside `harness gates`, it needs `~/.local/bin` on
+  PATH (`harness install` prints `INSTALL path NOTE` when it is not), as does any gate
+  that begins with `harness run`. A script quoted, in `$(…)` or backticks, after an
+  option, or after the `--` of a command that is not node, still blocks. `harness run`
+  starts its script at the repository top and passes the gate's own directory as
+  `HARNESS_RUN_CWD`, where run-counted runs its command, so a gate that ran `cd <dir> &&
+  node ../../scripts/run-counted.mjs … -- <cmd>` keeps its `cd` and still counts the
+  tests of `<dir>`. The runtime's run-counted takes `--kind turbo-vitest` and
+  `--max-skipped <n>`, and fails a vitest run whose `Test Files` line counts a skipped
+  or todo file unless `--max-skipped` is above 0, so a copy kept only for those can go.
+- **A gate the runtime would fail on every run** is `MIGRATE gates FAIL`. Each
+  `harness run run-counted` call, at a command's start or after a wrapper's `--`, goes
+  through the runtime's own option parser: a usage error, or nothing after its `--`, is
+  `MIGRATE gates FAIL <gate> runs run-counted with options the runtime refuses: <why>:
+  change the gate's line in .agents/harness.json`. So is a gate word naming a deleted
+  listed test or a directory migrate empties, `MIGRATE gates FAIL <gate> names <path>,
+  which migrate deletes|empties: drop it from the gate's line in .agents/harness.json`.
+- **Where the gates come from.** The runner's `harness:gates` block, or a reviewed
+  runner's at its own path when no entry has the runner's template. A `gate` line
+  outside the markers blocks, `bind gates by hand in .agents/harness.json: <runner>
+  registers gates outside the harness:gates block …`, as does a runner none of whose
+  gates carried; a non-empty `gates` list bound by hand clears both, an empty one does
+  not. With every registered gate dropped by T7: `MIGRATE gates FAIL none left: …`.
+- **Self-tests (T7).** A harness self-test is a test the manifest lists whose template
+  the runtime holds and that is not `reviewed`, or a listed test deleted with its copy.
+  The install copies no test file, so the runtime holds a test template when its
+  `runtime/migrate/template-tests.json` names it.
+  A gate whose whole command is `node --test` over self-tests only, alone or after
+  `node scripts/run-counted.mjs --kind node --min <n> --`, is dropped: `MIGRATE gates
+  DROP <name> (harness self-test, T7): <k> test files, <N> tests` (`tests not counted`
+  without a `--min`). A test of a deleted copy goes with it: `MIGRATE files DELETE <f>
+  (tests a deleted copy <p>)`. A gate that names self-tests in any other form, or
+  beside product tests in one command or one glob, blocks: move the product files to a
+  product gate with a recounted `--min`, or rewrite it to the plain form, then run
+  migrate again. A word with a slash names a self-test only as its whole repository
+  path or a glob over whole paths, through symlinks too, and a bare word only as its
+  file name or a glob with a literal part besides `.` (`*.test.mjs`; never `*` or a
+  case pattern's `*)`), each read from the top and from each literal directory after
+  `cd`, `pushd`, `--dir`, `--root`, `--cwd`, `--prefix` or `-C`. A path behind a
+  variable or `..`, or a literal path that is no file from any of those, names each
+  self-test it is a whole-part suffix of, which fails closed.
+- **Blocks name their fix.** A kept file that imports a deleted copy blocks: for
+  `scripts/<x>.mjs` or `scripts/lib/admission.mjs` the fix is `harness run <x>` in
+  place of the import, when the runtime ships that script; for any other, copy the
+  library to `scripts/lib/<name>.mjs` under a name the manifest does not list. So does
+  a kept link to one, and a kept tracked file that runs code (a CI workflow,
+  `package.json`, a Makefile, a script or a module) and names one by its path outside
+  a comment line, bare, after `./` or `../` (from the file's own directory), a
+  variable, a `$(…)` or the top, or as `path.join` segments: `kept <f>:12,40 runs or
+  reads <p>, a harness file migrate deletes: …`, one per file and copy. Code after a
+  block comment closed on its line counts, and a file the manifest lists with no block
+  (a reviewed test or runner) is read. A Markdown file, an eslint, prettier or knip
+  config, or a quoted bare base name is a checklist item instead (`<f>:<lines> names
+  <p>, …`). A `package.json` script that sets `core.hooksPath` from
+  `git rev-parse --show-toplevel` without the main-worktree test blocks: run in a linked
+  worktree it points every checkout's hooks at that worktree, and once the worktree is
+  gone git runs no hook at all. Write
+  `git config core.hooksPath "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/<dir>"`,
+  or begin the script with the guard line from `commit-guard.md` › Installing, the
+  only fix offered where the common git dir is not `.git` (a separate one, a submodule).
+- **Every `core.hooksPath` fix names the main checkout's absolute `.githooks`**, since
+  the one value is shared by every worktree; `--dry-run` and `--apply` refuse a linked
+  worktree, so `<top>` in their lines below is the main checkout. A value outside the repository
+  blocks with the hooks to copy there, and one whose directory is gone says `git runs
+  no hook at all, so nothing is guarded`.
+- **Husky.** With `core.hooksPath` at husky's `.husky/_`, migrate keeps it, reads the
+  project's hooks from `.husky/`, writes the stubs to `.githooks/`, rewrites the
+  documented guard line (`sh .githooks/harness-guard.sh "$@" || exit 1`) to
+  `.githooks/<name> "$@" || exit 1`, and creates `.husky/<name>` for a stub hook husky
+  wraps and the project lacks; a harness copy there is replaced by the stub call, never
+  edited (`MIGRATE hooks OK <name> replaces <path> (a harness copy), runs
+  .githooks/<name>`). A hook husky does not wrap is `MIGRATE husky DIFF <name> not run
+  by husky (pre-existing)`; any other guard call blocks, naming the fix, and so do a
+  `.husky/<name>` that is a symlink, a wrapped stub hook that does not call the harness
+  (``add `.githooks/<name> "$@" || exit 1` as its first command``) and a project file
+  at a stub path in `.githooks`, which husky never runs.
+- `harness migrate --apply` refuses on uncommitted tracked changes (`MIGRATE BLOCKED
+  uncommitted changes to tracked files: <first>`), and when `core.hooksPath` is set to
+  anything but `.githooks` (absolute or relative) or husky's `.husky/_`, or changed
+  since the plan (`MIGRATE BLOCKED core.hooksPath changed since the plan: run harness
+  migrate --dry-run`). It never writes through a link: a `.agents` or `.githooks`
+  that is not a directory, or a parent of any path it writes, deletes or prunes that
+  is not one, blocks before the snapshot, `MIGRATE BLOCKED <path> is not a directory:
+  migrate writes below it and never through a link`, and a restore leaves such a path
+  as it is, `MIGRATE restore FAIL <file> <path> is not a directory: not restored
+  through a link`. It snapshots every file it
+  touches outside the repository, and the old review-gate core with every file it
+  imports, so the replay loads it from there. Then it writes `.agents/harness.json` with the values
+  that differ from the defaults; runs the golden replay and the guard matrix against
+  the old copy, before anything is deleted; deletes the copies the runtime provides and
+  the manifest; writes the four stubs (`MIGRATE stubs OK <name>
+  written|updated|unchanged`), moves the project's own hook at a stub path to
+  `.githooks/<name>.local` (`MIGRATE hooks CARRY <name> <path> -> .githooks/<name>.local`,
+  `, <n> lines neutralized` when it took a full test run or a guard call out) and,
+  with `core.hooksPath` unset, gives each hook git ran from the git dir's hooks a
+  forwarder at `.githooks/<name>.local` (`.githooks/<name>` for a hook with no stub),
+  `MIGRATE hooks CARRY <name> <path> -> <forwarder>`, never over an existing file; a
+  `reference-transaction` hook there blocks, since its stub runs the `.local` only for
+  a mainline change. An unset `core.hooksPath` is set absolute, `MIGRATE hooks OK
+  core.hooksPath <top>/.githooks`, and a relative `.githooks` is rewritten,
+  `MIGRATE hooks REWRITE core.hooksPath -> <top>/.githooks`; an absolute one and
+  husky's stay as written, and a restore puts the old value back. It times the tests; adds
+  `.agents/harness/daily/` to `.gitignore`; creates `docs/harness/upstream-notes.md`
+  where it is missing; and rewrites a grant that named a deleted script to the
+  `harness` command. A `FAIL` or `DIFF` before the delete, or any failure up to the
+  grants, restores the snapshot; the test timing only reports. The
+  retro's `REPORTS.retro` is dropped, since the digest is no longer committed.
+- **The replay's summary.** The replay check prints one of four lines, then at most 20
+  of replay's own lines, each as `MIGRATE replay <status> <line>`:
+  - `MIGRATE replay OK SAME <n> INTENDED <m>[ ACCEPTED <a>][ SKIP <s>][ RELEASE v<k>
+    <how>]`;
+  - `MIGRATE replay SKIP <first reason>[ RELEASE …]` when nothing was compared and
+    replay named a skip, which does not block;
+  - `MIGRATE replay DIFF SAME <n> INTENDED <m> DIFF <k>[ ACCEPTED <a>][ RELEASE …]`
+    when a DIFF is neither INTENDED nor ACCEPTED, or replay exits 1;
+  - `MIGRATE replay FAIL compared nothing and named no skip`, then replay's last
+    stderr line.
+
+  `ACCEPTED <a>` is there only with `--accept`; `SKIP <s>` counts the SKIP lines but
+  `REPLAY SKIP accept (…)`; `<how>` is `manifest`, `best-match`, `flag` or `accepted
+  <12 hex>`. A run with no `REPLAY SAME` line, an exit other than 0 or 1, or over 600 s
+  is a FAIL too (a runtime with no replay built: `MIGRATE replay SKIP not built in this
+  runtime`). A DIFF or a FAIL restores the snapshot and ends `MIGRATE BLOCKED replay`.
+- Beside the snapshot, outside the repository, it writes
+  `<snapshot>/bindings-refused.json`: each NAME bound by hand (with v14's default),
+  each NAME v14 does not read, and each nameless `<file>:<line>`. `--check` reads it;
+  a failed write is `MIGRATE apply DIFF refused-bindings record not written: <why>`
+  and never undoes the apply.
+- It ends with the checklist, then `MIGRATE READY`.
+
+`[M]` **The golden replay.** `--apply` runs it against the old copy; it also runs alone:
+
+- `harness replay --old <dir> [--last 20] [--release <k>] [--accept <file>] [--json]`.
+  A missing `--old` dir, or one that is not a directory, exits 2; so does a flag given
+  twice or with no value.
+- **Two halves.** Gates: the old copy's `run-gates.sh` and the runtime's, each run with
+  the gates stubbed, compared per gate; a run is ok only when it exits 0 and prints a
+  SUMMARY, else a `run` DIFF that carries what each side printed. The old gate list is
+  its `harness:gates` block read as plain words; a block with an assignment or an
+  expansion is run alone in bash, `gate` and `gate_counted` printing each call, and read
+  as the old script registers it; when that fails too, each line that does not read is
+  `REPLAY DIFF gates parse`. Cells: the old
+  review-gate core and the runtime's over the golden matrix, plus each side's own bound
+  values compared per name: the lists as sets, and the scalars `FIX_LINES` and `NOTES`
+  as values (`REPLAY DIFF bindings <name> old=<sha8> new=<sha8>`, `ABSENT` for a name
+  the runtime no longer exports; a name only the runtime has is not compared).
+- An existing dir with neither half prints a SKIP line for each and `REPLAY SAME 0`,
+  exit 0. An old core lacking a half's exports skips only that half: `REPLAY SKIP cells
+  <decide|landing> (old core has no <names>; core = shipped v<k>)` (or a range,
+  `shipped v6..v8`, when several releases shipped the same bytes), or `…; core differs
+  from every shipped release: read migrate's localfix line)`, or with no readable
+  release table `…; core unchecked: no release table)`.
+- **A DIFF that a rule names** prints `INTENDED <rule>` and does not fail the replay.
+  Rules: `fix-round-cap`, `trivial-tier`, `guard-bindings`, `gate-rewrite` (each
+  `node scripts/<x>.mjs` of a script the runtime ships written `harness run <x>`, and
+  `bash scripts/run-gates.sh` written `harness gates`),
+  `light-run`, `t7-self-test` (the closed self-test command shape only),
+  `guard-additions` (`GUARDS` gaining v14's two entries), `template-default` (an old
+  list that was a shipped template default, and a new one that is the current default,
+  from the generated `runtime/replay/releases.json`), and `release-v<k>` (a cell whose
+  old outcome is what release k shipped and whose new outcome is the template's stock
+  one; k is `--release <k>` when given, else the old dir's
+  `.agents/harness-manifest.json` skillVersion, else the best-matching release among
+  those whose code the old core has, ties to the newer; only for k below the previous
+  release; and only when the old core's code, the core and every module it imports
+  with their `[B]` blocks masked, is what release k shipped, so an install whose only
+  edits are its inline `[B]` values keeps the rule and any other edit loses it). When
+  `release-v<k>` is in force, `REPLAY RELEASE v<k> manifest|best-match|flag` comes just
+  before `REPLAY SAME <n>`.
+- A `--release` or manifest k the code does not back prints `REPLAY SKIP releases
+  (release-v<k> <flag|manifest> not in force: the old core's code is not v<k>'s:
+  <files>; it is shipped v<runs> | it differs from every shipped release; core
+  <sha256>)`: `<files>` are the install paths whose code differs
+  (`scripts/lib/review-gate-core.mjs`; `<path> missing` for a file v<k> shipped that the
+  old copy lacks; when every file is one v<k> shipped but no single v<k> commit shipped
+  them together, all of them and then `(no v<k> commit shipped them together)`), and
+  `<sha256>` is the old closure's masked digest, the one an `--accept` file names. Or
+  `…: the old core's closure has a linked file: <files>` (a symlinked core, module or
+  directory between: node would run files replay never masked), or `…: the old core's
+  [B] block holds more than values: <files>`. The cells it would have covered stay
+  DIFFs, so the dry run shows where the edit sits before the localfix diff is opened.
+- **"Holds more than values"** means a `[B]` region holds anything but comments and
+  `[export] const NAME = <literal value>` declarations: strings, templates without a
+  `${`, numbers, regexes, arrays and object literals of them, `Object.freeze(…)` and
+  `b('<module>', '<NAME>', …)` over them, an earlier ok NAME, or
+  `Number(process.env.<ENV> ?? <value>)` as the whole initializer (its value the
+  fallback); a NAME that is a language or node global (`Object`, `setTimeout`,
+  `fetch`, …), `b` or `process`, or declared twice; a value that is not plain data; or
+  a lone CR, U+2028, U+2029, `<!--` or `-->`. No call, operator (but `-` on a number),
+  member access, function or import passes. The one reader is
+  `runtime/replay/strict-b.mjs`. A release table or golden that does not read prints
+  `REPLAY SKIP releases (<why>)`, and neither table rule fires.
+- **`--accept <file>`** is a reviewed exception for one old core: a JSON object with
+  exactly `schema` 1, `release` "v<k>", `core` (the 64-hex masked digest from the
+  refusal line or `--json`'s `closure`), `diffs` (REPLAY DIFF lines exactly as printed,
+  without INTENDED or ACCEPTED) and `why` (not empty). A line for a comparison that
+  never ran (`cells old|new`, `gates parse`, `<merge> checkout|run`, `merges
+  clone|rev-list`) cannot be accepted: listing one makes the file unreadable. It is in
+  force only when it reads, its release is the claim (`--release`, else the manifest's
+  skillVersion) and its core is the old closure's digest: then `release-v<k>` is in
+  force per cell (`REPLAY RELEASE v<k> accepted <first 12 hex>`; the rule's other
+  bounds stand, so a v13 or v6 claim gets no RELEASE line) and each listed DIFF that no
+  rule names ends with `ACCEPTED` and does not fail; a listed gate one side lacks
+  (`gates <name> old=ABSENT new=<mode>`, or the reverse) also accepts each merge's line
+  for that gate with `ABSENT` on the same side. Otherwise `REPLAY SKIP accept
+  (unreadable | release v<k> does not match the manifest/flag | core differs from the
+  accepted one)` after the other SKIP lines, and the run is the run without it. Any
+  edit to the core's code after the file was written changes the digest, so the file
+  stops counting. `--json` gains `closure` (64 hex or null), `accepted: true` on an
+  accepted diff and `core` on an accepted release.
+- Accept files are written only by the controller that runs the release's dry runs,
+  after reading that install's local-fix diff and its DIFF lines; an install's own
+  session never writes one. Migrate passes one on with `harness migrate --apply
+  --accept <file>`, copies a file that was in force to
+  `.agents/harness/migrate-accept.json`, and the judgment checklist lists each ACCEPTED
+  line (`accepted <line>: …`): re-create it as a binding or a project rule, or let v14
+  stand, and say which on the project page.
+- An accept file covers replay's DIFF lines only. A refused named `[B]` binding is
+  never carried and is never accepted: migrate blocks on one v14 reads until
+  `.agents/harness.json` binds it, and `--check` fails while one v14 does not read,
+  or a refused nameless line, is missing from the project page (the script half
+  above).
+- **Exit** 0 when every DIFF is INTENDED or ACCEPTED, 1 when one is neither (a side
+  that fails to run is such a DIFF: `run`, or `cells old|new` error), 2 for a usage
+  error (unknown argument, a flag twice or without its value, no `--old`, `--last`
+  outside 1..200, `--release` outside 1..999), an `--old` path that is missing or not a
+  directory, or outside a repository with `.agents/harness.json`. A SIGTERM, SIGINT or
+  SIGHUP kills its children, removes its temp dir and ends it by that signal.
+
+`[M]` **The judgment half: the checklist.** Each `MIGRATE checklist <item>` line is
+the session's, in the same change:
+
+- **The page.** Write `.agents/skills/task-runner/SKILL.md`, or shrink the old runner
+  in place, to at most 80 lines under three headings, `## Plan` (the plan or change
+  documents), `## Ids` (the id shape) and `## Product rules`, with one pointer to
+  `$HARNESS_HOME/runtime/current/reference/runner.md`.
+  The sequence, the tiers and the gates are the runtime's and leave the page.
+- **`process.md`** folds into the page; only what is this project's stays.
+- **`AGENTS.md`.** Each `harness:begin` block the checklist names gives way to one
+  pointer block, `<!-- harness:begin pointer -->` to `<!-- harness:end pointer -->`,
+  naming the page and the runtime's runner. The `rules`, `policy` (with the stakes
+  line), `risk-map`, `merge` and `earned` blocks stay. What a removed block held that
+  is this project's moves to the page, `.agents/harness.json` or an upstream-notes
+  line; nothing earned is dropped.
+- **A local fix** (`localfix diff <old> <new>`): read both. A fix the runtime lacks is
+  one line in `docs/harness/upstream-notes.md`, never a local edit.
+- **What was not carried.** `hand-bound <module>.<NAME> in .agents/harness.json
+  (<field>): the install's code was <region text> at <file>:<line>` is a reminder: keep
+  that binding, since `--check` fails when it is gone or no longer takes effect.
+  `unread <module>.<NAME> at <file>:<line> (<why>): v14 does not read it; re-create it
+  as a project rule, or let v14 stand; name <module>.<NAME> on the project page` and
+  `localfix <file>:<line> (<why>): <region text>; name <file>:<line> on the project
+  page` are acknowledged on the page, by that exact token. `edited <file>` (its edit
+  after install is gone with the copy), `retired <module>.<NAME> from <template>` and
+  `retired <file> template <template>` name what stops with the old copy, which the
+  snapshot holds; a value the project still needs becomes a binding or an
+  upstream-notes line. A verbatim copy (a test, or a template with no `[B]`) that
+  differs from its `templateSha256` as is, with LF line ends and with the generated-date
+  stamp put back is `MIGRATE files DIFF <file> edited after install`, whatever the
+  manifest's `sha256` says: an install may re-record that after an edit.
+- **The command guard's own rules.** v13's `EXTRA_RULES` were functions, which
+  strictB refuses, and v14 reads `command-guard.EXTRA_RULES`, so the dry run blocks,
+  `MIGRATE BLOCKED bind command-guard.EXTRA_RULES by hand in .agents/harness.json: …
+  (refused by strictB)`, until `.agents/harness.json` binds it. Rewrite each rule worth
+  keeping as data in `bindings.command-guard.EXTRA_RULES`, `{name, re, flags?, reason,
+  cite?, owner?}`, matched against each command of a chain after the built-in rules;
+  keep only a rule with a real catch in this repository's transcripts and cite it.
+  Leave out a rule for a push, force push, delete or rewind of the mainline, which the
+  git hooks now refuse (a push that ships under `Push deploys: yes` too, `push-deploys`:
+  it goes only as the owner form); an empty list retires them all. An entry that does not compile
+  is dropped at run time and logged as a `guard-error`.
+- **`.zcode/config.json`:** keep only the project's own entries, since the hooks are
+  the host's.
+- **A per-repository copy of an own agent** (`.claude/agents/<name>.md`): delete it
+  once its project facts are in the page. On ZCode, which has no user agents, it stays.
+- **Interim rules.** A hand-written `## Harness interim rules` block outside the
+  markers in `AGENTS.md` goes once each of its rules is in the runtime or the page.
+
+`[M]` **`harness migrate --check` is the test.** It only reads, prints one `MIGRATE
+check OK|DIFF|FAIL|SKIP <what>` line per check, and ends `MIGRATE READY`, or `MIGRATE
+BLOCKED <the first FAIL>`; a DIFF or a SKIP never blocks. It passes when
+`.agents/harness.json` validates; the newest snapshot's old command guard had no
+function rules or `bindings.command-guard.EXTRA_RULES` is bound (`MIGRATE check FAIL
+command-guard.EXTRA_RULES: the old install's function rules (<names>) are not
+rewritten: …`); every `<snapshot>/bindings-refused.json` of this repository on this host
+is met, so a later apply never retires an earlier one: each hand-bound NAME is
+still bound and takes effect (`… now gone from .agents/harness.json: bind it again`,
+`… does not take effect: bind it again`), and the page names each unread
+`<module>.<NAME>` and each nameless `<file>:<line>` as a whole token (`MIGRATE check OK
+refused-bindings: <h> hand-bound, <u> unread and <l> lines acknowledged`; with no
+record on this host, from another host or a cleaned `$HARNESS_HOME`, `MIGRATE check
+SKIP refused-bindings (no migrate record on this host)`, exit unchanged); the manifest
+is gone; the four stubs are current; `core.hooksPath` is the absolute `.githooks`
+(`MIGRATE check FAIL core.hooksPath is .githooks, a relative path: …: git config
+core.hooksPath <main>/.githooks`, `<main>` the main checkout even when the check runs
+in a linked worktree, `MIGRATE check FAIL core.hooksPath is unset, not
+.githooks`), or husky's with each hook husky runs calling its stub (`MIGRATE check FAIL
+husky .husky/<name> does not run .githooks/<name>`); every own hook carried from the
+git dir's hooks still runs through its forwarder; no harness copy, hook entry of ours,
+or own hook or gate that runs a harness file that is gone is left; the page is at most
+80 lines and names the plan file, the ids and the product rules; `AGENTS.md` holds the
+pointer block; `.gitignore` has the daily line; and the upstream notes file is there.
+An own agent's per-repository copy left is a DIFF. `harness bindings --check` prints
+`BINDINGS OK <source>`. The change lands on its own `harness/<slug>`
+branch, and the owner reads it in the weekly review.
+
+`[M]` **Where the git hooks read the bindings.** From `.agents/harness.json` on the
+committed mainline (`refs/heads/<mainline>`, the name baked into the stub), else in
+`HEAD`, else in the working tree, which counts only when neither commit holds the file
+(a first install). So an edit takes effect from the commit after it lands on the
+mainline. Until the migration lands the mainline holds no bindings file: the
+migration branch runs under its working tree's file, then, once one of its commits
+holds it, under `HEAD`'s.
+
+`[M]` **Land it next, with the owner key.** From `--apply` on, the repository's hooks
+are the stubs, and every worktree of it shares them, so the migration lands before
+any other unit. Until it lands, the landing check runs the review gate the mainline
+still commits. An older gate with no `--landing` option (the v6 layout's) refuses
+every landing with `review-gate: unknown option --landing`. That is the check failing
+closed, not a fault: the migration lands with the owner key, and the runtime's gate
+takes over once the old copy is gone from the mainline.
+
+`[M]` **Later releases.** A release is a host update: `harness install` from the new
+skill, then `harness doctor`. A repository that pins `runtime` to a version keeps it
+until it moves the pin. In a repository nothing regenerates; `harness bindings
+--check` is all it runs.

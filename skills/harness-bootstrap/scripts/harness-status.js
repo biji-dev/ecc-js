@@ -31,7 +31,14 @@
 // it reads only $CODEX_HOME/config.toml (default ~/.codex/config.toml) for
 // project_doc_max_bytes, and this skill's own templates/: each template-backed entry's
 // `template` state compares the template it names with the templateSha256 its manifest
-// recorded.
+// recorded. A v14 repository (.agents/harness.json and no manifest) also has the host runtime
+// read: $HARNESS_HOME (default ~/.agents/harness) runtime/<current or the pinned version>/
+// INSTALLED.json and that copy's templates/scripts/lib/harness-due-core.mjs.
+//
+// Hazard ids of a v14 repository: bindings-invalid, runtime-missing, stub-missing, stub-foreign.
+// Its proposals: migrate-check, and bindings-large for a bindings file over the 150-line budget (DEC-78).
+// Its lineage verdict is `v14` (source `harness.json`); no template-copy hazard and no legacy
+// fingerprint applies, and its proposal is `run harness migrate --check`.
 //
 // Hazard ids that read the standing grant (skillVersion 10): grant-line-missing,
 // push-deploys-missing, production-missing, grant-without-machine-gates. Below 10 the same gaps
@@ -50,6 +57,17 @@ const { spawnSync } = require('child_process');
 const SKIP_DIRS = new Set(['node_modules', '.git', '.worktrees', 'dist', 'build', 'coverage']);
 const MAX_READ = 2 * 1024 * 1024;
 const MANIFEST = '.agents/harness-manifest.json';
+// v14 (harness migrate --apply): the bindings file, a size warning over BINDINGS_MAX_LINES lines and a problem
+// over BINDINGS_HARD_LINES (templates/scripts/lib/bindings.mjs MAX_LINES and MAX_HARD_LINES, DEC-78), and the
+// four git stubs (runtime/stubs/index.mjs), each with this second line
+const HARNESS_JSON = '.agents/harness.json';
+const BINDINGS_MAX_LINES = 150;
+const BINDINGS_HARD_LINES = 1000;
+const V14_VERSION = 14;
+const STUB_NAMES = ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push'];
+const STUB_MARK = '# harness v14 git stub:';
+const RUNTIME_DUE_CORE = 'templates/scripts/lib/harness-due-core.mjs';
+const RUNTIME_MISSING = 'no harness runtime on this host: harness install';
 // skillVersion 9 keeps the run's blocks in PROCESS_FILE: AGENTS.md is loaded by every session and Codex run
 const PROCESS_FILE = '.agents/skills/task-runner/process.md';
 const RUN_BLOCKS = ['types', 'tiers', 'gates', 'stops', 'scope', 'context', 'triggers', 'models'];
@@ -118,6 +136,9 @@ const TEMPLATES_SINCE = {
   13: [
     'templates/scripts/deploy-list.mjs', 'templates/scripts/lib/deploy-list-core.mjs',
     'templates/scripts/lib/deploy-list-core.test.mjs', 'templates/scripts/lib/review-gate.golden.json',
+  ],
+  14: [
+    'templates/scripts/lib/bindings.mjs', 'templates/scripts/lib/bindings.test.mjs',
   ],
 };
 const TEMPLATE_SINCE = new Map(Object.entries(TEMPLATES_SINCE).flatMap(([v, ts]) => ts.map(t => [t, Number(v)])));
@@ -459,9 +480,10 @@ function stripMarkerBlocks(text) {
 /** The registry as the commit guard finds it: in the main checkout, so every linked worktree of the
  *  clone reads the same lock (`git rev-parse --git-common-dir`). { rel, text }: rel is relative to
  *  <repo> (`../../.claude/registry.md` from a worktree two levels below the main checkout), text null
- *  when there is no such file. Outside a repository top level it is <repo>'s own. */
-function registryAt() {
-  let rel = '.claude/registry.md';
+ *  when there is no such file. Outside a repository top level it is <repo>'s own. `want` is the registry
+ *  relative to the main checkout: .claude/registry.md, or a v14 repository's harness.json `registry`. */
+function registryAt(want = '.claude/registry.md') {
+  let rel = want;
   let file = abs(rel);
   const common = isRepoTop() ? gitOut(['rev-parse', '--git-common-dir']) : null;
   const dir = common ? path.resolve(REPO, common) : null;
@@ -469,7 +491,7 @@ function registryAt() {
     let main = path.dirname(dir);
     let here = REPO;
     try { main = fs.realpathSync(main); here = fs.realpathSync(REPO); } catch { /* keep the unresolved paths */ }
-    file = path.join(main, '.claude', 'registry.md');
+    file = path.join(main, ...want.split('/'));
     rel = path.relative(here, file).split(path.sep).join('/');
   }
   return { rel, text: readAbs(file) };
@@ -556,17 +578,46 @@ function reportPlace(template) {
 /** harness-due's bindings from the installed core, read as text and never imported: where each kind's
  *  reports are (a list of places, or null: bound to null, never due) and the phase in a row id (a
  *  RegExp, or null when PHASE_OF is a function or an expression this script cannot run). The core is
- *  the manifest entry whose template is the due core, else scripts/lib/harness-due-core.mjs. A kind
- *  written any other way, a missing block or line, or no core keeps the defaults above. */
-function dueBindings(rawEntries) {
+ *  the manifest entry whose template is the due core, else scripts/lib/harness-due-core.mjs; in a v14
+ *  repository it is the host runtime's copy (`runtimeCore`, an absolute path). REPORTS is read in either
+ *  form, `export const REPORTS = {` ... `};` or `export const REPORTS = b('harness-due-core', 'REPORTS', {`
+ *  ... `});`. A v14 repository's harness.json (`bound`) comes first: bindings['harness-due-core'].REPORTS
+ *  (kind -> place or null; a kind it does not name falls through) and .PHASE_OF (a regex source, or
+ *  {re, flags}). A kind written any other way, a missing block or line, or no core keeps the defaults above. */
+function dueBindings(rawEntries, bound = null, runtimeCore = null) {
   const out = { reports: {}, phase: PHASE_OF };
   for (const kind of Object.keys(DUE_REPORTS)) out.reports[kind] = DUE_REPORTS[kind].map(reportPlace);
   const entry = rawEntries.find(e => e && typeof e === 'object' && e.template === DUE_CORE_TEMPLATE);
   const named = entry ? safeRel(entry.path) : null;
-  const text = [named, DUE_CORE].filter(Boolean).map(rel => read(rel)).find(t => t !== null);
-  if (text === undefined) return out;
-  const src = norm(text);
-  const block = /^export const REPORTS = \{([\s\S]*?)^\};/m.exec(src);
+  const texts = runtimeCore !== null ? [readAbs(runtimeCore)] : [named, DUE_CORE].filter(Boolean).map(rel => read(rel));
+  const text = texts.find(t => t !== null);
+  if (text !== undefined) dueFromCore(norm(text), out);
+  const own = bound && bound.bindings && typeof bound.bindings === 'object' ? bound.bindings['harness-due-core'] : null;
+  if (!own || typeof own !== 'object' || Array.isArray(own)) return out;
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const reports = own.REPORTS;
+  if (reports && typeof reports === 'object' && !Array.isArray(reports)) {
+    for (const kind of Object.keys(DUE_REPORTS)) {
+      if (!has(reports, kind)) continue;
+      const place = typeof reports[kind] === 'string' ? reportPlace(reports[kind]) : null;
+      if (reports[kind] === null) out.reports[kind] = null;
+      else if (place) out.reports[kind] = [place];
+    }
+  }
+  if (has(own, 'PHASE_OF')) {
+    const p = own.PHASE_OF;
+    const source = typeof p === 'string' ? p : p && typeof p === 'object' && typeof p.re === 'string' ? p.re : null;
+    const flags = p && typeof p === 'object' && typeof p.flags === 'string' ? p.flags.replace(/[gy]/g, '') : '';
+    out.phase = null;
+    try { if (source !== null) out.phase = new RegExp(source, flags); } catch { out.phase = null; }
+  }
+  return out;
+}
+
+/** The REPORTS and PHASE_OF a core's text binds, written into `out` (dueBindings). */
+function dueFromCore(src, out) {
+  const form = /^export const REPORTS = (?:\{([\s\S]*?)^\};|b\(\s*['"]harness-due-core['"]\s*,\s*['"]REPORTS['"]\s*,\s*\{([\s\S]*?)^\}\);)/m.exec(src);
+  const block = form ? [form[0], form[1] !== undefined ? form[1] : form[2]] : null;
   if (block) for (const kind of Object.keys(DUE_REPORTS)) {
     const bound = new RegExp(`^[ \\t]*${kind}[ \\t]*:[ \\t]*(?:'([^'\\\\\\n]*)'|"([^"\\\\\\n]*)"|(null))[ \\t]*,?[ \\t]*(?://.*)?$`, 'm').exec(block[1]);
     const place = bound && !bound[3] ? reportPlace(bound[1] !== undefined ? bound[1] : bound[2]) : null;
@@ -581,6 +632,85 @@ function dueBindings(rawEntries) {
     try { if (literal) out.phase = new RegExp(literal[1], literal[2].replace(/[gy]/g, '')); } catch { out.phase = null; }
   }
   return out;
+}
+
+// ---- v14 --------------------------------------------------------------------
+
+/** .agents/harness.json: { path, lines, problem (null when valid), warning (the loader's size warning over the
+ *  line budget, else null), data (the object, kept while it is a schema 1 object, as the runtime keeps it) }.
+ *  Parsed here: this file stays CommonJS. */
+function readBindingsFile() {
+  const out = { path: HARNESS_JSON, lines: null, problem: null, warning: null, data: null };
+  const raw = read(HARNESS_JSON, Infinity);
+  if (raw === null) {
+    out.problem = 'not a readable file';
+    return out;
+  }
+  const text = norm(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
+  out.lines = text.trim() ? text.trimEnd().split('\n').length : 0;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    const pos = /position (\d+)/.exec(String(e && e.message));
+    out.problem = pos ? `invalid JSON at position ${pos[1]}` : 'invalid JSON';
+    return out;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) out.problem = 'not a JSON object';
+  else if (parsed.schema !== 1) out.problem = typeof parsed.schema === 'number' ? `unknown schema ${parsed.schema}` : `unknown schema (${typeof parsed.schema})`;
+  else {
+    out.data = parsed;
+    if (out.lines > BINDINGS_HARD_LINES) out.problem = `${out.lines} lines, over the ${BINDINGS_HARD_LINES}-line cap`;
+    else if (out.lines > BINDINGS_MAX_LINES) out.warning = `${out.lines} lines, over the ${BINDINGS_MAX_LINES}-line budget: drop values that restate a default or that the project no longer uses`;
+  }
+  return out;
+}
+
+/** The host runtime a v14 repository runs: $HARNESS_HOME (else ~/.agents/harness) runtime/current, or the
+ *  version harness.json `runtime` pins; `installed` is its INSTALLED.json (null: missing or unreadable). */
+function runtimeOf(bound) {
+  const home = process.env.HARNESS_HOME ? path.resolve(process.env.HARNESS_HOME) : path.join(os.homedir(), '.agents', 'harness');
+  const version = bound && typeof bound.runtime === 'string' && bound.runtime !== '' ? bound.runtime : 'current';
+  const dir = version === '.' || version === '..' || /[\\/\0]/.test(version) ? null : path.join(home, 'runtime', version);
+  let installed = null;
+  try {
+    const j = dir === null ? null : JSON.parse(readAbs(path.join(dir, 'INSTALLED.json')));
+    if (j && typeof j === 'object' && !Array.isArray(j)) {
+      installed = { skillVersion: j.skillVersion === undefined ? null : j.skillVersion, pluginVersion: j.pluginVersion === undefined ? null : j.pluginVersion, at: typeof j.at === 'string' ? j.at : null };
+    }
+  } catch { installed = null; }
+  return { home, version, dir, installed, dueCore: dir === null ? null : path.join(dir, ...RUNTIME_DUE_CORE.split('/')) };
+}
+
+/** Each git stub's state: ok (a file whose second line is the stub mark), missing or foreign. */
+function stubStates() {
+  const out = {};
+  for (const name of STUB_NAMES) {
+    const rel = `.githooks/${name}`;
+    let st = null;
+    try { st = fs.lstatSync(abs(rel)); } catch { st = null; }
+    const text = st && st.isFile() ? read(rel) : null;
+    out[name] = !st ? 'missing' : text !== null && (norm(text).split('\n')[1] || '').startsWith(STUB_MARK) ? 'ok' : 'foreign';
+  }
+  return out;
+}
+
+/** A v14 repository's bindings, runtime and stubs, with their hazards; `skillVersion` is the runtime's, else 14. */
+function v14State(haz) {
+  const bindings = readBindingsFile();
+  if (bindings.problem) haz('bindings-invalid', bindings.problem, HARNESS_JSON);
+  const runtime = runtimeOf(bindings.data);
+  if (!runtime.installed) haz('runtime-missing', RUNTIME_MISSING);
+  const stubs = stubStates();
+  for (const name of STUB_NAMES) {
+    if (stubs[name] === 'missing') haz('stub-missing', `the v14 git stub ${name} is missing: harness migrate --apply writes it`, `.githooks/${name}`);
+    else if (stubs[name] === 'foreign') haz('stub-foreign', `not a v14 git stub (its second line does not start "${STUB_MARK}"): the hook is not the harness's; move it to .githooks/${name}.local`, `.githooks/${name}`);
+  }
+  const sv = runtime.installed ? runtime.installed.skillVersion : null;
+  const skillVersion = Number.isInteger(sv) ? sv : typeof sv === 'string' && /^\d+$/.test(sv) ? Number(sv) : V14_VERSION;
+  let hooksWired = false;
+  try { hooksWired = fs.realpathSync(hooksDir()) === fs.realpathSync(abs('.githooks')); } catch { hooksWired = false; }
+  return { bindings, runtime, stubs, skillVersion, hooksWired, stubsOk: STUB_NAMES.every(n => stubs[n] === 'ok') };
 }
 
 /** The reports at a kind's places (null: none), newest first: [{ rel, value, time }]. A week's time is its end. */
@@ -748,6 +878,11 @@ function buildReport() {
       entries = rawEntries.map(manifestEntry);
     }
   }
+  // v14: harness migrate --apply wrote .agents/harness.json and deleted the manifest and every copy.
+  // With both, the manifest path runs as before and the migration is unfinished.
+  const hasBindings = stat(HARNESS_JSON) !== null;
+  const v14 = hasBindings && manifestText === null ? v14State(haz) : null;
+  const bound = v14 ? v14.bindings.data : null;
   // a manifest that records templates names every core one it installed: one it lacks is new since,
   // unless the install's own version shipped it and nothing kept or new imports it (a file it never
   // took), or an entry holds it unrecorded
@@ -766,7 +901,7 @@ function buildReport() {
   }
 
   // the registry is in the main checkout, from a linked worktree too (the commit guard finds it so)
-  const registryFile = registryAt();
+  const registryFile = registryAt(bound && safeRel(bound.registry) ? safeRel(bound.registry) : undefined);
 
   // lineage: a manifest names its modes; without one the fingerprints decide, and the v2 core
   // files (registry, task-runner, plan auditors, a log with "Missed by harness") are plan evidence
@@ -806,8 +941,15 @@ function buildReport() {
     verdict = modes.length === 2 ? 'both' : modes[0];
     lineageSource = 'manifest';
   }
+  // a v14 repository is read from its bindings: the legacy fingerprints say nothing of it
+  if (v14) {
+    plan.length = 0;
+    change.length = 0;
+    verdict = 'v14';
+    lineageSource = 'harness.json';
+  }
 
-  if (manifestText === null) {
+  if (manifestText === null && !v14) {
     const sources = [...plan.map(e => [e, 'plan']), ...change.map(e => [e, 'change'])];
     for (const f of NEUTRAL_FILES) if (isFile(f)) sources.push([f, 'neutral']);
     entries = legacyEntries(sources);
@@ -863,8 +1005,12 @@ function buildReport() {
     if (!reg.includes('<!-- harness:active -->') || !reg.includes('<!-- /harness:active -->')) {
       haz('registry-no-markers', 'registry lacks the <!-- harness:active --> / <!-- /harness:active --> markers', registryFile.rel);
     }
-    const { installed, mergeGuarded, refGuarded } = guardHooks();
-    if (!installed) {
+    // v14: the guard is the four git stubs in .githooks (stub-missing and stub-foreign judge each one);
+    // git must run its hooks from there
+    const { installed, mergeGuarded, refGuarded } = v14 ? { installed: v14.hooksWired, mergeGuarded: true, refGuarded: true } : guardHooks();
+    if (!installed && v14) {
+      haz('guard-missing', 'registry exists but git runs no hook from .githooks, where the v14 git stubs are: set core.hooksPath to "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/.githooks"');
+    } else if (!installed) {
       const snippet = DOCS.some(f => {
         const t = read(f) || '';
         return /registry/i.test(t) && /refuse/i.test(t);
@@ -883,7 +1029,7 @@ function buildReport() {
       // uses $GIT_DIR/hooks (lefthook's place), which it always finds
       const hooksPath = isRepoTop() ? gitOut(['config', '--local', '--get', 'core.hooksPath']) : null;
       if (hooksPath && !hooksPath.startsWith('/') && !hooksPath.startsWith('~/')) {
-        haz('hooks-path-relative', `core.hooksPath is relative (${hooksPath}); git run from inside .git, or with --git-dir or GIT_DIR from another directory, finds no hook, so a mainline move skips the guard: set it to "$(git rev-parse --show-toplevel)/${hooksPath}"`);
+        haz('hooks-path-relative', `core.hooksPath is relative (${hooksPath}); git run from inside .git, or with --git-dir or GIT_DIR from another directory, finds no hook, so a mainline move skips the guard: set it to "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/${hooksPath}"`);
       } else if (hooksPath) {
         const dir = hooksPath.startsWith('~/') ? path.join(os.homedir(), hooksPath.slice(2)) : hooksPath;
         let found = false;
@@ -893,13 +1039,14 @@ function buildReport() {
     }
   } else if (verdict !== 'none' || manifest) {
     // the guard passes every commit while there is no registry, so an installed guard locks nothing either
-    haz('lock-missing', guardHooks().guard
-      ? `a harness is installed but no commit lock: the guard is installed, but with no registry (${registryFile.rel}) it passes every commit`
+    haz('lock-missing', guardHooks().guard || Boolean(v14 && v14.stubsOk)
+      ?`a harness is installed but no commit lock: the guard is installed, but with no registry (${registryFile.rel}) it passes every commit`
       : 'a harness is installed but no commit lock: no registry, no guard', registryFile.rel);
   }
 
   // the guard's ID_PATTERN must take whole task ids: it is cut short by '.' or a trailing alnum run
-  const guardId = guardIdPattern();
+  // v14: the stubs carry no ID_PATTERN; harness.json `idPattern` binds it, else the runtime default stands
+  const guardId = v14 ? (bound && typeof bound.idPattern === 'string' ? { file: HARNESS_JSON, pattern: bound.idPattern } : null) : guardIdPattern();
   if (guardId && guardId.pattern !== '') {
     let idRe = null;
     try { idRe = new RegExp(guardId.pattern); } catch { idRe = null; }
@@ -1002,7 +1149,8 @@ function buildReport() {
     }
   }
 
-  hostHazards(haz);
+  // v14 keeps no models file or wrapper copy: host.json and the runtime's codex-run and claude-run serve
+  if (!v14) hostHazards(haz);
 
   // hooks
   for (const rel of ['.claude/settings.json', '.claude/settings.local.json']) {
@@ -1066,7 +1214,9 @@ function buildReport() {
   // a role is a path, or a list of them; `<dir>/*.md` is that directory's markdown files by name;
   // one unsafe entry drops the whole role
   const roleNamed = role => {
-    const v = manifest && manifest.roles ? manifest.roles[role] : null;
+    // a v14 repository names them in harness.json: log.file and log.followUps
+    const log = bound && bound.log && typeof bound.log === 'object' ? bound.log : {};
+    const v = manifest && manifest.roles ? manifest.roles[role] : v14 ? { log: log.file, 'follow-ups': log.followUps }[role] : null;
     // a glob is judged as written: `./*.md` is the root's files, a bare `*.md` a literal name
     const parsed = (typeof v === 'string' ? [v] : Array.isArray(v) ? v : []).map(spec => {
       if (typeof spec === 'string' && spec.endsWith('/*.md')) {
@@ -1091,12 +1241,14 @@ function buildReport() {
     return named.length ? named : [list.find(isFile)].filter(Boolean);
   };
   const hasSkill = name => SKILL_ROOTS.some(root => isDir(`${root}/${name}`));
-  const installed = manifest ? Date.parse(manifest.generated) : NaN;
+  // a v14 repository's clock starts with the host runtime it runs (INSTALLED.json `at`), as an install's
+  // starts with its manifest's `generated`
+  const installed = manifest ? Date.parse(manifest.generated) : v14 && v14.runtime.installed ? Date.parse(v14.runtime.installed.at) : NaN;
   const settled = days => !Number.isFinite(installed) || now - installed >= days * DAY_MS;
   const ageOf = r => Math.floor((now - r.time) / DAY_MS);
   const logRel = roleFile('log', LOG_FILES);
-  // where each kind's reports are and what a row id's phase is: the installed core's, else the defaults
-  const due = dueBindings(rawEntries);
+  // where each kind's reports are and what a row id's phase is: harness.json's, the installed core's, else the defaults
+  const due = dueBindings(rawEntries, bound, v14 ? v14.runtime.dueCore : null);
   const phaseOf = id => ((due.phase && due.phase.exec(id) || [])[1] || '').toLowerCase();
   const logIds = [];
   for (const t of mdTables(logRel ? read(logRel) || '' : '')) {
@@ -1128,8 +1280,12 @@ function buildReport() {
     else if (!r && settled(DUE_DAYS[kind])) haz(`${kind}-overdue`, `no ${kind} report at ${due.reports[kind].map(p => p.template).join(' or ')}`);
   };
   overdue('sweep', hasSkill('workstream-sweep') || dueReports(due.reports.sweep).length > 0);
-  overdue('retro', isFile('scripts/retro.mjs'));
-  overdue('hygiene', isFile('scripts/harness-due.mjs'));
+  // v14: harness-due runs from the host runtime; the retro digest is committed only where harness.json binds
+  // REPORTS.retro to a place (DEC-28: by default it is never due)
+  const retroBound = Boolean(bound && bound.bindings && bound.bindings['harness-due-core'] && bound.bindings['harness-due-core'].REPORTS
+    && typeof bound.bindings['harness-due-core'].REPORTS.retro === 'string');
+  overdue('retro', v14 ? retroBound : isFile('scripts/retro.mjs'));
+  overdue('hygiene', v14 ? true : isFile('scripts/harness-due.mjs'));
   // open P3s past the age a P3 may wait: v10 queues none outside a diff (scope-guard.md › Filing OUT)
   // The template's own rules, not a project's retro-core bindings (this script never imports a core): the
   // status column starts with `status`, open is the word `open`, and a table with a column starting with
@@ -1173,7 +1329,8 @@ function buildReport() {
     if (policyText !== null && !STAKES_LINE.test(policyText)) {
       haz('stakes-line-missing', 'the policy block has no line starting "Stakes:": every reviewer brief judges severity with no threat model', 'AGENTS.md', lineOf(agentsText, /^\s*<!-- harness:begin policy -->\s*$/));
     }
-    const v = manifest && Number.isInteger(manifest.skillVersion) ? manifest.skillVersion : null;
+    // a v14 repository is at its runtime's skillVersion (INSTALLED.json), else at 14
+    const v = manifest && Number.isInteger(manifest.skillVersion) ? manifest.skillVersion : v14 ? v14.skillVersion : null;
     const inBase = new Set(markers.filter(m => m.path === 'AGENTS.md' && RUN_BLOCKS.includes(m.block)).map(m => m.block));
     for (const block of inBase) {
       const line = lineOf(agentsText, new RegExp(`^\\s*<!-- harness:begin ${block} -->\\s*$`));
@@ -1211,12 +1368,21 @@ function buildReport() {
       const granted = grantMatch ? grantMatch[1].trim().toLowerCase() !== 'none' : !grantNow;
       if (granted) {
         const gaps = [];
-        const gates = read('scripts/run-gates.sh');
-        const gateLines = gates === null ? [] : norm(gates).split('\n');
-        const from = gateLines.findIndex(l => /^#\s*>>>\s*harness:gates\b/.test(l));
-        const to = gateLines.findIndex((l, i) => i > from && /^#\s*<<<\s*harness:gates\b/.test(l));
-        if (from < 0 || to < 0 || !gateLines.slice(from + 1, to).some(l => /^\s*gate_counted\s/.test(l))) {
-          gaps.push(`scripts/run-gates.sh ${gates === null ? 'is missing' : 'has no gate_counted line between its harness:gates markers'}`);
+        if (v14) {
+          // v14 deletes run-gates.sh: harness.json `gates` holds them, and a counted gate (one with
+          // `counted`, run-gates' gate_counted) is the machine gate; an always gate with no count is not
+          const bound14 = bound && Array.isArray(bound.gates) ? bound.gates : [];
+          if (!bound14.some(g => g && typeof g === 'object' && g.counted)) {
+            gaps.push(`${HARNESS_JSON} ${bound14.length ? 'binds no counted gate (a gates entry with counted)' : 'binds no gates'}`);
+          }
+        } else {
+          const gates = read('scripts/run-gates.sh');
+          const gateLines = gates === null ? [] : norm(gates).split('\n');
+          const from = gateLines.findIndex(l => /^#\s*>>>\s*harness:gates\b/.test(l));
+          const to = gateLines.findIndex((l, i) => i > from && /^#\s*<<<\s*harness:gates\b/.test(l));
+          if (from < 0 || to < 0 || !gateLines.slice(from + 1, to).some(l => /^\s*gate_counted\s/.test(l))) {
+            gaps.push(`scripts/run-gates.sh ${gates === null ? 'is missing' : 'has no gate_counted line between its harness:gates markers'}`);
+          }
         }
         const own = new Set(entries.map(e => e.path));
         if (projectTests(own).length === 0) gaps.push('git lists no test file');
@@ -1228,9 +1394,18 @@ function buildReport() {
     }
   }
 
+  // the next step of a move to v14 (reference/upgrade.md): finish it, or test it
+  if (hasBindings && manifestText !== null) {
+    proposals.push({ id: 'migrate-apply', path: MANIFEST, detail: `${HARNESS_JSON} and ${MANIFEST} are both here: run harness migrate --apply to finish the move to v14` });
+  }
+  if (v14) proposals.push({ id: 'migrate-check', path: HARNESS_JSON, detail: 'run harness migrate --check: the v14 test of this repository' });
+  // DEC-78: over the budget is the loader's warning, never bindings-invalid
+  if (v14 && v14.bindings.warning) proposals.push({ id: 'bindings-large', path: HARNESS_JSON, detail: v14.bindings.warning });
+
   return {
     repo: REPO,
     manifest,
+    v14: v14 ? { bindings: v14.bindings, runtime: v14.runtime, stubs: v14.stubs } : null,
     lineage: { plan, change, verdict, source: lineageSource },
     entries,
     templates: templateCounts(entries),
@@ -1519,8 +1694,17 @@ function renderText(r) {
   out.push(r.manifest
     ? `manifest: ${r.manifest.path} (schema ${r.manifest.schema}, skillVersion ${r.manifest.skillVersion}, generated ${r.manifest.generated}, stage ${r.manifest.stage}${r.manifest.flipAfter ? `, flip after ${r.manifest.flipAfter}` : ''})`
     : 'manifest: no manifest');
+  if (r.v14) {
+    const b = r.v14.bindings;
+    const stubs = Object.entries(r.v14.stubs).map(([n, s]) => `${n} ${s}`).join(', ');
+    out.push(`v14: ${b.path} (${b.problem ? `invalid: ${b.problem}` : `${b.lines} lines`}); stubs: ${stubs}`);
+    const rt = r.v14.runtime;
+    out.push(rt.installed
+      ? `runtime: skillVersion ${rt.installed.skillVersion}, plugin ${rt.installed.pluginVersion} (${rt.dir})`
+      : `runtime: none at ${rt.dir || `${rt.home} (runtime ${rt.version})`}: harness install`);
+  }
   out.push('');
-  out.push(`lineage: ${r.lineage.verdict}${r.lineage.source === 'manifest' ? ' (from manifest modes)' : ''}`);
+  out.push(`lineage: ${r.lineage.verdict}${r.lineage.source === 'manifest' ? ' (from manifest modes)' : r.lineage.source === 'harness.json' ? ` (from ${HARNESS_JSON})` : ''}`);
   for (const tag of ['plan', 'change']) {
     for (const ev of r.lineage[tag]) out.push(`  ${tag}: ${ev}`);
   }
@@ -1688,6 +1872,6 @@ function main() {
   process.stdout.write(text ? renderText(report) : `${JSON.stringify(report, null, 2)}\n`);
 }
 
-module.exports = { READONLY_CLAIM, TEMPLATES_SINCE };
+module.exports = { READONLY_CLAIM, TEMPLATES_SINCE, BINDINGS_MAX_LINES, BINDINGS_HARD_LINES };
 
 if (require.main === module) main();

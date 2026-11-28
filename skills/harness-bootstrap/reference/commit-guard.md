@@ -64,14 +64,20 @@ typo cannot disable the guard.
 
 - **No hook manager:** copy to `.githooks/pre-commit`, `.githooks/pre-merge-commit`
   **and** `.githooks/reference-transaction`, `chmod +x`, commit all three, and
-  `git config core.hooksPath "$(git rev-parse --show-toplevel)/.githooks"`. Each
-  clone runs that config once — put it in the project's setup script or `prepare`
-  step so a fresh clone is guarded, and say in the harness file that a clone is
-  unguarded until it has run. **It names the main checkout:** the config is shared
-  by every worktree, and run in a linked worktree `--show-toplevel` is that
-  worktree, whose removal leaves no hook running. A `prepare` step runs in each
-  worktree's install, so coordinate-sessions' worktree script puts the main
-  checkout's value back after it.
+  `git config core.hooksPath "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/.githooks"`.
+  Each clone runs that config once — put it in the project's setup script or
+  `prepare` step so a fresh clone is guarded, and say in the harness file that a
+  clone is unguarded until it has run. **It names the main checkout:** the config
+  is shared by every worktree, and `--git-common-dir` is the main checkout's
+  `.git` from any of them, when it is a `.git`: with a separate git directory or in
+  a submodule, write the main checkout's absolute path, in the main checkout.
+  `--show-toplevel` names the worktree the command runs in, and a `prepare` step
+  runs in each worktree's install and in run-gates' snapshot: that form writes a
+  directory whose removal leaves no hook running, and git says nothing. A
+  `prepare` line that keeps `--show-toplevel` first exits outside the main checkout:
+  `[ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ] || exit 0`.
+  run-gates and coordinate-sessions' worktree script put back a value a
+  `prepare` step changed.
 - **husky:** keep the script at `.githooks/harness-guard.sh` (executable) and call
   it first in `.husky/pre-commit`, `.husky/pre-merge-commit` and
   `.husky/reference-transaction`, as the first line
@@ -85,7 +91,7 @@ typo cannot disable the guard.
   `printf '#!/usr/bin/env sh\n. "$(dirname "$0")/h"\n' > .husky/_/reference-transaction`
   and `chmod +x` it. That hook needs the `"$@"`: its state is its first argument.
   The same step then re-sets the path husky wrote to an absolute one:
-  `git config core.hooksPath "$(git rev-parse --show-toplevel)/.husky/_"`.
+  `git config core.hooksPath "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/.husky/_"`.
 - **lefthook:** `pre-commit`, `pre-merge-commit` and `reference-transaction`
   commands running `sh .githooks/harness-guard.sh`; the last one passes the hook's
   arguments (`{0}`) and its stdin (`use_stdin: true`). lefthook installs into
@@ -125,8 +131,12 @@ file, and
 install the project's command guard (`templates/command-guard.mjs`,
 `harness-targets.md`), which refuses that flag — and `HUSKY=0` or a `core.hooksPath`
 override — from an agent by parsing the command. Setting `core.hooksPath` to the
-project's own hooks directory (its `[B]` `HOOKS_DIR`, default `.githooks`) stays
-allowed, so an agent can still run the install step in a fresh clone or worktree.
+main checkout's own hooks directory (its `[B]` `HOOKS_DIR`, default `.githooks`)
+stays allowed, as its absolute path, the common-dir form beside a `.git` (else the
+main checkout is the top), or `--show-toplevel` in the main checkout, so an agent
+can still run the install step in a fresh clone or worktree. A linked worktree of a
+repository whose git directory is kept outside the main checkout cannot name it, so
+the guard refuses every form there and says to set it in the main checkout.
 With husky v9, bind `HOOKS_DIR` to `.husky/_`, the path husky's install step sets,
 so that step stays allowed.
 Never rely on a plugin's hook for it: a machine may run with every plugin hook
@@ -221,6 +231,14 @@ unit): a unit waiting on the owner moves its row there, so it holds nothing. The
 guard reads the active table only; `harness-due.mjs` prints the parked rows as the
 inbox and keeps their worktrees.
 
+`[M]` **The ready table follows the parked one** (v14): `<!-- harness:ready -->`
+to `<!-- /harness:ready -->`, one row per product row ready to claim, with at least
+a `Unit` column, in queue order. The runner rewrites it from the plan at teardown
+and when intake queues a row (`runner.md` › Shape). `harness due` counts it,
+leaving out held, parked and harness units: its `WAIT` holds a harness claim
+while a row is ready, and its `--json` gives `readyRows` to the daily note. A
+missing table counts as no ready row, so it never blocks.
+
 `[M]` If the project insists on tracking the registry, the guard allows the land
 step's **release commit** — one that touches only the registry and removes this
 task's row. Exclude the file from the formatter either way.
@@ -293,9 +311,13 @@ the other family's rows count: the host comes from its own variables, and
 `HARNESS_HOST` only where none is set. Where neither names a host, no row counts,
 so an environment stripped of them fails closed. A
 machine without `node` is refused. An install without the committed script is not
-checked. The command guard also refuses a git line that names a host variable other
-than to read it (`host-override`), and a fast-forward merge onto the mainline
-(`merge-ff-mainline`), which the hook would refuse later and less cleanly.
+checked. The command guard also refuses a git line that sets or clears a host
+variable (`host-override`). Since v14 it has no `merge-ff-mainline` rule: a
+fast-forward onto the mainline meets the landing check in the ref hook, and `pre-push`
+sends the remote mainline only merges and record-only commits. Where the pushed
+commit's merge block says `Push deploys: yes`, `pre-push` refuses any push to a
+protected branch (`push-deploys`), a bare `git push` too: the push ships, so it is
+the owner's, one owner key.
 > Origin, the v10 study: an edit to critical code after its last review reached the
 > mainline unread, and guards had been bypassed in five installs where the rule
 > lived only in prose.
@@ -312,14 +334,20 @@ policy). **Ask in chat first, then raise the dialog while the owner is there:**
 3. On the owner's yes it runs `HARNESS_LANDING=owner git merge --no-ff <branch>`
    itself, alone, as one line, one merge at a time. The command guard turns the line
    into a permission prompt (`ask`) that shows the landing verdict, so each dialog
-   appears while the owner is looking, and the owner approves with one key.
+   appears while the owner is looking, and the owner approves with one key. Since v14
+   that verdict is step 1's run: the prompt itself reads `Owner key: <reason> Approve
+   to run it as the owner.` and runs no landing check of its own.
 
-It never prints a command for the owner to type. A deploying push (`Push deploys:
-yes`) asks the same way. In `bypassPermissions` or `dontAsk` mode, and on Codex,
-ZCode and Kimi, there is no dialog: the guard refuses both, and the owner's yes is
-the owner typing `! <the command>`, the one line the session then gives. Any other
-line that sets `HARNESS_LANDING` is refused (`landing-override`), naming the
-one-line form: the agent never sets it another way.
+It never prints a command for the owner to type. Since v14 two hits ask this way:
+the owner form, `HARNESS_LANDING=owner git [-C <dir>] merge|commit|push …`, also in a
+chain or a pipe, and a remote URL change (`remote-change`). A deploying push
+(`Push deploys: yes`) goes as the owner form, `HARNESS_LANDING=owner git push …`,
+after the owner's yes in chat; `pre-push` refuses it in any other form. In
+`bypassPermissions` or `dontAsk` mode, and on Codex, ZCode and Kimi, there is no
+dialog: the guard refuses both, and the owner's yes is the owner typing `! <the
+command>`, the one line the session then gives. Any other line that sets, reads into
+or clears `HARNESS_LANDING` is refused (`landing-override`), ending `Fix what the
+landing check reports, or ask the owner.`: the agent never sets it another way.
 > Origin: 30 owner-typed landing merges in 3 days, 96% approved as proposed, none
 > changed. The v12 study: dialogs raised while the owner was away froze controllers
 > for about 1,800 minutes.
@@ -327,11 +355,13 @@ one-line form: the agent never sets it another way.
 `[M]` **Its limits.** A remote-tracking mainline ref moved by hand is trusted, and
 so is a `HARNESS_LANDING` or a host variable set in an earlier call of a shell that
 persists, or by a file or input the line runs (a script, `source`, a heredoc fed to
-a shell, a git alias, a scheduler), which the command guard never reads, and so is a
-node planted outside the repository and the temporary
-directories and put first on `PATH`. The hook runs a working-tree copy of the
-guard, so a branch that edits `.githooks/` can run its own copy at its own merge: `GUARDS` sends
-that diff to the owner, and nothing in the hook can enforce it. A moved clone runs no
+a shell, a git alias, a scheduler), which the command guard never reads, and so is
+any node put first on `PATH`: since v14 no rule reads `PATH`, and the shim runs the
+first `node` there. The stubs are working-tree files, so a branch that edits
+`.githooks/` can run its own stub at its own merge: `GUARDS` sends that diff to the
+owner, and nothing in the hook can enforce it. Since v14 the guard behind the stubs is
+the runtime's, bound from the `.agents/harness.json` the mainline commits, so a branch
+that edits the bindings is still checked under the mainline's. A moved clone runs no
 hook until the install line runs again. A review row written before v10 has
 no `baseTree` and does not count. An edit undone before the reviewer exits is not
 seen (`treeMoved` compares the tree before and after the run). A review whose tree

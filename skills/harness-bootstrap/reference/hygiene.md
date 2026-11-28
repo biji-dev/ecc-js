@@ -9,7 +9,7 @@ unit with a P3 batch, and a due hygiene unit ran ahead of the next product row.
 
 ## When it runs
 
-`[M]` **`harness-due.mjs` prints `REPORT hygiene` 14 days or 5 product landings
+`[M]` **`harness due` prints `REPORT hygiene` 14 days or 5 product landings
 (`sweep.md` › When it runs) after the newest hygiene report** `[B]`, never in the
 foundation stage. The runner starts it in the background on a Sonnet runner only
 once the product queue is empty, or on the owner's word (`runner.md` › Due-checks):
@@ -21,10 +21,12 @@ report, and only the owner's word makes it work (› Cleanup on the owner's word
 `[M]` **1 · Dead code and unused dependencies.** Run `knip`, or the project's own tool,
 in report mode. A finding is a candidate, never an order: an export a script, a
 config or a dynamic import uses looks dead to it. List the groups with their
-evidence, and count the tests whose subject is gone and those skipped over 30 days. At the next upgrade, propose the tool as a `full`-level gate.
+evidence, and count the tests whose subject is gone and those skipped over 30 days.
+Propose the tool as a `full`-level gate in one upstream-notes line (`where: bindings`).
+A leftover harness script or self-test is `harness migrate`'s, never a finding.
 
-`[M]` **2 · Docs drift over the whole tree.** `docs-drift.mjs --since <the previous
-hygiene report's commit>`. Step 8a checks one unit's diff; this catches what slipped
+`[M]` **2 · Docs drift over the whole tree.** `harness run docs-drift --since <the
+previous hygiene report's commit>`. Step 8a checks one unit's diff; this catches what slipped
 between units. The stale sections are listed.
 
 `[M]` **3 · The archive.** Move the state files of closed units, and closed plans, to
@@ -32,7 +34,7 @@ the archive path `[B]` (`docs/plans/archive/` by default); the moves ride with t
 report. Where the log or a follow-up row cites one, update the citation. An open unit's state file over budget
 moves its closed findings to the follow-ups doc instead (`scope-guard.md`).
 
-`[M]` **4 · Residue.** Remove the worktrees `harness-due` named that no registry row
+`[M]` **4 · Residue.** Remove the worktrees `harness due` named that no registry row
 names and no process runs in (`lsof -d cwd`), with `git worktree remove` and never
 `--force`. It names one only when it is merged with commits of its own, has no
 change, holds no ignored file but rebuildable output (a link counts as none), and
@@ -55,7 +57,7 @@ is the machine sweep's (`machine.md`).
 `harness-due-core.mjs` (default `docs/harness/reports/hygiene-<date>.md`), at most
 4 KB `[B]`, with no branch, review or gate of its own. For each job: what it found,
 what it moved or removed, and the follow-ups doc's counts by status. The committed
-report restarts the `REPORT hygiene` count.
+report restarts the `REPORT hygiene` count; v14 keeps it committed.
 
 ## Cleanup on the owner's word
 
@@ -66,6 +68,6 @@ knip, landed by the grant, removes dead code, tests whose subject is gone and te
 skipped over 30 days, and flags the 10 slowest; a test that covers a live path goes
 only when the reviewer agrees. No new cadence.
 
-`[B]` In `scripts/lib/harness-due-core.mjs`: `CADENCE.hygiene`, `REPORTS.hygiene`
-(`null` for a project that runs none), `WORKTREE_IDLE_HOURS`, `REBUILDABLE`.
+`[B]` `harness-due-core`'s `CADENCE.hygiene`, `REPORTS.hygiene` (`null` for a project
+that runs none), `WORKTREE_IDLE_HOURS`, `REBUILDABLE`, in `.agents/harness.json`.
 Elsewhere: the dead-code tool and its config, the archive path, the residue ages.

@@ -32,9 +32,10 @@
 import { readFileSync, existsSync, readdirSync, statSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join, dirname, normalize, relative, isAbsolute, sep, posix } from 'node:path';
+import { b } from './lib/bindings.mjs';
 
 // ---- [B] binding: re-derive per project -------------------------------------------------------
-export const CONFIG = {
+export const CONFIG = b('check-agent-docs', 'CONFIG', {
   // Bytes (files and base) and lines (skillLines). The byte budgets of AGENTS.md, CLAUDE.md, rule and base are set
   // to the current size rounded up to the next 1,024 bytes at generation time; skillLines and stateFile keep their
   // defaults. base is the always-loaded total, lowered as it shrinks (each 10K tokens is about 2% of main-thread
@@ -58,7 +59,7 @@ export const CONFIG = {
   // drops the rest. null turns a limit off - an install with no Codex host binds { 'AGENTS.md': null }. A missing
   // `hardLimits` key means no hard limit; a present one is a whole number >= 0 or null, else it fails.
   hardLimits: { 'AGENTS.md': 32768 },
-};
+});
 // ---- [M] mechanism: ship as-is ----------------------------------------------------------------
 
 // ---- glob matcher: `**` (any depth), `*`, `?`, `[abc]`, `[a-z]`, `[!abc]`, `{a,b}`; no extglob -----

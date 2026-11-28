@@ -12,24 +12,25 @@
  * log and the state file is true by construction, so the claim audit can stay on behaviour claims.
  * With the unit's steps file (unit-step.mjs) the record also carries each step's time.
  */
+import { b } from './bindings.mjs';
 import { formatMinutes, label, stepIntervals } from './unit-step-core.mjs';
 
 // ---- [B] project bindings
 // [B] The project's own auditor lanes: findings from these sources are not product defects.
-export const AUDITOR_SOURCE = /conform|claim|lane-a|lane-c/i;
+export const AUDITOR_SOURCE = b('unit-record-core', 'AUDITOR_SOURCE', /conform|claim|lane-a|lane-c/i);
 // [B] The one line the project's gate runner prints when it finishes (scripts/run-gates.sh).
-export const SUMMARY_LINE = /^SUMMARY \d+ passed, \d+ failed, \d+ skipped.*$/gm;
+export const SUMMARY_LINE = b('unit-record-core', 'SUMMARY_LINE', /^SUMMARY \d+ passed, \d+ failed, \d+ skipped.*$/gm);
 // [B] The state file's table sections, matched case-insensitively on the `## ` heading.
-export const LEDGER_HEADING = 'ledger';
-export const FINDINGS_HEADING = 'findings';
+export const LEDGER_HEADING = b('unit-record-core', 'LEDGER_HEADING', 'ledger');
+export const FINDINGS_HEADING = b('unit-record-core', 'FINDINGS_HEADING', 'findings');
 // [B] How many commit lines a record lists before it says "... and k more".
-export const MAX_COMMITS = 40;
+export const MAX_COMMITS = b('unit-record-core', 'MAX_COMMITS', 40);
 // [B] The columns of the project's harness log, in its order: the draft row has one cell per name.
 // A name is matched case-insensitively by prefix (a leading `★` or `*` ignored) to the cell this
 // core knows for it (unit, deliverable, elapsed, owner wait, defects, scope, gate, verdicts, retries,
 // model, cost, missed, yield, friction); any other name gets `<fill: name>`. The default is
 // the table in harness-bootstrap's reference/log-format.md.
-export const LOG_COLUMNS = [
+export const LOG_COLUMNS = b('unit-record-core', 'LOG_COLUMNS', [
   'Unit · Mode · Type · Tier',
   'Deliverable',
   'Elapsed (work)',
@@ -44,7 +45,7 @@ export const LOG_COLUMNS = [
   '★ Missed by harness',
   'Yield by source',
   'Friction',
-];
+]);
 // ---- end [B]
 
 export const SEVERITIES = ['P0', 'P1', 'P2', 'P3'];
@@ -313,7 +314,8 @@ export function parseDuration(text) {
 
 /** The last gate summary line in a run-gates log or output, or null when none was printed. */
 export function lastSummary(text) {
-  const all = [...text.matchAll(SUMMARY_LINE)];
+  // its own global copy: a bound SUMMARY_LINE comes without g (DEC-51), and matchAll throws on one
+  const all = [...text.matchAll(new RegExp(SUMMARY_LINE.source, `${SUMMARY_LINE.flags.replace(/[gy]/g, '')}g`))];
   return all.length ? all[all.length - 1][0].trim() : null;
 }
 

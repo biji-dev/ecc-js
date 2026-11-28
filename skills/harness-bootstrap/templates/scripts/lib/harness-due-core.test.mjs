@@ -1,11 +1,11 @@
 // harness-bootstrap harness-due tests (generated YYYY-MM-DD). Run: node --test scripts/lib/harness-due-core.test.mjs
 // [M] mechanism (ships as-is): every test but the [B] one. [B] binding: the ids of the fixtures' rows (ROW and
 // PHASE_EXAMPLE, below); the rest reads the bindings of this core (MAIN, LOG, REGISTRY, REPORTS, CADENCE, WORKTREE_IDLE_HOURS,
-// STATE_DIR, OWED_DAYS, DIGEST_LINES, DISK_MIN_GB, SPLIT_LINES ...)
+// STATE_DIR, OWED_DAYS, DIGEST_LINES, DISK_MIN_GB, SPLIT_LINES, HARNESS_SHARE_MAX ...)
 // and of estimate-core (the log's columns, a tier word), never their values. A wrapper test a binding cannot
 // express asserts that binding's own behaviour, never skips.
 // Hermetic: the wrapper tests run in a temp git repo with every GIT_* variable stripped,
-// GIT_CONFIG_GLOBAL=/dev/null, a fixed identity and dated commits, and a temp --home.
+// GIT_CONFIG_GLOBAL=/dev/null, a fixed identity and dated commits, a temp --home and no HARNESS_HOME.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { loadBindings } from './bindings.mjs';
 import { COLUMNS, TIER_WORDS } from './estimate-core.mjs';
 import { blameDates } from './retro-gather.mjs';
 import { ASK_DEFAULT, SEVERITY_COLUMNS, STATUS_COLUMNS, STATUS_WORDS, askKinds } from './retro-core.mjs';
@@ -23,6 +24,7 @@ import {
   DIGEST_LINES,
   DISK_MIN_GB,
   FOLLOW_UPS,
+  HARNESS_SHARE_MAX,
   KINDS,
   LIVE_REF,
   LOG,
@@ -35,7 +37,9 @@ import {
   SPLIT_LINES,
   STATE_DIR,
   WORKTREE_IDLE_HOURS,
+  alarmLine,
   askLine,
+  budgetDue,
   cadenceDue,
   checkAll,
   digest,
@@ -43,6 +47,7 @@ import {
   dueParts,
   formatClaim,
   formatDue,
+  harnessHomeOf,
   heldBranches,
   heldKinds,
   inboxLines,
@@ -53,6 +58,8 @@ import {
   markDigestRead,
   markSeen,
   matchReports,
+  noteAlarms,
+  noteDates,
   owedItems,
   parkedUnits,
   parseArgs,
@@ -61,6 +68,8 @@ import {
   preflightDue,
   productUnits,
   projectName,
+  readyProductRows,
+  readyWaitDue,
   registryWorktrees,
   reportShape,
   splitItems,
@@ -68,6 +77,7 @@ import {
   undeployedLands,
   undeployedLine,
   waitDue,
+  weekShare,
   worktreesDue,
 } from './harness-due-core.mjs';
 
@@ -116,17 +126,19 @@ const PHASE_EXAMPLE = [ROW(2, 16), 'P2'];
 const PH1 = phaseOf(ROW(1, 1));
 const PH2 = phaseOf(ROW(2, 1));
 
-test('parseArgs takes a claim, --owner, --seen, --digest-read, --json, --now and --home, and rejects the rest', () => {
-  assert.deepEqual(parseArgs([]), { claim: null, seen: null, json: false, now: null, home: null, digestRead: false, owner: false });
-  assert.deepEqual(parseArgs(['--claim', 'P2-01', '--json', '--now', '2026-10-26T00:00:00Z', '--home', 'h']), {
+test('parseArgs takes a claim, --owner, --seen, --digest-read, --json, --now, --home and --harness-home, and rejects the rest', () => {
+  assert.deepEqual(parseArgs([]), { claim: null, seen: null, json: false, now: null, home: null, harnessHome: null, digestRead: false, owner: false });
+  assert.deepEqual(parseArgs(['--claim', 'P2-01', '--json', '--now', '2026-10-26T00:00:00Z', '--home', 'h', '--harness-home', 'hh']), {
     claim: 'P2-01',
     seen: null,
     json: true,
     now: '2026-10-26T00:00:00Z',
     home: 'h',
+    harnessHome: 'hh',
     digestRead: false,
     owner: false,
   });
+  assert.throws(() => parseArgs(['--harness-home']), /--harness-home needs a value/);
   assert.equal(parseArgs(['--claim', 'harness/x', '--owner']).owner, true);
   assert.equal(parseArgs(['--owner', '--claim', 'harness/x']).claim, 'harness/x', '--owner takes no value');
   assert.equal(parseArgs(['--digest-read', '--now', '2026-10-26T00:00:00Z']).digestRead, true);
@@ -226,8 +238,10 @@ test('a phase report is named by any phase either form of PHASE_OF can give, a d
   assert.deepEqual(matchReports('docs/r/<date>.md', ['DATA.md', '2026-10-18.md']).map((r) => r.value), ['2026-10-18'], 'a date and a week keep their shapes');
 });
 
-test('PHASE_OF is a RegExp or a function, and phaseOf takes the binding as it is', () => {
-  assert.ok(PHASE_OF instanceof RegExp || typeof PHASE_OF === 'function', 'PHASE_OF is neither a RegExp nor a function');
+test('PHASE_OF is a RegExp, a function, null or {match, phase}, and phaseOf takes the binding as it is', () => {
+  const form = PHASE_OF === null || PHASE_OF instanceof RegExp || typeof PHASE_OF === 'function'
+    || (typeof PHASE_OF === 'object' && PHASE_OF.match instanceof RegExp && typeof PHASE_OF.phase === 'string');
+  assert.ok(form, 'PHASE_OF is none of a RegExp, a function, null or {match, phase}');
   for (const id of ['P2-16', 'EP-27.04', 'T-DATA-037', 'CR-021', '']) {
     const phase = phaseOf(id);
     assert.ok(phase === null || (typeof phase === 'string' && phase !== ''), `phaseOf(${JSON.stringify(id)}) is ${JSON.stringify(phase)}`);
@@ -593,8 +607,8 @@ test('checkAll runs every bound check from what was read, in order, and formatDu
   assert.equal(formatDue(), 'harness-due: nothing due\n');
 });
 
-test('isHarnessUnit: a harness/<slug> row id; a plan row, a task branch or a mention is not', () => {
-  for (const s of ['harness/install', 'Harness/flip', '`harness/x`'])
+test('isHarnessUnit: a harness/<slug> or harness-<slug> row id; a plan row, a task branch or a mention is not', () => {
+  for (const s of ['harness/install', 'Harness/flip', '`harness/x`', 'harness-v6', '`harness-retro-w46`'])
     assert.equal(isHarnessUnit(s), true, s);
   for (const s of [ROW(1, 1), `task/${ROW(1, 3)}`, 'the harness/ docs', 'noharness/x', 'app/harness/x', '', null])
     assert.equal(isHarnessUnit(s), false, s);
@@ -972,12 +986,171 @@ test('the undeployed line prints after ASK and before the digest, only when land
   assert.doesNotMatch(formatClaim(some), /not deployed/, 'a claim hears only what blocks it');
 });
 
+// ---- v14: the ready table, the budget and the daily note's alarms
+// The registry's ready table: the product rows the runner may claim next.
+const READY_HEAD = ['| Unit | Plan | Ready (UTC) |', '|---|---|---|'];
+const readySection = (rows, head = READY_HEAD) => ['<!-- harness:ready -->', ...head, ...rows, '<!-- /harness:ready -->'].join('\n');
+const readyRow = (unit) => `| ${unit} | docs/plans/plan.md | 2026-11-06T03:00Z |`;
+const heldRow = (unit) => `| 1 | ${unit} | 2 implement | task/x | main | | 2026-11-06T03:00:00Z |`;
+// A daily note's alarm flag (runtime/schema/daily-note.schema.json).
+const alarmFlag = (over = {}) => ({ measure: 'product.claim', value: 30, band: null, kind: 'alarm', cause: 'no product claim in 30 h while rows are ready', normal: false, evidence: [], measured: true, ...over });
+const pct = (v) => `${Math.round(v * 1000) / 10}%`;
+
+test('harnessHomeOf: --harness-home, else --home\'s .agents/harness, else HARNESS_HOME, else the home directory\'s', () => {
+  const env = { HARNESS_HOME: '/h/env' };
+  assert.equal(harnessHomeOf({ harnessHome: '/h/flag', home: '/h' }, env, '/h/u'), '/h/flag');
+  assert.equal(harnessHomeOf({ home: '/h' }, env, '/h/u'), path.join('/h', '.agents', 'harness'), 'a flag beats the env');
+  assert.equal(harnessHomeOf({}, env, '/h/u'), '/h/env');
+  assert.equal(harnessHomeOf(parseArgs([]), { HARNESS_HOME: '' }, '/h/u'), path.join('/h/u', '.agents', 'harness'));
+  assert.equal(harnessHomeOf(undefined, undefined, '/h/u'), path.join('/h/u', '.agents', 'harness'));
+});
+
+test('readyProductRows: the ready table\'s product rows, in table order, no repeats; never a harness row, a held or a parked unit', () => {
+  const text = registryFile(
+    activeSection([heldRow('T-1')]),
+    parkedSection([CR_ROW]),
+    readySection(['T-1', 'CR-021', 'T-2', 'harness/x', 'T-2', 'T-3'].map(readyRow).concat('| | docs/plans/plan.md | |')),
+  );
+  assert.deepEqual(readyProductRows(text), { ready: 2, ids: ['T-2', 'T-3'] });
+  // a ready row is no held unit: what waitDue reads is unchanged
+  assert.deepEqual(productUnits(text), ['T-1', 'CR-021']);
+  // by header name, whatever the order; backticks dropped
+  assert.deepEqual(readyProductRows(registryFile(readySection(['| x | `T-9` |'], ['| Plan | Unit |', '|---|---|']))), { ready: 1, ids: ['T-9'] });
+  // no ready table, one with no Unit column, rows outside the markers, no registry: nothing is ready
+  for (const none of [registryFile(activeSection([heldRow('T-1')])), registryFile(readySection([readyRow('T-4')], ['| Task | Plan | Ready |', '|---|---|---|'])), `${READY_HEAD.join('\n')}\n${readyRow('T-5')}\n`, null, 'not a registry']) {
+    assert.deepEqual(readyProductRows(none), { ready: 0, ids: [] }, String(none));
+  }
+});
+
+test('readyWaitDue: a harness claim waits while a product row is ready, naming at most three; --owner, a product claim and no ready row do not', () => {
+  const five = registryFile(activeSection([]), readySection(['T-1', 'T-2', 'T-3', 'T-4', 'T-5'].map(readyRow)));
+  const wait = readyWaitDue({ claim: 'harness/x', registryText: five, command: 'product first' });
+  assert.deepEqual(wait, { kind: 'wait', subject: 'harness/x', why: 'a product row is ready (T-1, T-2, T-3, +2 more)', command: 'product first', blocking: true });
+  assert.equal(formatClaim({ items: [wait] }), 'WAIT harness/x — a product row is ready (T-1, T-2, T-3, +2 more) — product first\n');
+  const one = readyWaitDue({ claim: 'harness/x', registryText: registryFile(readySection([readyRow('T-1')])) });
+  assert.equal(one.why, 'a product row is ready (T-1)');
+  assert.equal(one.command, COMMANDS.wait);
+  assert.equal(readyWaitDue({ claim: 'harness/x', registryText: five, owner: true }), null, '--owner skips it');
+  assert.equal(readyWaitDue({ claim: 'T-9', registryText: five }), null, 'a product claim never waits');
+  assert.equal(readyWaitDue({ claim: null, registryText: five }), null);
+  assert.equal(readyWaitDue({ claim: 'harness/x', registryText: null }), null);
+  assert.equal(readyWaitDue({ claim: 'harness/x', registryText: registryFile(readySection([readyRow('harness/y')])) }), null);
+  // through checkAll: the held or parked wait first, then the ready one, both blocking
+  const text = registryFile(activeSection([heldRow('T-7')]), readySection([readyRow('T-8')]));
+  const facts = { now: NOW, claim: 'harness/x', log: null, followUps: null, reports: {}, merges: [], worktrees: [], registry: { text, root: '/r' } };
+  const waits = checkAll(facts).filter((i) => i.kind === 'wait');
+  assert.deepEqual(waits.map((i) => [i.why, i.blocking]), [['1 product unit held or parked: T-7', true], ['a product row is ready (T-8)', true]]);
+  assert.ok(!checkAll({ ...facts, owner: true }).some((i) => i.kind === 'wait'));
+});
+
+test('noteDates: the dates of the YYYY-MM-DD.json names, none after now, newest first; with days, only the last days, today included', () => {
+  const names = ['2026-10-26.json', '2026-10-26.md', '2026-10-27.json', '2026-10-19.json', '2026-10-20.json', 'notes.json', '2026-10-25.json.tmp', '2026-10-24.json'];
+  assert.deepEqual(noteDates(names, NOW), ['2026-10-26', '2026-10-24', '2026-10-20', '2026-10-19']);
+  assert.deepEqual(noteDates(names, NOW, 7), ['2026-10-26', '2026-10-24', '2026-10-20']);
+  assert.deepEqual(noteDates(names, NOW, 1), ['2026-10-26']);
+  assert.deepEqual(noteDates([], NOW), []);
+  assert.deepEqual(noteDates(undefined, NOW), []);
+});
+
+test('noteAlarms: each alarm flag of a schema-1 note as { measure, value, cause, date }; alarmLine prints it; an invalid note has none', () => {
+  const note = {
+    schema: 1,
+    date: '2026-10-25',
+    flags: [alarmFlag(), alarmFlag({ kind: 'baseline', measure: 'tests.fullMin' }), alarmFlag({ measure: 'harness.share', value: null, cause: null }), alarmFlag({ measure: '' }), 'x', null, alarmFlag({ measure: 'tests.hookMin', value: 'n/a', cause: '  two\n lines ' })],
+  };
+  const alarms = noteAlarms(note, '2026-10-24');
+  assert.deepEqual(alarms, [
+    { measure: 'product.claim', value: 30, cause: 'no product claim in 30 h while rows are ready', date: '2026-10-25' },
+    { measure: 'harness.share', value: null, cause: null, date: '2026-10-25' },
+    { measure: 'tests.hookMin', value: 'n/a', cause: 'two lines', date: '2026-10-25' },
+  ]);
+  assert.deepEqual(alarms.map(alarmLine), ['ALARM product.claim 30 — no product claim in 30 h while rows are ready', 'ALARM harness.share ?', 'ALARM tests.hookMin n/a — two lines']);
+  assert.equal(noteAlarms({ ...note, date: 'yesterday' }, '2026-10-24')[0].date, '2026-10-24', 'the file\'s date when the note has none');
+  for (const bad of [null, undefined, [], 'x', { schema: 2, flags: [alarmFlag()] }, { schema: 1 }, { schema: 1, flags: {} }]) assert.deepEqual(noteAlarms(bad, '2026-10-24'), [], JSON.stringify(bad));
+});
+
+test('weekShare: harness.usd summed over spend.usd summed; a day with both null is skipped; one null, no measured day or a $0 spend is unknown; never harness.share', () => {
+  const n = (hu, su, share = null) => ({ harness: { usd: hu, share }, spend: { usd: su } });
+  assert.deepEqual(weekShare([n(2, 10), n(1, 10), null, n(null, null, 0.9)]), { share: 0.15, harness: 3, spend: 20, notes: 2 });
+  assert.deepEqual(weekShare([n(0, 100), n(50, 100)]), { share: 0.25, harness: 50, spend: 200, notes: 2 });
+  // a day with exactly one of the two null makes the share unknown: a $100 harness day with no total is not 0%
+  assert.equal(weekShare([n(0, 100), n(100, null)]), null);
+  assert.equal(weekShare([n(20, 100), n(null, 1000)]), null);
+  assert.equal(weekShare([n(20, 100), n('5', 100)]), null, 'a value that is no number is unmeasured');
+  // never the hours: a null usd with a harness.share of 0.8 measures nothing
+  assert.equal(weekShare([n(null, null, 0.8)]), null);
+  assert.equal(weekShare([n(null, null, 0.25), n(null, null, 0.75)]), null);
+  assert.equal(weekShare([n(0, 0, 0.5)]), null, 'a $0 spend gives no share');
+  assert.equal(weekShare([]), null);
+  assert.equal(weekShare(undefined), null);
+});
+
+test('a harness claim is any id whose first segment is harness (or an older install\'s harness-<slug>), in any case, quoted or not: harness/_probe waits for a ready product row and stops over the budget', () => {
+  const ready = registryFile(activeSection([]), readySection(['T-1', 'harness/_y', 'Harness/-z', '`harness/.w`', 'harness-v6'].map(readyRow)));
+  assert.deepEqual(readyProductRows(ready), { ready: 1, ids: ['T-1'] });
+  const heldText = registryFile(activeSection([heldRow('T-7'), heldRow('harness/_h')]), parkedSection(['| HARNESS/-p | Gate 1 | 2026-11-06T04:10Z | b | main | Q-1 |']));
+  assert.deepEqual(productUnits(heldText), ['T-7']);
+  for (const claim of ['harness/_probe', 'harness/-probe', 'Harness/_x', '`harness/_x`', '"HARNESS/.x"', 'harness', 'harness-x', '`harness-retro-w46`']) {
+    assert.equal(readyWaitDue({ claim, registryText: ready })?.why, 'a product row is ready (T-1)', claim);
+    assert.equal(waitDue({ claim, registryText: heldText })?.why, '1 product unit held or parked: T-7', claim);
+    assert.equal(budgetDue({ claim, share: { share: 0.8 }, max: 0.15 })?.why, 'harness spend 80% of the week\'s spend, over 15%', claim);
+  }
+  for (const claim of ['harnessx/_p', 'harnessx-p', 'app/harness/x', 'T-9']) {
+    assert.equal(readyWaitDue({ claim, registryText: ready }), null, claim);
+    assert.equal(waitDue({ claim, registryText: heldText }), null, claim);
+    assert.equal(budgetDue({ claim, share: { share: 0.8 }, max: 0.15 }), null, claim);
+  }
+  // as the command line gives it, through checkAll: both blocking lines, the wait first
+  const facts = { now: NOW, claim: parseArgs(['--claim', 'harness/_probe']).claim, log: null, followUps: null, reports: {}, merges: [], worktrees: [], registry: { text: ready, root: '/r' }, share: { share: HARNESS_SHARE_MAX + 0.05 } };
+  assert.deepEqual(checkAll(facts).filter((i) => i.blocking).map((i) => i.kind), ['wait', 'budget']);
+  assert.match(formatClaim(dueParts(facts)), /^WAIT harness\/_probe — a product row is ready \(T-1\) — [^\n]*\nBUDGET harness\/_probe — harness spend /);
+});
+
+test('budgetDue: a harness claim stops while the week\'s harness share is over the cap; at the cap, --owner, a product claim or no share it does not', () => {
+  const item = budgetDue({ claim: 'harness/x', share: { share: 0.2, by: 'usd', notes: 3 }, max: 0.15 });
+  assert.deepEqual(item, { kind: 'budget', subject: 'harness/x', why: 'harness spend 20% of the week\'s spend, over 15%', command: null, blocking: true });
+  assert.equal(formatClaim({ items: [item] }), 'BUDGET harness/x — harness spend 20% of the week\'s spend, over 15%\n');
+  assert.equal(budgetDue({ claim: 'harness/x', share: { share: 0.1234 }, max: 0.1 }).why, 'harness spend 12.3% of the week\'s spend, over 10%');
+  assert.equal(budgetDue({ claim: 'harness/x', share: { share: HARNESS_SHARE_MAX } }), null, 'at the cap is inside it');
+  assert.equal(budgetDue({ claim: 'harness/x', share: { share: 0.2 }, max: 0.15, owner: true }), null, '--owner skips it');
+  assert.equal(budgetDue({ claim: 'T-9', share: { share: 0.2 }, max: 0.15 }), null, 'a product claim is never budgeted');
+  assert.equal(budgetDue({ claim: 'harness/x', share: null, max: 0.15 }), null, 'an unknown share stops nothing');
+  assert.equal(budgetDue({ claim: 'harness/x', share: { share: Number.NaN }, max: 0.15 }), null);
+  // through checkAll, with the bound cap: blocking, after the waits
+  const over = { share: HARNESS_SHARE_MAX + 0.05, by: 'usd', notes: 2 };
+  const facts = { now: NOW, claim: 'harness/x', log: null, followUps: null, reports: {}, merges: [], worktrees: [], share: over };
+  const budget = checkAll(facts).find((i) => i.kind === 'budget');
+  assert.equal(budget.blocking, true);
+  assert.equal(budget.why, `harness spend ${pct(over.share)} of the week's spend, over ${pct(HARNESS_SHARE_MAX)}`);
+  assert.match(formatClaim(dueParts(facts)), /^BUDGET harness\/x — harness spend /m);
+  assert.ok(!checkAll({ ...facts, owner: true }).some((i) => i.kind === 'budget'));
+});
+
+test('the ALARM lines print after the all-clear and HELD, before ASK, at the end of a run only; never with a claim, never a stop', () => {
+  const alarms = noteAlarms({ schema: 1, date: '2026-10-25', flags: [alarmFlag(), alarmFlag({ measure: 'harness.share', value: 0.31, cause: 'harness over 15% of spend' })] });
+  assert.deepEqual(formatDue({ held: ['sweep'], alarms, ask: askKinds([]) }).trimEnd().split('\n'), [
+    'harness-due: nothing due',
+    'HELD sweep — foundation stage — they wait for the flip',
+    'ALARM product.claim 30 — no product claim in 30 h while rows are ready',
+    'ALARM harness.share 0.31 — harness over 15% of spend',
+    `ASK ${ASK_DEFAULT.join(', ')} — default`,
+  ]);
+  const facts = { now: NOW, claim: null, log: null, followUps: null, reports: {}, merges: [], worktrees: [], note: { date: '2026-10-25', data: { schema: 1, flags: [alarmFlag()] } } };
+  const parts = dueParts(facts);
+  assert.deepEqual(parts.alarms, [{ measure: 'product.claim', value: 30, cause: 'no product claim in 30 h while rows are ready', date: '2026-10-25' }]);
+  assert.ok(!parts.items.some((i) => i.blocking), 'an alarm blocks nothing');
+  assert.doesNotMatch(formatClaim(dueParts({ ...facts, claim: 'harness/x' })), /ALARM/);
+  assert.deepEqual(dueParts({ ...facts, note: null }).alarms, []);
+  assert.deepEqual(dueParts({ ...facts, note: { date: '2026-10-25', data: null } }).alarms, []);
+});
+
 // ---- the wrapper, in a temp repo with dated commits and a temp --home
 
 function cleanEnv(extra = {}) {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (k.startsWith('GIT_')) delete env[k];
   delete env.HARNESS_LIVE_REF;
+  delete env.HARNESS_HOME;
   return { ...env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', HOME: tmpDir('harness-due-home-'), ...extra };
 }
 
@@ -1478,6 +1651,123 @@ test('the wrapper: signed merges count under log.showSignature=true (git prints 
   assert.equal(res.status, 0, res.stderr);
   assert.ok(res.stdout.split('\n').some((l) => /^1 lands not deployed \(oldest \d+ days\)$/.test(l)), res.stdout);
   assert.doesNotMatch(res.stderr, /WARN/);
+});
+
+// The project the wrapper files the fixture's daily notes under: the bindings' `project` as the CLI loads them in the
+// fixture (HARNESS_BINDINGS passes through), else the repository's name; and one note written there.
+const notesProject = (f) => {
+  const p = loadBindings({ cwd: f.repo }).data?.project;
+  return typeof p === 'string' && /^[^/\\\0]+$/.test(p) && p !== '.' && p !== '..' ? p : f.project;
+};
+const notesDir = (harnessHome, f) => path.join(harnessHome, 'daily', notesProject(f));
+function writeNote(dir, date, data) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${date}.json`), typeof data === 'string' ? data : JSON.stringify({ schema: 1, date, ...data }));
+}
+const TODAY = dayOf(18 + SWEEP_DAYS);
+const ALARM_LINE = 'ALARM product.claim 30 — no product claim in 30 h while rows are ready';
+
+test('the wrapper: the newest daily note\'s alarms print at the end of a run and in --json; a claim, an invalid note or none prints none', () => {
+  const f = fixture();
+  const dir = notesDir(path.join(f.home, '.agents', 'harness'), f);
+  writeNote(dir, TODAY, { flags: [alarmFlag(), alarmFlag({ kind: 'baseline', measure: 'tests.fullMin' })] });
+  writeNote(dir, dayOf(18 + SWEEP_DAYS - 2), { flags: [alarmFlag({ measure: 'older.alarm' })] });
+  writeNote(dir, dayOf(18 + SWEEP_DAYS + 1), { flags: [alarmFlag({ measure: 'future.alarm' })] });
+  const res = run(f, []);
+  assert.equal(res.status, 0, res.stdout + res.stderr);
+  assert.deepEqual(res.stdout.split('\n').filter((l) => l.startsWith('ALARM')), [ALARM_LINE]);
+  const json = JSON.parse(run(f, ['--json']).stdout);
+  assert.deepEqual(json.alarms, [{ measure: 'product.claim', value: 30, cause: 'no product claim in 30 h while rows are ready', date: TODAY }]);
+  const claim = run(f, ['--claim', ROW(1, 8)]);
+  assert.equal(claim.status, 0, claim.stdout + claim.stderr);
+  assert.doesNotMatch(claim.stdout, /ALARM/, 'a claim hears only what blocks it');
+  // an invalid newest note prints nothing and fails nothing; the older note is not read in its place
+  writeNote(dir, TODAY, 'not json');
+  const invalid = run(f, []);
+  assert.equal(invalid.status, 0, invalid.stderr);
+  assert.doesNotMatch(invalid.stdout, /ALARM/);
+  assert.deepEqual(JSON.parse(run(f, ['--json']).stdout).alarms, []);
+  fs.rmSync(dir, { recursive: true });
+  assert.doesNotMatch(run(f, []).stdout, /ALARM/);
+});
+
+test('the wrapper: the daily notes are read under --harness-home, else --home, else HARNESS_HOME', () => {
+  const f = fixture();
+  const other = tmpDir('harness-due-harness-home-');
+  writeNote(notesDir(other, f), TODAY, { flags: [alarmFlag()] });
+  assert.doesNotMatch(run(f, []).stdout, /ALARM/, 'not under --home');
+  assert.match(run(f, ['--harness-home', other]).stdout, new RegExp(`^${ALARM_LINE}$`, 'm'));
+  const byEnv = (args) => spawnSync(process.execPath, [RUNNER, '--now', RUN_NOW, ...args], { cwd: f.repo, env: cleanEnv({ HARNESS_HOME: other }), encoding: 'utf8' });
+  const env = byEnv([]);
+  assert.equal(env.status, 0, env.stderr);
+  assert.match(env.stdout, new RegExp(`^${ALARM_LINE}$`, 'm'));
+  assert.doesNotMatch(byEnv(['--home', f.home]).stdout, /ALARM/, '--home beats HARNESS_HOME');
+});
+
+test('the wrapper: a harness claim waits while the registry\'s ready table holds a product row; --owner skips it; --json carries readyRows', () => {
+  const f = fixture();
+  assert.equal(JSON.parse(run(f, ['--json']).stdout).readyRows, null, 'no registry: null');
+  f.write(REGISTRY, registryFile(activeSection([]), parkedSection([]), readySection([readyRow('T-1'), readyRow('harness/y')])));
+  const wait = run(f, ['--claim', 'harness/x']);
+  assert.equal(wait.status, 1, wait.stdout + wait.stderr);
+  assert.equal(wait.stdout, `WAIT harness/x — a product row is ready (T-1) — ${COMMANDS.wait}\n`);
+  const owner = run(f, ['--claim', 'harness/x', '--owner']);
+  assert.equal(owner.status, 0, owner.stdout + owner.stderr);
+  assert.equal(owner.stdout, 'harness-due: nothing due\n');
+  assert.equal(run(f, ['--claim', 'T-9']).stdout, 'harness-due: nothing due\n', 'a product claim does not wait');
+  assert.deepEqual(JSON.parse(run(f, ['--json']).stdout).readyRows, { ready: 1, ids: ['T-1'] });
+  const end = run(f, []);
+  assert.equal(end.status, 0, end.stderr);
+  assert.doesNotMatch(end.stdout, /^WAIT/m, 'the end of a run never waits');
+  // once claimed, the row is held: the held wait names it, the ready one does not
+  f.write(REGISTRY, registryFile(activeSection([heldRow('T-1')]), readySection([readyRow('T-1')])));
+  assert.match(run(f, ['--claim', 'harness/x']).stdout, /^WAIT harness\/x — 1 product unit held or parked: T-1 — [^\n]*\n$/);
+  assert.deepEqual(JSON.parse(run(f, ['--json']).stdout).readyRows, { ready: 0, ids: [] });
+});
+
+test('the wrapper: a harness claim stops over the week\'s harness budget from the last 7 daily notes; --owner skips it; an older note does not count', () => {
+  const f = fixture();
+  const dir = notesDir(path.join(f.home, '.agents', 'harness'), f);
+  const note = (harnessUsd, spendUsd) => ({ flags: [], harness: { share: null, usd: harnessUsd, hours: null, opened: null, closed: null }, spend: { usd: spendUsd, perUnit: null, meters: {} } });
+  writeNote(dir, dayOf(18 + SWEEP_DAYS - 7), note(100, 100));
+  writeNote(dir, TODAY, note(0, 50));
+  assert.equal(run(f, ['--claim', 'harness/x']).stdout, 'harness-due: nothing due\n', 'the note 7 days back is out of the week');
+  const hu = Math.min(100, Math.round(HARNESS_SHARE_MAX * 100) + 5);
+  writeNote(dir, dayOf(18 + SWEEP_DAYS - 3), note(hu, 50));
+  const over = run(f, ['--claim', 'harness/x']);
+  if (hu / 100 > HARNESS_SHARE_MAX) {
+    assert.equal(over.status, 1, over.stdout + over.stderr);
+    assert.equal(over.stdout, `BUDGET harness/x — harness spend ${pct(hu / 100)} of the week's spend, over ${pct(HARNESS_SHARE_MAX)}\n`);
+    assert.equal(JSON.parse(run(f, ['--claim', 'harness/x', '--json']).stdout).due[0].kind, 'budget');
+  } else {
+    // the binding's own behaviour: a cap of 100% or more is never passed
+    assert.equal(over.status, 0, over.stdout + over.stderr);
+  }
+  const owner = run(f, ['--claim', 'harness/x', '--owner']);
+  assert.equal(owner.status, 0, owner.stdout + owner.stderr);
+  assert.equal(owner.stdout, 'harness-due: nothing due\n');
+  assert.equal(run(f, ['--claim', ROW(1, 8)]).stdout, 'harness-due: nothing due\n', 'a product claim is never budgeted');
+});
+
+test('the wrapper: an unknown share never stops a claim and --json carries budget null; a measured one is in --json', () => {
+  const f = fixture();
+  const dir = notesDir(path.join(f.home, '.agents', 'harness'), f);
+  const note = (harnessUsd, spendUsd, share = null) => ({ flags: [], harness: { share, usd: harnessUsd, hours: null, opened: null, closed: null }, spend: { usd: spendUsd, perUnit: null, meters: {} } });
+  assert.equal(JSON.parse(run(f, ['--json']).stdout).budget, null, 'no daily note');
+  // the hours never stand in for the dollars
+  writeNote(dir, TODAY, note(null, null, 0.8));
+  const hours = run(f, ['--claim', 'harness/x']);
+  assert.equal(hours.status, 0, hours.stdout + hours.stderr);
+  assert.equal(hours.stdout, 'harness-due: nothing due\n');
+  assert.equal(JSON.parse(run(f, ['--claim', 'harness/x', '--json']).stdout).budget, null);
+  // a $100 harness day with no total beside a 0/100 day: unknown, not 0%
+  writeNote(dir, TODAY, note(100, null));
+  writeNote(dir, dayOf(18 + SWEEP_DAYS - 1), note(0, 100));
+  const partial = run(f, ['--claim', 'harness/x']);
+  assert.equal(partial.status, 0, partial.stdout + partial.stderr);
+  assert.equal(JSON.parse(run(f, ['--json']).stdout).budget, null);
+  writeNote(dir, TODAY, note(20, 100));
+  assert.deepEqual(JSON.parse(run(f, ['--json']).stdout).budget, { share: 0.1, harness: 20, spend: 200, notes: 2 });
 });
 
 test('the wrapper exits 2 with a usage line on a bad flag and outside a repository', () => {

@@ -1,8 +1,8 @@
 // harness-bootstrap codex-run core (generated YYYY-MM-DD). Pure core of scripts/codex-run.mjs.
-// [M] mechanism (ships as-is): everything below except the model catalog and RECORDS. [B] binding:
-// the CATALOG block, re-derived from the models this machine's codex CLI offers, and RECORDS, the
-// harness's own record files; the route table rows (ROUTES) are a starting point to tune per
-// project, the clamp and exit codes are not.
+// [M] mechanism (ships as-is): everything below except CATALOG, RECORDS and CODEX_CANDIDATES. [B]
+// binding: those three come from .agents/harness.json through ./bindings.mjs, the template default
+// standing when unbound; the route table rows (ROUTES) are a starting point to tune per project, the
+// clamp and exit codes are not.
 /**
  * The per-task route table, the clamp a router's answer passes through, the `--json` event
  * parser, the run verdict and the budget guard. No I/O here, so `codex-run-core.test.mjs`
@@ -13,15 +13,16 @@
  * keep, only ran at `high` when the calling skill remembered to ask. Model and effort follow
  * the task, so the wrapper decides, not the caller's memory.
  */
+import { b } from './bindings.mjs';
 
 // [B] Model catalog -- re-derive from the models this machine's codex CLI offers.
 // Validated against codex-cli 0.163.
-export const CATALOG = {
+export const CATALOG = b('codex-run-core', 'CATALOG', {
   default: 'gpt-6.1-sol', // most kinds
   frontier: 'gpt-6-astra', // the frontier adversarial pass only
   router: 'gpt-6-luna', // the cheap router for `auto`
   previous: 'gpt-6-sol', // allowed explicit override
-};
+});
 export const MODELS = Object.values(CATALOG);
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
@@ -30,7 +31,7 @@ const DEFAULT_MODEL = CATALOG.default;
 // [B] The records the harness writes while a unit runs (its state file and its step ledger), as
 // run-gates.sh's RECORDS names them: keep the two equal. A tree that moved only in these paths
 // during a review did not move under the reviewer, so the row still counts at landing.
-export const RECORDS = /(^|\/)[^/]+\.(state\.md|steps\.jsonl)$/;
+export const RECORDS = b('codex-run-core', 'RECORDS', /(^|\/)[^/]+\.(state\.md|steps\.jsonl)$/);
 
 /**
  * Whether a landing row's tree moved under the reviewer: `changed` lists the paths that differ
@@ -45,7 +46,7 @@ export function movedBeyondRecords(changed, records = RECORDS) {
 // [B] Where the codex CLI's installer puts it, relative to the home directory, tried in order
 // before `codex` on PATH: a terminal can put its own `codex` shim first on PATH, and the shim
 // adds flags and a hook-trust warning to every run. CODEX_BIN overrides both.
-export const CODEX_CANDIDATES = ['.local/bin/codex'];
+export const CODEX_CANDIDATES = b('codex-run-core', 'CODEX_CANDIDATES', ['.local/bin/codex']);
 
 /**
  * The codex binary a run spawns: a non-empty `env.CODEX_BIN`, else the first
@@ -566,9 +567,17 @@ export function runUsage(mode, usage) {
 }
 
 /**
- * Budget guard: the owner's `CODEX_RUN` switch first; then, past `threshold` percent of
- * the window, non-essential kinds are reserved (exit 4) so the quota is kept for the
- * review and adversarial passes. A reading from a window that has since reset does not count.
+ * Past this percent of the weekly window every kind switches family, the essential ones included
+ * (DEC-35): the wrapper hands the run to claude-run where the host has it, else to the Claude
+ * fallback, and never calls Codex. Not a binding.
+ */
+export const SWITCH_PERCENT = 90;
+
+/**
+ * Budget guard: the owner's `CODEX_RUN` switch first; then, past SWITCH_PERCENT, every kind
+ * switches family (`switch: true`); then, past `threshold` percent of the window, non-essential
+ * kinds are reserved (exit 4) so the quota is kept for the review and adversarial passes. A
+ * reading from a window that has since reset does not count.
  */
 export function budgetDecision(
   route,
@@ -580,6 +589,8 @@ export function budgetDecision(
     return { run: false, reason: `CODEX_RUN=essential — ${route.kind} goes to Claude` };
   if (!limits || typeof limits.usedPercent !== 'number') return { run: true };
   if (limits.resetsAt && limits.resetsAt <= now) return { run: true };
+  if (limits.usedPercent > SWITCH_PERCENT)
+    return { run: false, switch: true, reason: `weekly ${limits.usedPercent}% > ${SWITCH_PERCENT}%` };
   if (route.essential || limits.usedPercent < threshold) return { run: true };
   return {
     run: false,
@@ -607,6 +618,52 @@ export async function planRun(a, limitsBefore, router) {
     route = resolveRoute(a.kind, { ...opts, routed: routed ?? undefined });
   }
   return { route, budget, routerReason: routed?.reason ?? '' };
+}
+
+/**
+ * Each codex-run flag (by name, without `--`) -> its claude-run flag, for a run the budget switches
+ * to claude-run. '' : the flag steers only Codex (its budget guard, router or clamp), so nothing is
+ * carried. null : claude-run has no form for it, so the run cannot switch there.
+ */
+export const CLAUDE_ARGS = {
+  prompt: '--prompt',
+  out: '--out',
+  cwd: '--cwd',
+  base: '--base',
+  'timeout-min': '--timeout-min',
+  critical: '--critical',
+  'dry-run': '--dry-run',
+  effort: '--effort', // high and xhigh only: claude-run's EFFORTS
+  model: null, // a Codex model name
+  'rules-for': null,
+  image: null,
+  network: null,
+  route: '',
+  threshold: '',
+  'allow-ultra': '',
+  'allow-max': '',
+  'allow-frontier': '',
+};
+const CLAUDE_EFFORTS = ['high', 'xhigh'];
+
+/**
+ * claude-run's argv for a parsed codex-run run (parseArgs), or { missing: '<flag>' } for the first
+ * flag it got that claude-run has no form for. The timeout always goes along; the threshold never.
+ */
+export function claudeArgs(a) {
+  const given = [];
+  for (const name of ['prompt', 'out', 'cwd', 'base', 'model', 'effort']) if (a[name] !== undefined && a[name] !== null) given.push([name, a[name]]);
+  if (a.rulesFor?.length) given.push(['rules-for', a.rulesFor]);
+  if (a.images?.length) given.push(['image', a.images]);
+  for (const flag of a.flags ?? []) given.push([flag, true]);
+  if (Number.isFinite(a.timeoutMin)) given.push(['timeout-min', a.timeoutMin]);
+  const argv = [a.kind];
+  for (const [name, value] of given) {
+    const to = CLAUDE_ARGS[name];
+    if (to === null || to === undefined || (name === 'effort' && !CLAUDE_EFFORTS.includes(value))) return { missing: name };
+    if (to) argv.push(...(value === true ? [to] : [to, String(value)]));
+  }
+  return argv;
 }
 
 /**

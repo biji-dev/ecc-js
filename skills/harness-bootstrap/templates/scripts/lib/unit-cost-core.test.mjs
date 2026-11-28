@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import {
   CACHE_TTL_MIN,
   CACHE_WRITE_1H,
@@ -43,7 +44,7 @@ import {
   transcriptTimes,
   unionMs,
 } from './unit-cost-core.mjs';
-import { codexProjectSessions, codexSessionFiles, codexSessionsDir, fileLines } from './run-sources.mjs';
+import { codexProjectSessions, codexSessionFiles, codexSessionsDir, fileLines, firstCwd, rolloutFiles } from './run-sources.mjs';
 
 const RUNNER = fileURLToPath(new URL('../unit-cost.mjs', import.meta.url));
 const M = 1_000_000;
@@ -273,6 +274,14 @@ test('summarizeLedger keeps reserved and unavailable rows out of runs and counts
   assert.equal(s.ms, 3000);
   assert.deepEqual(s.byKind, { review: 3 });
   assert.equal(summarizeLedger([run()]).notRun, 0);
+});
+
+test('summarizeLedger counts a switched row (the kind went to the other family) as notRun, not a Codex run', () => {
+  const switched = { at: '2026-11-26T00:00:00Z', kind: 'review', outcome: 'switched', reason: 'weekly 134% > 90%' };
+  const s = summarizeLedger([switched]);
+  assert.deepEqual([s.runs, s.notRun, s.uncounted], [0, 1, 0]);
+  assert.deepEqual(s.byKind, {});
+  assert.deepEqual([summarizeLedger([run(), switched]).runs, summarizeLedger([run(), switched]).notRun], [1, 1]);
 });
 
 test('summarizeLedger does not count a delta across a reset (different resetsAt) or a negative delta', () => {
@@ -1467,4 +1476,62 @@ test('a Codex thread archived to $CODEX_HOME/archived_sessions is still found, w
   const dir = codexSessionsDir({ CODEX_HOME: home });
   assert.deepEqual(codexSessionFiles(dir, 'th-30').map((f) => f.meta.id), ['th-30', 'th-31']);
   assert.deepEqual(codexProjectSessions(dir, ['/r/app']).map((f) => f.meta.id).sort(), ['th-30', 'th-31']);
+});
+
+test('compressed rollouts (.jsonl.zst) are read like plain ones, and a rollout kept in both forms counts once, the plain one', () => {
+  const home = tmpDir('unit-cost-codex-zst-');
+  const day = path.join(home, 'sessions', '2026', '10', '24');
+  fs.mkdirSync(day, { recursive: true });
+  const text = (lines) => `${lines.join('\n')}\n`;
+  const thread = (id, min, cwd) => [cxMeta(min, { id, session_id: id, cwd }), cxEvent(min, 'task_started'), cxTokens(min + 1, 100, 10)];
+  fs.writeFileSync(path.join(day, 'rollout-2026-10-24T08-00-00-th-40.jsonl'), text(thread('th-40', 0, '/r/app')));
+  const zst = path.join(day, 'rollout-2026-10-24T08-10-00-th-41.jsonl.zst');
+  fs.writeFileSync(zst, zlib.zstdCompressSync(text(thread('th-41', 10, '/r/app/src'))));
+  const pair = text(thread('th-42', 20, '/r/app'));
+  fs.writeFileSync(path.join(day, 'rollout-2026-10-24T08-20-00-th-42.jsonl'), pair);
+  fs.writeFileSync(path.join(day, 'rollout-2026-10-24T08-20-00-th-42.jsonl.zst'), zlib.zstdCompressSync(pair));
+  const dir = codexSessionsDir({ CODEX_HOME: home });
+  assert.deepEqual(
+    rolloutFiles(dir).map((f) => path.basename(f)),
+    ['rollout-2026-10-24T08-00-00-th-40.jsonl', 'rollout-2026-10-24T08-10-00-th-41.jsonl.zst', 'rollout-2026-10-24T08-20-00-th-42.jsonl'],
+  );
+  assert.deepEqual(
+    codexSessionFiles(dir, 'th-41').map((f) => [f.file, f.meta.id]),
+    [[zst, 'th-41']],
+  );
+  assert.deepEqual(
+    codexProjectSessions(dir, ['/r/app']).map((f) => [f.meta.id, f.meta.cwd]),
+    [
+      ['th-40', '/r/app'],
+      ['th-41', '/r/app/src'],
+      ['th-42', '/r/app'],
+    ],
+  );
+  assert.equal(firstCwd(zst), '/r/app/src');
+  // the same text, plain and compressed: the same lines, an empty line and a last line without a newline kept
+  const body = 'alpha\n\nbeta ünï\ngamma';
+  const plainFile = path.join(day, 'lines.jsonl');
+  const zstFile = path.join(day, 'lines.jsonl.zst');
+  fs.writeFileSync(plainFile, body);
+  fs.writeFileSync(zstFile, zlib.zstdCompressSync(body));
+  assert.deepEqual([...fileLines(zstFile, 4)], [...fileLines(plainFile, 4)]);
+  assert.deepEqual([...fileLines(zstFile)], ['alpha', '', 'beta ünï', 'gamma']);
+});
+
+test('a corrupt .jsonl.zst yields no line and no session, and never throws', () => {
+  const home = tmpDir('unit-cost-codex-zst-');
+  const day = path.join(home, 'sessions', '2026', '10', '24');
+  fs.mkdirSync(day, { recursive: true });
+  const junk = path.join(day, 'rollout-2026-10-24T08-00-00-th-50.jsonl.zst');
+  fs.writeFileSync(junk, Buffer.from('these bytes are no zstd frame\n{"cwd":"/r/app"}\n'));
+  const whole = zlib.zstdCompressSync(`${cxMeta(0, { id: 'th-51', session_id: 'th-51' })}\n`.repeat(50));
+  const cut = path.join(day, 'rollout-2026-10-24T08-05-00-th-51.jsonl.zst');
+  fs.writeFileSync(cut, whole.subarray(0, Math.floor(whole.length / 2)));
+  for (const f of [junk, cut]) {
+    assert.deepEqual([...fileLines(f)], []);
+    assert.equal(firstCwd(f), null);
+  }
+  const dir = codexSessionsDir({ CODEX_HOME: home });
+  assert.deepEqual(codexSessionFiles(dir, 'th-50'), []);
+  assert.deepEqual(codexProjectSessions(dir, ['/r/app']), []);
 });

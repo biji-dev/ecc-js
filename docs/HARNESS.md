@@ -212,7 +212,8 @@ and keeps the code once per host ([§4](#4-architecture)):
   its bindings only, and a code fix goes upstream with no approval ([§14](#the-learning-loop)).
 - **No dependency on ECC's plugin hooks**, so a plugin hook change cannot silently remove a
   guard. *Now:* kept. The hooks are wired into user settings, not shipped as plugin hooks; the
-  git stubs need no plugin; and a hooks-intact check runs at every landing.
+  git stubs need no plugin; and a hooks-intact check runs in `harness doctor`, at session start and
+  in `harness guard check`. It does not run at every landing yet (§19).
 
 A release passes this repository's tests, the guard matrix and a golden replay, then reaches the
 hosts one a day; a repository may pin a version in its bindings ([§16](#16-distribution-and-rollout)).
@@ -509,8 +510,8 @@ since two files governing the same steps is the drift the rules warn about.
 
 **The upgrade cadence.** Up to v13 an install upgraded only between units, when a defect in its
 version cost product work or the owner asked, and a version with an owner card was piloted on two
-installs first. Since v14 a release reaches a host, one host a day, and a repository that pins
-`runtime` in its bindings keeps its version until it moves the pin.
+installs first. Since v14 a release reaches a host, one host a day. The bindings accept a `runtime`
+pin, but v14 does not read it yet: every repository runs its host's `current` (§19).
 
 **The kickoff.** A migration starts from a prompt in a fresh session, between units, in this form:
 
@@ -1608,11 +1609,14 @@ the command guard itself reads no push. **Why it shrank:**
 the template guard had reached 2,256 lines and the installs' copies 31.5k; in 131,525 commands it
 made 5 real catches and 63 useful habit corrections, and `credential-read` made 97 refusals, none of
 them a real secret read (measured, 2026-11-25). v14 removed the 829-line parser, `credential-read`
-(the sandbox's `denyRead` covers secrets where it is tested), the push rules (`push-deploys`, the
+(with no replacement: no sandbox `denyRead` and no deny rules, since the agents' hosts are dev
+environments whose credentials are for testing; the owner's decision, 2026-11-28), the push rules (`push-deploys`, the
 force-push and delete rules, `merge-ff-mainline`; the git hooks now refuse each, since they see
 the real target), the fail-closed machinery and every install's
-own guard code. Its limits are tests in this repository: the size and time budget, a template lint
-that fails an install that edits guard code, and a real transcript command behind each new rule.
+own guard code. Its limits are tests in this repository: the size and time budget, and a real
+transcript command behind each new rule. Edited guard code is caught by content, not by a lint:
+`harness doctor` re-hashes the runtime, and `harness migrate --check` fails on a harness copy left in
+a repository.
 `harness guard matrix` runs `runtime/guard/matrix.json` with the default bindings, 76 rows: 26 command
 rows (3 of them asks), 2 edit rows, 22 git rows (5 of them allowed) and 26 known limits, each with its backstop in
 `runtime/guard/known-limits.md`. `harness guard audit`, which the `guard-audit` skill runs, checks
@@ -1896,8 +1900,10 @@ machine's plugin was at js.12.
 
 Claude Code's plugin, Codex's plugin and the ZCode copies have been at `2.2.3-js.18`, equal to main, since
 2026-11-28, and so are both remote machines' plugins. All three machines run the runtime `14-5f3ab778`
-(`harness doctor` OK; Codex asks once per machine to trust the new user hooks), with the daily review
-scheduled at 06:00 on each and the weekly one on the Mac. The weekly job ran for weeks W44 to W46 with
+(`harness doctor` OK; the owner trusted Codex's new user hooks on each, though doctor still reports
+that trust as unknown), with the daily review scheduled at 06:00 on each and the weekly one on the Mac.
+Until two gaps are fixed (§19), the daily review skips a repository with no home recorded, and the
+weekly one reads only the Mac. The weekly job ran for weeks W44 to W46 with
 no failed exports (W46 exported all 12 installs); v14 retires it. No install has migrated yet: each
 runs `harness migrate` from its own prompt, between units.
 
@@ -2276,6 +2282,27 @@ Both versions are shown here rather than one being picked.
   gates, `RE-REVIEW` from the base, the transcript watchdog and `worktree-add.mjs`; from v14, the runtime on each
   host, `harness migrate` on a real install, the daily note's alarms, `harness check`, the generic guard and the
   `pre-push` stub.
+- **Found after the v14 release, by a check of the plan against the code (2026-11-28), for the next round:**
+  - The daily review skips every registered repository with no `home`. The install kept existing entries with
+    none, and the register step of `harness migrate` leaves an existing entry as it is
+    (`runtime/install/registry.mjs:131`, `runtime/review/daily.mjs:172`). Until it is fixed, running
+    `harness install --host <name>` after a host's migrations sets each home. The first daily run then backfills
+    14 days.
+  - The weekly review builds its host list from this host's `repos.json`, which drops entries homed elsewhere. It
+    also reaches a host by its bare name over ssh (`runtime/review/week.mjs:151`), so it reads one host.
+  - The no-product-claim alarm never fires. `harness due --json` prints `readyRows` as `{ready, ids}`, while the
+    daily review takes only an integer (`runtime/commands/review.mjs:135`).
+  - Not built:
+    - a hooks-intact check at each landing;
+    - the quality brake against v12 (no baseline and no stop);
+    - honouring the `runtime` pin;
+    - product rows for the slowest test files (migrate only prints the times);
+    - `harness check` on a schedule and across hosts;
+    - pre-created worktrees, which `reference/runner.md:339` says the runtime makes.
+  - `.agents/harness.json` is always owner-guarded (`templates/scripts/lib/review-gate-core.mjs:112`). A bindings
+    change therefore takes the owner key, where the plan had it land on the matrix and replay alone.
+  - The rehearsed bindings files run 323 to 740 lines against a budget of 150, which is now a warning.
+  - `harness doctor` reports `codex-hook-trust` as unknown even after the owner trusts the hooks.
 - **`RECORDS` out of the gate cache key is wrong if a gate reads a state or steps file.** The template's gates
   do not; the v13 upgrade greps each install's gates before binding it.
 - **The watchdog reads Claude Code's transcript layout.** A change to that layout makes it fail soft, to

@@ -669,6 +669,18 @@ test('strictB refuses nothing in any [B] region the runtime ships (runtime/ and 
   assert.ok(entries >= 110, `only ${entries} entries read`);
 });
 
+// DEC-93: the vm timeout is wall-clock. On a loaded server host 100 ms fired on plain strings, so one run
+// refused a value another read, and migrate blocked on a different name each run. The grammar admits no loop.
+test('DEC-93: strictB evaluates under a backstop a loaded host cannot reach, and a plain value reads', async () => {
+  const { findRegions } = await load('extract.mjs');
+  const { EVAL_MS, strictB } = await import(pathToFileURL(path.join(SKILL, 'runtime', 'replay', 'strict-b.mjs')).href);
+  assert.ok(EVAL_MS >= 5000, `EVAL_MS ${EVAL_MS}: a host stall must not refuse a literal`);
+  const big = `[${Array.from({ length: 20000 }, (_, i) => `'p${i}'`).join(', ')}]`;
+  const text = `// ---- [B] project bindings\nexport const FOLLOW_UPS = 'docs/follow-ups.md';\nexport const BIG = ${big};\n// ---- end [B]\n`;
+  const read = strictB(text, findRegions(text, 'js'));
+  assert.deepStrictEqual(read.map((e) => [e.name, e.ok, e.why || null]), [['FOLLOW_UPS', true, null], ['BIG', true, null]]);
+});
+
 test('history.json is current: a rebuild from its builtFrom gives the same bytes, and builtFrom is in HEAD', async () => {
   const builtFrom = builtFromHere();
   if (!builtFrom) return;

@@ -75,8 +75,9 @@
  *   A4. Evaluation reads the value only. An accepted declaration's value is the result of evaluating the
  *       exact source text of its Value (for W1, of the fallback Value) as `'use strict'; (<text>\n)` in the
  *       one fresh vm context of this strictB call (no code from strings), whose globals are the earlier ok
- *       values by name and `b` = `(m, n, d) => d` made inside the context; 100 ms each as a backstop. One
- *       that throws (a spread of an earlier value that is not iterable) is refused `throws or times out`.
+ *       values by name and `b` = `(m, n, d) => d` made inside the context; EVAL_MS (10 s) each as a
+ *       backstop, wall-clock, so a loaded host never refuses a plain value (nothing the grammar admits
+ *       loops; DEC-93: 100 ms fired on plain strings on a loaded server host). One that throws (a spread of an earlier value that is not iterable) is refused `throws or times out`.
  *       Then the value must be plain data, recursively:
  *         - a string, number, boolean, null, undefined or bigint; or
  *         - a RegExp (util.types.isRegExp), not a Proxy, whose prototype is the context's RegExp.prototype,
@@ -109,7 +110,7 @@ import vm from 'node:vm';
 const NOT_READ = /[\r\u2028\u2029]|<!--|-->/g;
 const NOT_READ_WHY = { '\r': 'lone CR', '\u2028': 'line separator', '\u2029': 'paragraph separator', '<!--': 'HTML-like comment', '-->': 'HTML-like comment' };
 const INDEX = /^(?:0|[1-9][0-9]*)$/;
-const EVAL_MS = 100;
+export const EVAL_MS = 10000;
 
 // A2: the lexer's character classes and token shapes
 const isLT = (c) => c === '\n' || c === '\r' || c === '\u2028' || c === '\u2029';

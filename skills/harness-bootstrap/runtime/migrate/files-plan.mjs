@@ -12,6 +12,7 @@ import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSy
 import { homedir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { oneLine } from './bindings-plan.mjs';
+import { holder } from './held.mjs';
 import { grantOf, grantsPresentIn, normalizeGrant } from './history.mjs';
 import { parseArgs as countedArgs } from '../../templates/scripts/lib/run-counted-core.mjs';
 
@@ -2106,9 +2107,10 @@ export function planFiles({
   }
   const providedSet = new Set(provided);
   // O (DEC-84): a harness self-test is a listed test with a template the runtime holds; a reviewed one, or
-  // one with no such template, tests the project's own kept code and stays a product test
-  const heldTemplate = (e) => typeof e.template === 'string' && e.kind !== 'reviewed'
-    && (!runtimeDir || (lstatOf(join(runtimeDir, ...e.template.split('/')))?.isFile() ?? false));
+  // one with no such template, tests the project's own kept code and stays a product test. The install leaves
+  // the test files out (C1): the runtime's template-tests.json names them (held.mjs)
+  const holds = runtimeDir ? holder(runtimeDir) : null;
+  const heldTemplate = (e) => typeof e.template === 'string' && e.kind !== 'reviewed' && (!holds || holds(e.template));
   const testsOf = (list) => sortPaths([...new Set(list.map((e) => safeRel(e.path)).filter((p) => p !== null && TEST_FILE.test(p)))]);
   const listedTests = testsOf(entries.filter((e) => e && typeof e.path === 'string'));
   const heldTests = testsOf(entries.filter((e) => e && typeof e.path === 'string' && heldTemplate(e)));

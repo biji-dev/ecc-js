@@ -954,6 +954,8 @@ worktree takes the migration when it merges <mainline>`.
   not. With every registered gate dropped by T7: `MIGRATE gates FAIL none left: …`.
 - **Self-tests (T7).** A harness self-test is a test the manifest lists whose template
   the runtime holds and that is not `reviewed`, or a listed test deleted with its copy.
+  The install copies no test file, so the runtime holds a test template when its
+  `runtime/migrate/template-tests.json` names it.
   A gate whose whole command is `node --test` over self-tests only, alone or after
   `node scripts/run-counted.mjs --kind node --min <n> --`, is dropped: `MIGRATE gates
   DROP <name> (harness self-test, T7): <k> test files, <N> tests` (`tests not counted`

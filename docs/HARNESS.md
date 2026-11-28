@@ -457,7 +457,7 @@ v14 an upgrade is a host update plus one migration per repository, with no owner
    each value it carries into `.agents/harness.json`, the copies it deletes, each project hook that
    moves to `<name>.local`, each permission grant it rewrites, each gate rewritten to `harness run
    <x>` (an env prefix kept), each gate that runs only the harness's self-tests (the listed tests
-   whose template the runtime holds), dropped (`MIGRATE gates DROP <name> (harness self-test, T7)`),
+   whose template the runtime holds, by its list of test templates), dropped (`MIGRATE gates DROP <name> (harness self-test, T7)`),
    each test of a deleted copy, deleted with it (`MIGRATE files DELETE <f> (tests a deleted copy
    <p>)`), and the registration (`MIGRATE register OK|ADD|SKIP`). It ends `MIGRATE READY` or
    `MIGRATE BLOCKED <reason>`, and every block names its fix: a gate that mixes self-tests with

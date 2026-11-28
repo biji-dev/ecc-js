@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { ALIASES, bindingErrors, bindingFrom, revive, sizeWarnings, validateBindings } from '../lib/bindings.mjs';
 import { countName, extractBindings, kindOf, maskedSha, nextSignificant } from './extract.mjs';
+import { holder } from './held.mjs';
 import { lookup, matchMasked } from './history.mjs';
 import { fileEntries, moduleOf } from './manifest.mjs';
 
@@ -404,6 +405,7 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
   const templateOf = new Map(); // module -> the template its runtime default is read from
   const observations = []; // one per value read: {module, name, value, path, line?, field?, cls, reason?, note?}
   const runtimeCache = new Map();
+  const holds = holder(runtimeDir); // a test template the install left out is held too (C1)
   const runtimeOf = (template, kind, module) => {
     if (!runtimeCache.has(template)) {
       const text = readText(join(runtimeDir, template));
@@ -460,7 +462,7 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     const isTest = /\.test\./.test(template.split('/').pop()); // build-history skips them: [B] there is prose
     if (!kind || isTest || (!knownPath && !text.includes('[B]'))) {
       // json, md, a test, or a script whose template never held [B]: nothing to carry; an edit is lost on delete
-      if (kind && !existsSync(join(runtimeDir, template))) out.retired.push({ path, template, values: {} });
+      if (kind && !holds(template)) out.retired.push({ path, template, values: {} });
       else if (editedCopy(entry, text, isTest)) out.edited.push({ path, template });
       continue;
     }

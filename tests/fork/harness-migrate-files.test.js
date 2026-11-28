@@ -1013,6 +1013,60 @@ test('planFiles O (DEC-84): a self-test is a listed test with a template the run
   assert.match(glob.blocked[0], /^gate glob runs harness self-tests and test files the manifest does not list through one glob scripts\/lib\/\*\.test\.mjs \(.*scripts\/lib\/project\.test\.mjs.*\): move those to a product gate/);
 });
 
+test('O on an installed runtime: the install copies no test file, and template-tests.json names each one held', async () => {
+  const { planFiles, planGates } = await load('files-plan.mjs');
+  const { planBindings } = await load('bindings-plan.mjs');
+  const { holder, templateTests } = await load('held.mjs');
+  const copy = await import(pathToFileURL(path.join(ROOT, 'skills', 'harness-bootstrap', 'runtime', 'install', 'copy.mjs')).href);
+  const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
+  // the list is the skill's templates/ test files in byte order, and the install copies none of them
+  const want = [];
+  const walk = (abs, rel) => {
+    for (const d of fs.readdirSync(abs, { withFileTypes: true })) {
+      const r = `${rel}/${d.name}`;
+      if (d.isDirectory()) walk(path.join(abs, d.name), r);
+      else if (d.name.includes('.test.')) want.push(r);
+    }
+  };
+  walk(path.join(SKILL, 'templates'), 'templates');
+  want.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  assert.ok(want.includes('templates/scripts/lib/admission-core.test.mjs'));
+  assert.deepStrictEqual([...templateTests(SKILL)], want, 'runtime/migrate/template-tests.json must list the skill\'s templates/ test files');
+  const listed = new Set(copy.listRuntimeFiles(SKILL));
+  assert.ok(listed.has('runtime/migrate/template-tests.json'));
+  for (const t of want) assert.ok(!listed.has(t), `the install copies ${t}`);
+
+  const home = tmpDir('held-home');
+  const { dir } = copy.copyRuntime({ skillDir: SKILL, agentsDir: path.join(ROOT, 'agents'), harnessHome: home, now: new Date('2026-11-28T00:00:00Z') });
+  assert.strictEqual(fs.existsSync(path.join(dir, 'templates', 'scripts', 'lib', 'admission-core.test.mjs')), false);
+  const holds = holder(dir);
+  assert.deepStrictEqual(
+    ['templates/scripts/lib/admission-core.test.mjs', 'templates/scripts/lib/admission-core.mjs', 'templates/scripts/lib/qzx-retired.test.mjs', 'templates/scripts/lib/qzx-retired.mjs'].map(holds),
+    [true, true, false, false],
+  );
+
+  const top = tmpDir('held-top');
+  git(top, ['init', '-q', '-b', 'main']);
+  const manifest = {
+    schema: 1,
+    skillVersion: 13,
+    entries: [
+      { path: 'scripts/lib/admission-core.test.mjs', kind: 'generated', template: 'templates/scripts/lib/admission-core.test.mjs' },
+      { path: 'scripts/lib/retired.test.mjs', kind: 'generated', template: 'templates/scripts/lib/qzx-retired.test.mjs' },
+    ],
+  };
+  put(top, '.agents/harness-manifest.json', manifest);
+  for (const p of ['scripts/lib/admission-core.test.mjs', 'scripts/lib/retired.test.mjs']) put(top, p, lines("import { test } from 'node:test';"));
+  git(top, ['add', '-A']);
+  const plan = planFiles({ top, manifest, history: null, runtimeDir: dir });
+  assert.deepStrictEqual(plan.selfTests, ['scripts/lib/admission-core.test.mjs']);
+  const g = planGates([{ name: 'self', mode: 'full', cmd: 'node --test scripts/lib/admission-core.test.mjs' }], plan.provided, dir, top, plan.selfTests, plan.deletedTests.map((d) => d.path));
+  assert.deepStrictEqual([g.drops, g.blocked, g.fails], [[{ gate: 'self', part: null, files: 1, tests: null }], [], []]);
+  // the bindings plan calls the held test file kept by the runtime, the other one retired
+  const b = planBindings({ top, manifest, history: null, runtimeDir: dir, host: 'mac', project: 'shop' });
+  assert.deepStrictEqual(b.retired.map((r) => r.path), ['scripts/lib/retired.test.mjs']);
+});
+
 test('planFiles K, S (DEC-85): a relative path is read against its file; a reviewed kept file is read; an import names the fix for a CLI or a library', async () => {
   const { planFiles } = await load('files-plan.mjs');
   const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');

@@ -24,6 +24,7 @@ import {
   carryTarget, commonHooksDir, gitRunHooksDir, guardCallLines, huskyRunsStub, hooksPathKind, HUSKY_DIR, isGuardCopy, isHarnessHookCommand,
   LOCAL_STUBS, mainHooksPath, MANIFEST_PATH, pathRefs, runnableHooks, SETTINGS_FILES, shownPath, UPSTREAM_NOTES,
 } from './files-plan.mjs';
+import { templateTests } from './held.mjs';
 import { loadHistory } from './history.mjs';
 
 export const HARNESS_JSON = '.agents/harness.json';
@@ -514,6 +515,7 @@ function templatePaths(dir) {
 function gonePaths(top, runtimeDir) {
   const keys = new Set(Object.keys(loadHistory().templates || {}));
   if (runtimeDir) for (const k of templatePaths(join(runtimeDir, 'templates'))) keys.add(k);
+  for (const k of templateTests(runtimeDir)) keys.add(k); // the install leaves the test files out (C1)
   const out = new Set();
   for (const k of keys) {
     const rel = k.replace(/^templates\//, '');

@@ -465,7 +465,8 @@ v14 an upgrade is a host update plus one migration per repository, with no owner
    that imports a deleted copy or runs or reads one by path, a runner gate outside its block, a
    `core.hooksPath` other than `.githooks` or husky's `.husky/_`. A gate the runtime would fail on
    every run (a run-counted call its option parser refuses, a word naming a deleted test or an
-   emptied directory) is `MIGRATE gates FAIL`, and a plan with no gate left is never READY.
+   emptied directory) is `MIGRATE gates FAIL`, and an install whose runner registered gates is
+   never READY with none carried or with every one dropped as a self-test.
    It reads each old `[B]` region as text, never running the install's code: a value is carried
    only when `runtime/replay/strict-b.mjs` reads it as a literal and the token rule finds its name
    no more often than the template does. A refused value that v14 reads blocks, `MIGRATE BLOCKED bind

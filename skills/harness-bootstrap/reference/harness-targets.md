@@ -220,10 +220,12 @@ call it; never maintain the same sequence in three skill files.
   `NODE_*` unset (the shim moves each to `HARNESS_CALLER_NODE_*`; only `harness run`,
   `harness gates` and `harness tests time` give them back, to the product code they
   start, and a harness check never does); a
-  `git config` write of `core.hooksPath` (setting it to the project's `[B]`
+  `git config` write of `core.hooksPath` (setting it to husky's relative `[B]`
   `HOOKS_DIR`, to the main checkout's `<top>/<HOOKS_DIR>`, to
-  `"$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/<HOOKS_DIR>"`, or in the main checkout to
-  `"$(git rev-parse --show-toplevel)/<HOOKS_DIR>"` stays allowed), a force-push or delete of the mainline,
+  `"$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/<HOOKS_DIR>"` where the common git dir is a
+  `.git`, or in the main checkout to `"$(git rev-parse --show-toplevel)/<HOOKS_DIR>"` stays allowed; in a
+  linked worktree of a repository whose git dir is kept outside the main checkout every form is refused,
+  and the refusal says to set it in the main checkout), a force-push or delete of the mainline,
   (`landing-override`) a line that sets `HARNESS_LANDING` in any form but the owner
   key, or a git line that names it other than to read it, its refusal naming the
   one-line form,

@@ -300,7 +300,7 @@ a `SKILL.md`: frontmatter must be the first line.
 | `guard-missing`, `guard-snippet-only`, `lock-missing` | install the registry and the git hook; delete the snippet once the hook is tested |
 | `merge-unguarded` | install the same guard as `pre-merge-commit` (`commit-guard.md`) |
 | `ref-unguarded` | install the same guard as `reference-transaction`; with husky, the `prepare` step writes its stub (`commit-guard.md` › Installing) |
-| `hooks-path-relative` | `git config core.hooksPath "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/<path>"` (the main checkout's, from any worktree), and the same line in the setup or `prepare` step; with husky, after `husky` |
+| `hooks-path-relative` | `git config core.hooksPath "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/<path>"` (the main checkout's, from any worktree, where the common git dir is a `.git`; else the main checkout's absolute path), and the same line in the setup or `prepare` step; with husky, after `husky` |
 | `hooks-path-missing` | a moved clone: run the install line again |
 | `id-pattern-truncates`, `id-pattern-invalid` | bind `ID_PATTERN` to the full id shape and run the self-test (`commit-guard.md`); until then the guard refuses the branches that own those rows |
 | `skill-link-drift`, `skill-unlinked` | one real file under `.agents/skills/`, a committed relative symlink under `.claude/skills/` — unless the two copies are deliberate per-agent wrappers over one shared script (`harness-targets.md`); then keep both and say so. A directory becomes the symlink in two commits, the removal and then the link, where a pre-commit tool such as lint-staged stashes the tree; a copy serves where the project refuses committed symlinks |

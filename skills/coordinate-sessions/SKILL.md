@@ -103,7 +103,7 @@ session); work whose design is still open; cloud sessions as workers.
 
   - Every session runs in **one permission mode**, the controller's. Messages between
     sessions in different modes are held for the owner's approval. Never bypass mode:
-    the harness refuses the owner key there.
+    the harness's command guard cannot ask there.
   - `HARNESS_ROLE=executor` makes `run-gates.sh` refuse FULL to the worker, a scoped
     run promoted to FULL included (exit 99, naming the path).
   - The owner may type into any worker. **The owner's word wins**, and the worker
@@ -139,8 +139,8 @@ jumps the queue**. For the head of the queue:
    `cd <worktree> && bash scripts/run-gates.sh`. It sends `FULL PASS` or
    `FULL FAIL <gate> <log>`.
 3. On a pass, the worker runs its own closing checks (in a harness: the runner's 8b,
-   8c, landing check and land commit; under a controller the worker **stops at the
-   land commit**) and sends `LANDABLE <sha> · Landing: <line>`.
+   8c and land commit; under a controller the worker **stops at the land commit**)
+   and sends `LANDABLE <sha>`.
 4. The controller releases the worker's registry row, runs
    `git merge --no-ff <branch>` on the mainline and sends `LANDED <sha>`.
 
@@ -152,13 +152,9 @@ the lockfile, or two worktrees with different installs share a result.
 **After a landing:** `MERGE-MAIN` goes at once only to the next unit in the queue and
 to the units whose write set the landed diff touches. The others merge at their own
 READY. A never-auto product unit merges like any other and reaches the owner on the
-deploy list. Only a diff to `GUARDS` or a harness upgrade needs the owner key: the
-controller runs the merge hook's checks for each first, on a branch that holds the
-mainline tip, asks in one chat line (`2 guard merges ready: <branch>, <branch> —
-merge?`), keeps serving its workers, and on the yes runs each
-`HARNESS_LANDING=owner git merge --no-ff <branch>` itself, one at a time, so each
-dialog appears while the owner is looking (harness-bootstrap › The owner key). It
-never prints a command for the owner to type.
+deploy list; a diff to `GUARDS` or a harness upgrade merges like any other too.
+> Origin, js.19 (owner, 2026-11-28, DEC-105): the landing check and the owner key
+> refused or parked merges that the flow (sync, FULL, fix) already made safe.
 
 ### 4. Conflicts
 

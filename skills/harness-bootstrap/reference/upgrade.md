@@ -355,7 +355,7 @@ entry is stale, and the sheet's list of what the owner reviews again.
 | 11 | 2.2.3-js.14 | the owner is asked last and once: the **owner key** (`commit-guard.md`; the command guard asks for `HARNESS_LANDING=owner git merge --no-ff` and a deploying push, refuses any other form, and adds `unbounded-wait` and `full-verify-executor`); **asks are the run's last action**; **task first** (`harness-due.mjs --claim` prints only `DUE preflight` and `WAIT`, the plain run once at the end of the run, reports only once the product queue is empty; the `HOLD` valve goes); unsure → the grant on reversible C cards; the local dev stack is the agent's; **act, don't warn** (the leftover hook reaps and reports on every Claude Code install, the memory notice goes; admission and a gate timeout in `run-gates.sh`, FULL only by the session; `DISK_MIN_GB` 10); known reds; session-resume on UserPromptSubmit; `.gitattributes` union merges for record docs; cleanup on the owner's word. The rest is in *Upgrading to v11* below |
 | 12 | 2.2.3-js.15 | pay only for the steps that find: a round that fixed only P2s is **`defer`** on cold code and on critical code from round 3 (`gate-design.md` › the fix-round table); Small's lane A carries the **claim checklist** and the claim audit is Full only; the **Opus `code-reviewer`** reads what the second family wrote, a Sonnet one only when the second family is unavailable; lane B's Opus auditor only when a reader sits outside the diff; **known reds in code** (`run-gates.sh` prints `KNOWN`, run-counted prints the failing tests); codex-run's **`refused`** (exit 5, that pass on Opus) and **verdict copies**, the retro's *Yield by step*; session-resume names only this checkout's row, and an executor's run that would be FULL exits 99; the guard trusts a fetch into the mainline on git before 2.50; the own skill **coordinate-sessions**. The rest is in *Upgrading to v12* below |
 | 13 | 2.2.3-js.16 | the owner at deploy, not at every merge: never-auto product code **merges when green** with a `Never-auto:` trailer and reaches the owner on the **deploy list** (`deploy-list.mjs`, `gate-design.md` › The deploy list); the **owner key for `GUARDS` only**, asked in chat first and raised by the session; `NONE` becomes **`RE-REVIEW`** where a critical path was never read; reversible kinds decided, a card asked at most twice then `OWED`; **state lines that name who waits**; **one FULL per unit, last** (8a docs, 8b record, 8c claims on Sonnet for critical code, 8d FULL verify), `RECORDS` reused at the land and the merge; the `paths` gate mode, `GATE_JOBS`, `RETRY_FLAKY`, the host-wide FULL lease; `SCOPE=checkout` by default; per-slice review only on critical slices and fix rounds counted and capped; `credential-read`; state committed at three points; regenerated from `runner.md`, `gate-design.md`, `context.md`, `scope-guard.md` and `claim-auditor.md` |
-| 14 | 2.2.3-js.18 | one runtime per host instead of a copy per repository: the **`harness` CLI** under `~/.agents/harness/runtime/<v>` with a `current` link and a shim (`harness install`, `doctor`, `rollback`, `migrate`); the repository keeps **`.agents/harness.json`** (its values only, read by `templates/scripts/lib/bindings.mjs`, tested by `templates/scripts/lib/bindings.test.mjs`), four git stubs and a short project page; the hooks in user settings, silent outside a harness repository; the daily iteration review (`harness review`), test time (one FULL per landing, `harness tests time`), the generic guard (`harness guard matrix`) and the runner's queue and stop rules. The rest is in *Upgrading to v14* below |
+| 14 | 2.2.3-js.18 | one runtime per host instead of a copy per repository: the **`harness` CLI** under `~/.agents/harness/runtime/<v>` with a `current` link and a shim (`harness install`, `doctor`, `rollback`, `migrate`); the repository keeps **`.agents/harness.json`** (its values only, read by `templates/scripts/lib/bindings.mjs`, tested by `templates/scripts/lib/bindings.test.mjs`), four git stubs and a short project page; the hooks in user settings, silent outside a harness repository; the daily iteration review (`harness review`), test time (one FULL per landing, `harness tests time`), the generic guard (`harness guard matrix`) and the runner's queue and stop rules; from 2.2.3-js.19 no hook checks what lands (the flow is the guard: sync, FULL, fix, merge), the git hooks refuse only a rewind or deletion of the mainline, a force push or delete of a protected branch and a commit or merge the registry lock refuses, and the command guard has six rules. The rest is in *Upgrading to v14* below |
 | 2 · foundation | 2.2.1-js.11 | the foundation stage for repositories that are documents only (`foundation.md`): manifest `stage` and `flipAfter`, hazard `foundation-stage-has-tests`; the rules block copied from `templates/agents-rules.md`; Phase C fits the project's tooling, lets project rules tighten tiers, and ends with a fresh-agent review of the install. Additive — `skillVersion` stays 2 |
 
 `[M]` **Skipping versions.** An install takes every row above its manifest's
@@ -577,14 +577,12 @@ flip (`foundation.md`). **Land it between runs**, with no row held or parked.
 
 ### Upgrading to v10
 
-`[M]` **One unit, owner-merged.** The upgrade is the harness unit the freeze allows
-(`runner.md` › The harness freeze). It rewrites the rules block and the `merge`
-block, so the landing check says `NONE` (`GUARDS`) and the owner merges it once
-its own gates pass: the shipped tests, `check-agent-docs.mjs`, and the status
-script with no hazard but `grant-without-machine-gates` (card 3). The new hook
-refuses that merge, since the mainline's committed `review-gate.mjs` has no
-`--landing` yet: the owner merges it with `HARNESS_LANDING=owner`. The sheet holds
-three cards and the reviewed blocks' proposals, nothing else:
+`[M]` **One unit.** The upgrade is the harness unit the freeze allows (`runner.md` ›
+The harness freeze). It rewrites the rules block and the `merge` block, and lands
+with the v14 migration (› Upgrading to v14) once its own gates pass: the shipped
+tests, `check-agent-docs.mjs`, and the status script with no hazard but
+`grant-without-machine-gates` (card 3). The sheet holds three cards and the reviewed
+blocks' proposals, nothing else:
 
 1. **The `Grant:` line**, the default recommended (`gate-design.md` › The standing
    grant), with `Push deploys:` read from the workflows. It is the install's
@@ -615,30 +613,18 @@ branch cannot lower its own review, and an install without `production:` routes 
 `live`. In `harness-due-core.mjs`: `OWED_DAYS`, `STATE_DIR` (with `unit-step-core.mjs`'s
 `STEPS_DIR`), `DIGEST_LINES`, `VALVE_ITEMS`, `VALVE_DAYS` and `SPLIT_LINES`; `P3_AGE_DAYS`
 goes. In `check-agent-docs.mjs`: `hardLimits` (the `AGENTS.md` read limit of a Codex
-target), and every other budget now warns. The commit guard needs nothing bound: it
-runs the mainline's committed `scripts/review-gate.mjs` where the file exists.
+target), and every other budget now warns. The commit guard needs nothing bound.
 
 `[M]` **What the owner reviews again.** A clean merge no longer waits for the owner,
-and neither does a third or fourth fix round. The guard refuses a merge into the
-mainline whose critical content no cross-family review read (`commit-guard.md` ›
-The landing refusal, with its limits). A review row written before the upgrade has
-no `baseTree`, so a unit in flight across it lands on a fresh review of its
-critical files. The owner reads the digest (`harness-due.mjs --digest-read`) instead
-of each gate. **From v7 or older**, rows 8, 9 and 10 go together, and only after the
-pilot. **Land it between runs**, with no row held or parked.
+and neither does a third or fourth fix round. The owner reads the digest
+(`harness-due.mjs --digest-read`) instead of each gate. **From v7 or older**, rows 8,
+9 and 10 go together, and only after the pilot. **Land it between runs**, with no row held or parked.
 
 ### Upgrading to v11
 
 `[M]` **Lands by the grant, between units.** Every v11 row is a replace, a keep or a
-clean merge, so there is no owner card. The guard files it replaces
-(`command-guard.mjs`, `leftover-processes.mjs`, `session-resume.mjs`, `run-gates.sh`)
-make the landing check say `NONE`. The session asks in chat first
-(`commit-guard.md` › The owner key). This once the owner's yes is the owner typing
-the one line the session gives: the command guard that reads the line is still the
-mainline's older one, which has no owner key (from v9 or older it does not refuse
-the override either, so the agent never sets it). From v11 on, such a merge is
-asked in chat and run by the session, one owner key on Claude Code. An
-install upgrades only between units, never pausing one. **A
+clean merge, so there is no owner card. An install upgrades only between units,
+never pausing one. **A
 version whose rows are all replace, keep or clean merge has no owner card**, in this
 upgrade and every later one (`SKILL.md` › Phase 0).
 
@@ -657,18 +643,14 @@ carries a rule to run them in the foreground with a short limit drops that rule.
 
 `[M]` **Local additions v11 subsumes.** An install's own admission or machine-load
 module is replaced by the template's when it does the same job; its floors carry
-over as bindings. **A local landing binding that answers `NONE` for paths no
-risk-map entry covers** is reverted to the template's rule: such a path is cold
-code. An install's feedback goes to its `docs/harness/upstream-notes.md`, never a unit.
+over as bindings. An install's feedback goes to its
+`docs/harness/upstream-notes.md`, never a unit.
 
 ### Upgrading to v12
 
-`[M]` **Lands by the grant, between units, with the owner key.** Every v12 row is a
-replace, a keep or a clean merge, so there is no owner card. The files it replaces
-include guards (`run-gates.sh`, `run-counted.mjs`, `codex-run.mjs`, the review-gate
-core, the commit guard's hooks), so the landing check says `NONE` and the merge is
-the owner's, asked in chat first and run by the session on the yes: one owner key on
-Claude Code (`commit-guard.md` › The owner key).
+`[M]` **Lands by the grant, between units.** Every v12 row is a replace, a keep or a
+clean merge, so there is no owner card. It lands with the v14 migration (› Upgrading
+to v14).
 
 `[M]` **What regenerates.** `run-gates.sh`, `run-counted.mjs` and its core,
 `codex-run.mjs` and its core, `claude-run.mjs`, `lib/snapshot-tree.mjs`, the review-gate core, `retro-core.mjs` and
@@ -688,17 +670,10 @@ reads the outcome first: `refused` reruns on Opus, never on Codex.
 
 ### Upgrading to v13
 
-`[M]` **One merge, asked in chat first.** Every v13 row is a replace, a keep or a clean
-merge, plus the bindings below, so there is no owner card. The files it replaces
-include guards (`run-gates.sh`, `run-counted.mjs`, `admission.mjs` and its core, the
-review-gate core, `codex-run.mjs` and its core, the command guard, `session-resume.mjs`, the commit
-guard's hooks), so the landing check says `NONE`: the session runs the merge hook's
-checks first, and the branch's own `node scripts/review-gate.mjs --landing <branch>
---base <mainline>` too, since
-the merge hook still runs the old copy: the v13 line names the critical paths no review
-read, and their adversarial pass runs before the ask. It asks in one chat line and, on
-the yes, runs the owner-key merge itself (`commit-guard.md` › The owner key). **From v11**, the v12 rows and the v13 rows go
-together, as one upgrade and one merge.
+`[M]` **One merge.** Every v13 row is a replace, a keep or a clean merge, plus the
+bindings below, so there is no owner card. It lands with the v14 migration (›
+Upgrading to v14). **From v11**, the v12 rows and the v13 rows go together, as one
+upgrade and one merge.
 
 `[M]` **What regenerates.** `run-gates.sh` and its test (the `paths` gate mode,
 `RECORDS`, `RETRY_FLAKY`, `GATE_JOBS` and `SERIAL`, the lease), `admission.mjs` and
@@ -706,7 +681,7 @@ its core (the host-wide lease), the review-gate core and its golden matrix
 (`review-gate.golden.json`), `review-gate.mjs`, `codex-run.mjs` and its core (a refusal
 sent as an item error is refused), `run-counted.mjs` and its core (a test path a workspace
 runner prints from inside a package names the repo's file: vitest's by the root its
-`RUN` line names, another by the one listed file it is the tail of), the command guard (`credential-read`), `session-resume.mjs`, `harness-guard.sh` and its
+`RUN` line names, another by the one listed file it is the tail of), the command guard, `session-resume.mjs`, `harness-guard.sh` and its
 hook copies, `unit-record.mjs` and its core (`--trailer`), `harness-due.mjs` and its
 core (the undeployed line), `retro-core.mjs` (the flake line), the new
 `deploy-list.mjs` and its core, each with its test; the rules block (`templates/agents-rules.md`).
@@ -774,7 +749,7 @@ off for `DOCS_ONLY`, `KEY_EXTRA`, `SNAPSHOT_COPY` and `ADMIT`.
   a line that runs a package the change did not touch.
 - **A merge-time suite** (a merge hook that runs the tests) points at `run-gates.sh`,
   which prints `REUSED` for a tree the unit verified.
-- **The merge block's** never-auto line becomes two, `Owner merges: GUARDS` and
+- **The merge block's** never-auto line becomes two, `Owner merges: none` and
   `Owner at deploy: <the never-auto product categories>` (`gate-design.md` › The
   standing grant), the categories copied from the reviewed policy. A policy sentence or
   bullet that still has the owner merge never-auto product code is a proposal on the
@@ -1178,7 +1153,8 @@ the session's, in the same change:
 - **`AGENTS.md`.** Each `harness:begin` block the checklist names gives way to one
   pointer block, `<!-- harness:begin pointer -->` to `<!-- harness:end pointer -->`,
   naming the page and the runtime's runner. The `rules`, `policy` (with the stakes
-  line), `risk-map`, `merge` and `earned` blocks stay. What a removed block held that
+  line), `risk-map`, `merge` and `earned` blocks stay; the `merge` block's `Owner
+  merges: GUARDS` becomes `Owner merges: none`. What a removed block held that
   is this project's moves to the page, `.agents/harness.json` or an upstream-notes
   line; nothing earned is dropped.
 - **A local fix** (`localfix diff <old> <new>`): read both. A fix the runtime lacks is
@@ -1200,14 +1176,11 @@ the session's, in the same change:
 - **The command guard's own rules.** v13's `EXTRA_RULES` were functions, which
   strictB refuses, and v14 reads `command-guard.EXTRA_RULES`, so the dry run blocks,
   `MIGRATE BLOCKED bind command-guard.EXTRA_RULES by hand in .agents/harness.json: …
-  (refused by strictB)`, until `.agents/harness.json` binds it. Rewrite each rule worth
-  keeping as data in `bindings.command-guard.EXTRA_RULES`, `{name, re, flags?, reason,
-  cite?, owner?}`, matched against each command of a chain after the built-in rules;
-  keep only a rule with a real catch in this repository's transcripts and cite it.
-  Leave out a rule for a push, force push, delete or rewind of the mainline, which the
-  git hooks now refuse (a push that ships under `Push deploys: yes` too, `push-deploys`:
-  it goes only as the owner form); an empty list retires them all. An entry that does not compile
-  is dropped at run time and logged as a `guard-error`.
+  (refused by strictB)`, until `.agents/harness.json` binds it. On a dev host bind it
+  as `[]`: there are no project guard rules there (DEC-104), and the empty list retires
+  them all. A rule kept elsewhere is data, `{name, re, flags?, reason, cite?, owner?}`,
+  with a real catch in this repository's transcripts, cited. An entry that does not
+  compile is dropped at run time and logged as a `guard-error`.
 - **`.zcode/config.json`:** keep only the project's own entries, since the hooks are
   the host's.
 - **A per-repository copy of an own agent** (`.claude/agents/<name>.md`): delete it
@@ -1251,13 +1224,15 @@ mainline. Until the migration lands the mainline holds no bindings file: the
 migration branch runs under its working tree's file, then, once one of its commits
 holds it, under `HEAD`'s.
 
-`[M]` **Land it next, with the owner key.** From `--apply` on, the repository's hooks
-are the stubs, and every worktree of it shares them, so the migration lands before
-any other unit. Until it lands, the landing check runs the review gate the mainline
-still commits. An older gate with no `--landing` option (the v6 layout's) refuses
-every landing with `review-gate: unknown option --landing`. That is the check failing
-closed, not a fault: the migration lands with the owner key, and the runtime's gate
-takes over once the old copy is gone from the mainline.
+`[M]` **Land it next, by the flow.** From `--apply` on, the repository's hooks are the
+stubs, and every worktree of it shares them, so the migration lands before any other
+unit. Once `--check` ends `MIGRATE READY`, the session lands `harness/v14` itself, as
+any unit lands (`runner.md` › Step 9): it merges the mainline into the branch, runs
+the FULL verify on that tree (`REUSED` when nothing changed), fixes any red there,
+then merges with `--no-ff`. No step asks the owner to type or approve the merge, on
+any host.
+> Origin, js.19 (owner, 2026-11-28, DEC-105): the landing check and the owner key
+> refused or parked merges that the flow (sync, FULL, fix) already made safe.
 
 `[M]` **Later releases.** A release is a host update: `harness install` from the new
 skill, then `harness doctor`. A repository that pins `runtime` to a version keeps it

@@ -22,7 +22,7 @@ read it:
 | Path | Holds |
 |---|---|
 | `.agents/harness.json` | the bindings: only the values that differ from the defaults; over 150 lines is a warning to trim, over 1000 an error |
-| `.githooks/pre-commit`, `pre-merge-commit`, `reference-transaction`, `pre-push` | four stubs of at most 16 lines that hand each hook to `harness git-hook <name>`, with `core.hooksPath` set to `.githooks` (absolute); a project's own hook is `<name>.local` beside its stub. When the runtime or a node is missing, a commit, move or push of the mainline is refused, and `pre-commit`, `pre-merge-commit` and `pre-push` run only that `.local`. Under husky `core.hooksPath` stays at `.husky/_`, and each `.husky/<name>` calls its stub first |
+| `.githooks/pre-commit`, `pre-merge-commit`, `reference-transaction`, `pre-push` | four stubs of at most 16 lines that hand each hook to `harness git-hook <name>`, with `core.hooksPath` set to `.githooks` (absolute); a project's own hook is `<name>.local` beside its stub. When the runtime or a node is missing, a stub fails open: it runs only that `.local`, else passes. Under husky `core.hooksPath` stays at `.husky/_`, and each `.husky/<name>` calls its stub first |
 | `.agents/skills/task-runner/SKILL.md` | the project page, at most 80 lines: the plan or change documents, the id shape, the product rules and one pointer to the runtime's runner |
 | the pointer block in `AGENTS.md` | one block, `harness:begin pointer` to `harness:end pointer`, that sends every agent to the page and the runtime's runner; beside it only the `rules`, `policy`, `risk-map`, `merge` and `earned` blocks |
 
@@ -201,61 +201,33 @@ call it; never maintain the same sequence in three skill files.
   path). Never an environment variable the hook documentation does not list: an
   inline hook reading `$CLAUDE_FILE_PATHS` depends on something no release promises
   to set, and fails silently the day it stops.
-- **The command guard** — up to v13 (since v14 the runtime's eight-rule text guard,
-  `commit-guard.md` › The owner key), `templates/command-guard.mjs`, a `PreToolUse` hook on
-  `Bash`, installed to `.claude/hooks/command-guard.mjs`. It parses the command
-  (heredocs and quoted text removed, split on shell operators, wrappers such as
-  `env`, `sudo`, `timeout`, `nice`, `xargs`, `command`, `exec`, `time` and `nohup`
-  stripped with their options) and refuses
-  `git commit --no-verify` or `-n`, `git push`, `git merge` or `git pull --no-verify`,
-  and, on any git command, `HUSKY=0` (or a `HUSKY` it cannot resolve), a
-  `core.hooksPath` override (`-c`, or an inline `GIT_CONFIG_*` such as
-  `GIT_CONFIG_KEY_0=core.hooksPath`) or a `PATH` (its values composed in order)
-  that adds a directory a node could be planted in (empty, relative, temporary,
-  inside the repository, or unresolvable), since every ref move runs a hook; on a
-  line that runs git, one of those names changed by a form it does not read
-  (`read`, `printf -v`, `for`, a nameref, `${NAME:=…}`); `NAME+=` and `NAME[i]=`
-  count as assignments;
-  `NODE_OPTIONS` and `$HOME/…` entries pass, as the guard's node runs with every
-  `NODE_*` unset (the shim moves each to `HARNESS_CALLER_NODE_*`; only `harness run`,
-  `harness gates` and `harness tests time` give them back, to the product code they
-  start, and a harness check never does); a
-  `git config` write of `core.hooksPath` (setting it to husky's relative `[B]`
-  `HOOKS_DIR`, to the main checkout's `<top>/<HOOKS_DIR>`, to
+- **The command guard** — `templates/command-guard.mjs`, a `PreToolUse` hook on
+  `Bash` (since v14 the runtime's; up to v13 installed to
+  `.claude/hooks/command-guard.mjs`). It parses the command (heredocs and quoted text
+  removed, split on shell operators, wrappers such as `env`, `sudo`, `timeout`,
+  `nice`, `xargs`, `command`, `exec`, `time` and `nohup` stripped with their options)
+  and runs six rules. (`no-verify`) `git commit --no-verify` or `-n`, `git push`,
+  `git merge` or `git pull --no-verify`, a `HUSKY` set on the command and the husky
+  CLI. (`hooks-path-override`) a `core.hooksPath` override (`-c`, `--config-env`, or
+  an inline `GIT_CONFIG_*` such as `GIT_CONFIG_KEY_0=core.hooksPath`), a removal of
+  git's core section, and a `git config` write of `core.hooksPath` (setting it to
+  husky's relative `[B]` `HOOKS_DIR`, to the main checkout's `<top>/<HOOKS_DIR>`, to
   `"$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/<HOOKS_DIR>"` where the common git dir is a
   `.git`, or in the main checkout to `"$(git rev-parse --show-toplevel)/<HOOKS_DIR>"` stays allowed; in a
   linked worktree of a repository whose git dir is kept outside the main checkout every form is refused,
-  and the refusal says to set it in the main checkout), a force-push or delete of the mainline,
-  (`landing-override`) a line that sets `HARNESS_LANDING` in any form but the owner
-  key, or a git line that names it other than to read it, its refusal naming the
-  one-line form,
-  (`host-override`) a git line that names a host variable other than to read it
-  (`$NAME`), or clears it (`env -u`, `env -i`, `exec -c`)
-  (`HARNESS_HOST`, `CLAUDECODE`, `CODEX_THREAD_ID`, `CODEX_SANDBOX`, `ZCODE_*`),
-  (`merge-ff-mainline`) a `git merge` onto the mainline without `--no-ff` or a
-  `git pull .` there, which the guard's ref check would refuse less cleanly, and
-  (`codex-background`) a Codex or run-wrapper launch sent to the background
-  with a shell `&`, (`unbounded-wait`) a background `while` or `until` loop, `tail -f`
-  or `watch` that no `timeout` encloses, and (`full-verify-executor`) a `run-gates.sh`
-  run without `--since` or `--list` inside a subagent (`agent_id` set), and
-  (`credential-read`) a read of a credential file under a home directory: `~/.npmrc`,
-  `~/.netrc`, everything under `~/.ssh` (public keys and `known_hosts` too: the rule
-  reads names, not contents), `~/.aws/credentials`, `~/.config/gh/hosts.yml`,
-  `~/.docker/config.json`, `~/.codex/auth.json` and `~/.claude/.credentials.json`, by
-  a program that prints or copies it, a redirect, an inline script (`node -e`,
-  `python -c` and kin) or a recursive read of a directory holding one. Its refusal
-  says the values would land in the transcript and to check presence with
-  `test -s <file>`; a project's own `.env` is out of its scope. It reads names in the
-  line, so a subcommand that prints a secret (`gh auth token`, `aws configure get`,
-  `npm config get`, a credential helper), a wrapper (`stdbuf`, `script`, `busybox`),
-  a name built from pieces and a script file pass: its header lists the limits. `EXTRA_RULES`
-  is `[B]`, and each rule gets the command's `env` and `background`. A commit message
-  that *mentions* `--no-verify` passes. It exits 2 to block and 0 on any error. **The
-  owner key** (`commit-guard.md`; a mainline push under `Push deploys: yes` goes this
-  way, since `pre-push` refuses it otherwise, `push-deploys`) exits 0 with an `ask` that shows the landing verdict where the mode
-  asks (`default`, `acceptEdits`, `auto`, `plan`); elsewhere, and on Codex, ZCode and
-  Kimi, it refuses, ending `` The owner runs it: `! <the command>` ``. It stops an
-  agent's own mistakes and the obvious retry, not a determined adversary — its header lists what it cannot see.
+  and the refusal says to set it in the main checkout). (`codex-background`) a Codex
+  or run-wrapper launch sent to the background with a shell `&`. (`unbounded-wait`) a
+  background `while` or `until` loop, `tail -f` or `watch` that no `timeout`
+  encloses. (`full-verify-executor`) a `run-gates.sh` run without `--since` or
+  `--list` inside a subagent (`agent_id` set). (`remote-change`) a change to a
+  remote's URL, the one rule that asks. A force push or delete of the mainline is
+  `pre-push`'s. `EXTRA_RULES` is `[B]`, and each rule gets the command's `env` and
+  `background`. A commit message that *mentions* `--no-verify` passes. It exits 2 to
+  block and 0 on any error. **The ask** (`commit-guard.md` › The command guard asks
+  once) exits 0 with an `ask` where the mode asks (`default`, `acceptEdits`, `auto`,
+  `plan`); elsewhere, and on Codex, ZCode and Kimi, it refuses, ending `` The owner
+  runs it: `! <the command>` ``. It stops an agent's own mistakes and the obvious
+  retry, not a determined adversary — its header lists what it cannot see.
   It replaces a plugin's keyword hook: the harness depends on no plugin hook, since a
   machine may have them all disabled.
 

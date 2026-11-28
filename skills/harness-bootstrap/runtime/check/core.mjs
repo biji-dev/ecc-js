@@ -35,8 +35,9 @@ export const LOOSENS = /\b(skip|disabl|allow|bypass|loosen)\w*|--no-verify/i;
 // A path a template installs: under these, or a template's file name.
 const TEMPLATE_PATH = /^(scripts|\.githooks|\.claude\/hooks)\//;
 const BINDINGS_PATH = /^\.agents\/harness\.json$/;
-// A harness unit: its first `/` segment is `harness`, in any case, quoted or not. A harness measure starts with `harness`.
-const HARNESS_UNIT = /^[`'"]?harness(\/|[`'"]?$)/i;
+// A harness unit: its first `/` segment is `harness`, or it starts `harness-` (an older install's form), in any case,
+// quoted or not. A harness measure starts with `harness`.
+const HARNESS_UNIT = /^[`'"]?harness([/-]|[`'"]?$)/i;
 const HARNESS_MEASURE = /^harness/i;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const WEEK = /^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/;

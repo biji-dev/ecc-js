@@ -267,10 +267,11 @@ export { isHarnessMerge, isHarnessUnit };
 
 /**
  * Harness or product, for the claim checks (the waits and the budget) and the rows they read: an id whose
- * first `/` segment is `harness`, in any case, quoted or not (DEC-35). Wider than isHarnessUnit, which wants a
- * letter or digit after the slash: `harness/_probe` is a valid row id, and a harness one.
+ * first `/` segment is `harness`, or that starts `harness-` (an older install's form), in any case, quoted or not
+ * (DEC-35). Wider than isHarnessUnit, which wants a letter or digit after the slash: `harness/_probe` is a valid row
+ * id, and a harness one.
  */
-const isHarnessId = (id) => /^[`'"]?harness(\/|[`'"]?$)/i.test(String(id ?? '').trim());
+const isHarnessId = (id) => /^[`'"]?harness([/-]|[`'"]?$)/i.test(String(id ?? '').trim());
 
 /**
  * The kinds the foundation stage holds: the cadences wait for the flip, since nothing has landed to

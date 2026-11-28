@@ -607,8 +607,8 @@ test('checkAll runs every bound check from what was read, in order, and formatDu
   assert.equal(formatDue(), 'harness-due: nothing due\n');
 });
 
-test('isHarnessUnit: a harness/<slug> row id; a plan row, a task branch or a mention is not', () => {
-  for (const s of ['harness/install', 'Harness/flip', '`harness/x`'])
+test('isHarnessUnit: a harness/<slug> or harness-<slug> row id; a plan row, a task branch or a mention is not', () => {
+  for (const s of ['harness/install', 'Harness/flip', '`harness/x`', 'harness-v6', '`harness-retro-w46`'])
     assert.equal(isHarnessUnit(s), true, s);
   for (const s of [ROW(1, 1), `task/${ROW(1, 3)}`, 'the harness/ docs', 'noharness/x', 'app/harness/x', '', null])
     assert.equal(isHarnessUnit(s), false, s);
@@ -1085,17 +1085,17 @@ test('weekShare: harness.usd summed over spend.usd summed; a day with both null 
   assert.equal(weekShare(undefined), null);
 });
 
-test('a harness claim is any id whose first segment is harness, in any case, quoted or not: harness/_probe waits for a ready product row and stops over the budget', () => {
-  const ready = registryFile(activeSection([]), readySection(['T-1', 'harness/_y', 'Harness/-z', '`harness/.w`'].map(readyRow)));
+test('a harness claim is any id whose first segment is harness (or an older install\'s harness-<slug>), in any case, quoted or not: harness/_probe waits for a ready product row and stops over the budget', () => {
+  const ready = registryFile(activeSection([]), readySection(['T-1', 'harness/_y', 'Harness/-z', '`harness/.w`', 'harness-v6'].map(readyRow)));
   assert.deepEqual(readyProductRows(ready), { ready: 1, ids: ['T-1'] });
   const heldText = registryFile(activeSection([heldRow('T-7'), heldRow('harness/_h')]), parkedSection(['| HARNESS/-p | Gate 1 | 2026-11-06T04:10Z | b | main | Q-1 |']));
   assert.deepEqual(productUnits(heldText), ['T-7']);
-  for (const claim of ['harness/_probe', 'harness/-probe', 'Harness/_x', '`harness/_x`', '"HARNESS/.x"', 'harness']) {
+  for (const claim of ['harness/_probe', 'harness/-probe', 'Harness/_x', '`harness/_x`', '"HARNESS/.x"', 'harness', 'harness-x', '`harness-retro-w46`']) {
     assert.equal(readyWaitDue({ claim, registryText: ready })?.why, 'a product row is ready (T-1)', claim);
     assert.equal(waitDue({ claim, registryText: heldText })?.why, '1 product unit held or parked: T-7', claim);
     assert.equal(budgetDue({ claim, share: { share: 0.8 }, max: 0.15 })?.why, 'harness spend 80% of the week\'s spend, over 15%', claim);
   }
-  for (const claim of ['harnessx/_p', 'harness-x', 'app/harness/x', 'T-9']) {
+  for (const claim of ['harnessx/_p', 'harnessx-p', 'app/harness/x', 'T-9']) {
     assert.equal(readyWaitDue({ claim, registryText: ready }), null, claim);
     assert.equal(waitDue({ claim, registryText: heldText }), null, claim);
     assert.equal(budgetDue({ claim, share: { share: 0.8 }, max: 0.15 }), null, claim);

@@ -369,7 +369,7 @@ as its own commit. Never reclaim a row you do not own.
   a bindings fix and follow-ups no unit owns run on `harness/<slug>`, matched by
   the Branch cell, and that branch is the unit's id in the registry, the log row
   and the merge subject: the cadences and the budget tell harness work from
-  product work by it. Write the generated paths with
+  product work by it (an older install's `harness-<slug>` ids count as harness work too). Write the generated paths with
   `<unit>` (the id or the slug), never the plan's id shape alone.
 - `[M]` **In the foundation stage** (`foundation.md`) the skeleton is the one
   product unit, Full and owner-merged; the flip follows it.

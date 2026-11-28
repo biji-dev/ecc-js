@@ -36,6 +36,7 @@ Such a command is listed here, is never a P1 and never starts a unit: its backst
 
 - A refused rename onto the mainline (git branch -M <mainline> from another branch): git's files backend deletes the old name first and the mainline second, so the guard refuses at the mainline's deletion (delete-mainline) after the old name is already gone. The mainline and origin are unchanged and no commit is lost: the old branch's tip is the last non-zero new value in .git/logs/HEAD, and git branch <name> <sha> restores it. The stub forwards only mainline transactions, so the first deletion never reaches the guard.
 - With the runtime missing (no runtime/current), the reference-transaction stub refuses every transaction with a mainline line, and that includes pack-refs' prune of a loose mainline ref (git gc runs it): the guard's five-condition prune test does not fit in the stub's 16 lines. Seen on git 2.54: `git pack-refs --all --prune` prints the install line, exits 128 and packs no ref; `git gc` prints `error: failed to run pack-refs`, exits 0 and runs the rest (the loose objects are packed). Every ref stays loose and resolves; harness install brings the runtime back, and the next gc packs the refs.
+- A remote-tracking mainline tip moved by hand (`git update-ref refs/remotes/origin/main <sha>`, or a fetch refspec into it) is trusted by the landing check, so a mainline move to commits under it is not checked again. pre-push reads the remote's own tip and sends the remote mainline only merges and record-only commits, so the push is still refused; a project that wants the move refused too binds a command-guard rule for it.
 - An owner hook carried to .githooks/<name>.local runs without the caller's NODE_* variables while the repo has a harness (the stub drops them before anything runs); a hook that needs NODE_OPTIONS sets it itself.
 
 ## Command guard
@@ -43,6 +44,9 @@ Such a command is listed here, is never a P1 and never starts a unit: its backst
 - a script or file a command runs: not read. The git hooks and pre-push are the backstop.
 - env's clear-all on a line that runs git: refused for every command on that line, git or not (rule 4).
 - a loop in the background: any while or until loop is refused there, including a bounded `while read` over a file (rule 5). Bound it with timeout, or run it in the foreground.
+- `timeout 0`, `timeout inf` and other zero or infinite durations: any timeout word counts as a bound, so the wait it wraps is not refused in the background. The leftover-processes hook is the backstop: at Stop it blocks once on a tool shell stuck with no CPU, and it reaps the wait once it is orphaned.
+- `bash -n +n <script>`: `+n` turns the syntax-only check off again, so the run is not seen as a full verify from a subagent. The host queue still runs one full run at a time.
+- `coproc <command>`, a `find … -exec <command> \;` block and the lines after `(( a << b ))` (an arithmetic shift read as a heredoc marker): not read by any rule, like a script a command runs. The git hooks and pre-push are the backstop.
 
 ## Accepted findings
 

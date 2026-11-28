@@ -232,8 +232,8 @@ export function previousData(text) {
   }
 }
 
-/** Whether a log row's unit id names a harness unit (`harness/<slug>`), not a product one. */
-export const isHarnessUnit = (id) => /^[`'"]?harness\/[A-Za-z0-9]/i.test(String(id ?? '').trim());
+/** Whether a log row's unit id names a harness unit (`harness/<slug>`, or an older install's `harness-<slug>`), not a product one. */
+export const isHarnessUnit = (id) => /^[`'"]?harness[/-][A-Za-z0-9]/i.test(String(id ?? '').trim());
 
 // The branch a merge subject merges, the first form that matches: GitHub's `from <owner>/<branch>`, git's
 // remote-tracking `'<remote>/<branch>'` and `Merge branch '<branch>'`, the runner's `Merge <branch>: <title>`.

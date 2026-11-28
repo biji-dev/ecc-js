@@ -1,11 +1,9 @@
 #!/usr/bin/env node
 // harness-bootstrap command-guard hook (generated YYYY-MM-DD). PreToolUse(Bash) on Claude Code, Codex and ZCode.
-// [M] mechanism (ship as-is): the splitter and the eight built-in RULES, each earned by a real command (runtime/guard/
-// cites.json); [B] binding: the MAINLINE, HOOKS_DIR and EXTRA_RULES lines. A small text guard against an agent's own
-// mistakes, not a sandbox (the mainline lives in the git hooks, credentials in the host sandbox). A block exits 2 with
-// `BLOCKED (<rule>): <reason>`; an owner hit asks where the host can (askable), else is refused with the `! <command>`
-// the owner types. Any exception allows. Not read: a program named by a variable, aliases, git aliases, the files a
-// command runs, an earlier call's settings.
+// [M] mechanism (ship as-is): the splitter and the eight built-in RULES, each earned by a real command (runtime/guard/cites.json); [B] binding:
+// the MAINLINE, HOOKS_DIR and EXTRA_RULES lines. A small text guard against an agent's own mistakes, not a sandbox (the mainline lives in the git hooks,
+// credentials in the host sandbox). A block exits 2 with `BLOCKED (<rule>): <reason>`; an owner hit asks where the host can (askable), else is refused
+// with the `! <command>` the owner types. Any exception allows. Not read: a program named by a variable, aliases, git aliases, the files a command runs, an earlier call's settings.
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
@@ -27,7 +25,6 @@ export const EXTRA_RULES = b('command-guard', 'EXTRA_RULES', []);
 const OWN = usableEntries('command-guard', 'EXTRA_RULES', EXTRA_RULES);
 export const DROPPED = OWN.dropped;
 const HOOKS = String(b('command-guard', 'HOOKS_DIR', HOOKS_DIR)); // String(): extract reads no [B] value here
-
 export const RULES = ['no-verify', 'hooks-path-override', 'landing-override', 'host-override', 'unbounded-wait', 'full-verify-executor', 'codex-background', 'remote-change'];
 const MAX_DEPTH = 4, SHELLS = new Set(['bash', 'rbash', 'sh', 'ash', 'dash', 'zsh', 'ksh', 'mksh', 'yash', 'fish', 'csh', 'tcsh']);
 // A command's front words (while and until mark a loop); its wrappers, each with the short options that take a value.
@@ -86,8 +83,7 @@ function subsOf(body) { // the $(...) and backtick bodies of an expanding heredo
   for (let j = 0; j < body.length; j++) if (body[j] === '\\') j++; else if (body.startsWith('$(', j)) out.push(body.slice(j + 2, (j = close(body, j + 1)))); else if (body[j] === '`') out.push(body.slice(j + 1, (j = tick(body, j))));
   return out;
 }
-// One level of a line: { cmds, bg (a lone &), landing (${HARNESS_LANDING= or :=) }. A command is { words: [{ v, q }],
-// raw, heredocs: [{ body, expands }], subs (its $(...), backtick and <(...) bodies) }; redirection targets are no words.
+// One level of a line: { cmds, bg (a lone &), landing (${HARNESS_LANDING= or :=) }. A command is { words: [{ v, q }], raw, heredocs: [{ body, expands }], subs (its $(...), backtick and <(...) bodies) }; redirection targets are no words.
 function split(text) {
   const s = String(text), out = { cmds: [], bg: false, landing: false }, pending = [];
   let cmd = null, word = null, drop = false; // drop: the next word is a redirection's target
@@ -170,8 +166,7 @@ function shellArgs(a) { // a shell's argv: { script (its -c script, else null), 
 function program(c, timed) {
   const w = c.words.slice();
   Object.assign(c, { assigns: [], unsets: [], clear: false, execC: false, timed, loop: false });
-  // env, sudo and the declaration builtins parse their own NAME=value operands, quoted or not; a leading word needs
-  // an unquoted name (`"A=b" cmd` runs a command named A=b).
+  // env, sudo and the declaration builtins parse their own NAME=value operands, quoted or not; a leading word needs an unquoted name (`"A=b" cmd` runs a command named A=b).
   const assign = (x, quoted) => { const m = x && (quoted || !x.q) ? NAME_EQ.exec(x.v) : null; if (m) c.assigns.push({ name: m[1], value: x.v.slice(m[0].length) }); return Boolean(m); };
   const option = (name, o, val) => {
     if (name === 'env' && (o === 'u' || o === '--unset')) c.unsets.push(val ?? '');
@@ -197,8 +192,7 @@ function program(c, timed) {
   if (DECLS.has(base(w[0]?.v))) w.slice(1).forEach((x) => assign(x, true));
   c.argv = w.map((x) => x.v);
 }
-// Splits `text` into line.cmds at `depth`, and reads every script a command runs at depth + 1: its substitutions,
-// eval's words, a shell's -c script or, with no script operand, its heredoc; any other heredoc's substitutions.
+// Splits `text` into line.cmds at `depth`, and reads every script a command runs at depth + 1: its substitutions, eval's words, a shell's -c script or, with no script operand, its heredoc; any other heredoc's substitutions.
 function collect(text, depth, timed, line) {
   if (depth > MAX_DEPTH) return; const one = split(text);
   line.bg ||= one.bg; line.landing ||= one.landing;
@@ -362,15 +356,13 @@ export function check(command, { cwd = process.cwd(), top = null, background = f
     return hits.find((h) => !h.owner) ?? hits[0] ?? null;
   } catch { return null; }
 }
-// One line of at most ASK_MAX characters: each run of control, format (bidi, zero-width), line and paragraph
-// separator characters becomes one space, the middle `part` is clipped to fit.
+// One line of at most ASK_MAX characters: each run of control, format (bidi, zero-width), line and paragraph separator characters becomes one space, the middle `part` is clipped to fit.
 function askLine(head, part, tail) {
   const room = Math.max(0, ASK_MAX - head.length - tail.length), clean = (s) => s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ');
   let middle = clean(part); if (middle.length > room) middle = `${middle.slice(0, Math.max(0, room - 1))}\u2026`;
   return clean(`${head}${middle}${tail}`).slice(0, ASK_MAX);
 }
-// True when the host can put an owner-class hit to the owner: Claude Code (CLAUDE_PROJECT_DIR set, neither
-// CODEX_THREAD_ID nor a ZCODE_* name in `env`) in a permission mode that asks (ASK_MODES).
+// True when the host can put an owner-class hit to the owner: Claude Code (CLAUDE_PROJECT_DIR set, neither CODEX_THREAD_ID nor a ZCODE_* name in `env`) in a permission mode that asks (ASK_MODES).
 export function askable(input, env) {
   const e = env ?? {}; if (typeof e.CLAUDE_PROJECT_DIR !== 'string' || e.CLAUDE_PROJECT_DIR === '') return false;
   if ('CODEX_THREAD_ID' in e || Object.keys(e).some((name) => name.startsWith('ZCODE_'))) return false;
@@ -402,7 +394,6 @@ async function main() {
     return answer.exit;
   } catch { return 0; } // never block on a parse failure
 }
-// Run only as the entry script, by REAL paths (import.meta.url is symlink-resolved, argv[1] is not: macOS /tmp, a
-// symlinked hooks directory); exitCode, not exit(): a macOS pipe is written asynchronously and the ask JSON must arrive whole.
+// Run only as the entry script, by REAL paths (import.meta.url is symlink-resolved, argv[1] is not: macOS /tmp, a symlinked hooks directory); exitCode, not exit(): a macOS pipe is written asynchronously and the ask JSON must arrive whole.
 const isEntry = () => Boolean(process.argv[1]) && real(process.argv[1]) === real(fileURLToPath(import.meta.url));
 if (isEntry()) process.exitCode = await main();

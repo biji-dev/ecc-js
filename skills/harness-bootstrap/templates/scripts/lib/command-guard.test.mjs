@@ -55,9 +55,9 @@ const hook = (command, { cwd = TMP, env = ENV, extra = {} } = {}) =>
 const rule = (command, opts = {}) => check(command, opts)?.rule ?? null;
 const all = (rows, want, opts = {}) => { for (const c of rows) assert.equal(rule(c, opts), want, c); };
 
-test('the hook binds HOOKS_DIR as EXPECTED says and knows its eight rules', () => {
+test('the hook binds HOOKS_DIR as EXPECTED says and knows its six rules', () => {
   assert.equal(HOOKS_DIR, EXPECTED.HOOKS_DIR);
-  assert.deepEqual(RULES, ['no-verify', 'hooks-path-override', 'landing-override', 'host-override', 'unbounded-wait', 'full-verify-executor', 'codex-background', 'remote-change']);
+  assert.deepEqual(RULES, ['no-verify', 'hooks-path-override', 'unbounded-wait', 'full-verify-executor', 'codex-background', 'remote-change']);
 });
 
 test('no-verify: a hook bypass on a git command or a HUSKY setting is refused', () => {
@@ -154,40 +154,16 @@ test('hooks-path-override: in a linked worktree only the main checkout\'s hooks 
   assert.equal(rule(`git config core.hooksPath ${S}/${h}`, { cwd: S, top: S }), null, 'the main checkout still passes');
 });
 
-test('landing-override: the owner form is an owner hit, also in a chain or a pipe', () => {
-  for (const c of ['HARNESS_LANDING=owner git merge --no-ff feature', 'HARNESS_LANDING=owner git -C /work/shop merge --no-ff feature', "HARNESS_LANDING='owner' git commit -m x",
-    'HARNESS_LANDING=owner git push origin main', 'git status && HARNESS_LANDING=owner git -C /work/shop merge --no-ff feature', 'HARNESS_LANDING=owner git merge x | tail -5']) {
-    assert.deepEqual(check(c), { rule: 'landing-override', reason: check(c).reason, owner: true }, c);
-  }
+// DEC-105: no guard on merging to main and no owner key, so the command guard reads neither HARNESS_LANDING nor the host variables.
+test('the owner key and the host variables are no rule of this guard: their former refusals pass', () => {
+  all(['export HARNESS_LANDING=owner', 'HARNESS_LANDING=owner git merge --no-ff feature', 'env -u CLAUDECODE git merge --no-ff feature',
+    'HARNESS_LANDING=owner git -C /work/shop merge --no-ff feature', 'unset HARNESS_LANDING', ': ${HARNESS_LANDING=owner}', 'HARNESS_HOST=codex git merge x',
+    'env -i git merge x', 'exec -c git merge x', 'unset CODEX_THREAD_ID; git merge x'], null);
 });
 
-test('landing-override: any other setting, read into or clear of HARNESS_LANDING is refused', () => {
-  all(['export HARNESS_LANDING=owner', 'HARNESS_LANDING=owner git rebase main', 'HARNESS_LANDING=owner git merge $(cat b)', 'HARNESS_LANDING=owner git -C a -C b merge x',
-    'env HARNESS_LANDING=owner git merge x', "bash -c 'HARNESS_LANDING=owner git merge x'", 'read HARNESS_LANDING', 'printf -v HARNESS_LANDING owner', 'unset HARNESS_LANDING',
-    'declare HARNESS_LANDING=owner', 'for HARNESS_LANDING in owner; do git merge x; done', 'HARNESS_LANDING+=x git merge y', ': ${HARNESS_LANDING=owner}', 'echo "${HARNESS_LANDING:=owner}"',
-    'env -u HARNESS_LANDING git merge x'], 'landing-override');
-  assert.equal(check('export HARNESS_LANDING=owner').owner, undefined);
-});
-
-test('landing-override: a mention in a message, an echo or a data heredoc passes', () => {
-  all(['echo "$HARNESS_LANDING"', 'git commit -m "HARNESS_LANDING=owner is the owner key"', "cat > g2-brief.md <<'EOF'\nMerge line: HARNESS_LANDING=owner git merge --no-ff x\nEOF",
-    "echo '${HARNESS_LANDING=owner}'"], null);
-});
-
-test('quoted operands of env, sudo and the declaration builtins are assigns; a bare HARNESS_LANDING elsewhere passes', () => {
-  for (const [c, want] of [['env "HARNESS_LANDING=owner" git merge --no-ff x', 'landing-override'], ['export "HARNESS_LANDING=owner"; git merge --no-ff x', 'landing-override'],
-    ["declare -x 'HARNESS_LANDING=owner'", 'landing-override'], ['printf -v "HARNESS_LANDING" owner; git merge x', 'landing-override'], ['env "HUSKY=0" git commit -m x', 'no-verify'],
-    ['env "CLAUDECODE=" git merge x', 'host-override'], ['read -r "HARNESS_LANDING"', 'landing-override'], ['time HARNESS_LANDING=owner git merge x', 'landing-override'],
-    ['sudo "HARNESS_LANDING=owner" git merge x', 'landing-override']]) {
-    assert.equal(rule(c), want, c);
-  }
-  all(['grep -rn HARNESS_LANDING skills/', 'echo HARNESS_LANDING', 'printf "%s\\n" HARNESS_LANDING', 'rg -n HARNESS_LANDING .'], null);
-});
-
-test('host-override: a line that runs git must not set, clear or drop the host variables', () => {
-  all(['env -u CLAUDECODE git merge --no-ff feature', 'CLAUDECODE= git commit -m x', 'HARNESS_HOST=codex git merge x', 'unset CODEX_THREAD_ID; git merge x',
-    'export -n CLAUDECODE; git push', 'env -i git merge x', 'env - git merge x', 'exec -c git merge x', 'ZCODE_SESSION=1 git commit -m x', 'export CODEX_SANDBOX=x && git push'], 'host-override');
-  all(['echo $CLAUDECODE; git status', 'unset CLAUDECODE', 'CLAUDECODE=1 npm test', 'env -u CLAUDECODE npm test'], null);
+test('quoted operands of env, sudo and the declaration builtins are assigns; a quoted leading word is a command', () => {
+  all(['env "HUSKY=0" git commit -m x', 'export "HUSKY=0"; git commit -m x', "declare -x 'HUSKY=0'", 'sudo "HUSKY=0" git commit -m x', 'time HUSKY=0 git commit -m x'], 'no-verify');
+  all(['"HUSKY=0" git commit -m x', 'echo HUSKY=0', 'grep -rn HUSKY skills/'], null);
 });
 
 test('unbounded-wait: a background loop, watch or following tail without a bound is refused', () => {
@@ -222,17 +198,15 @@ test('remote-change: a remote URL change is an owner hit; reads pass', () => {
   all(['git remote -v', 'git remote get-url origin', 'git config --get remote.origin.url', 'git remote', 'git fetch origin'], null);
 });
 
-test('precedence: a block beats an owner hit anywhere on the line; the first owner hit is kept', () => {
+test('precedence: a block beats an owner hit anywhere on the line; an owner hit alone stands', () => {
   assert.equal(rule('git remote set-url origin /x && git commit -n -m y'), 'no-verify');
-  assert.equal(rule('HARNESS_LANDING=owner git merge x; git remote add up /y'), 'landing-override');
+  assert.deepEqual(check('git status; git remote add up /y'), { rule: 'remote-change', reason: check('git remote add up /y').reason, owner: true });
 });
 
-test('the eight cites: each real command gets its rule, owner exactly when it asks', () => {
+test('the six cites: each real command gets its rule, owner exactly when it asks', () => {
   const CITES = {
     'no-verify': { cmd: 'husky --version', expect: 'deny' },
     'hooks-path-override': { cmd: 'git -c core.hooksPath=/dev/null worktree add --quiet --detach "$W" HEAD', expect: 'deny' },
-    'landing-override': { cmd: 'HARNESS_LANDING=owner git -C /work/shop merge --no-ff -F /work/shop/.review-work/merge-msg.txt feature', expect: 'ask' },
-    'host-override': { cmd: 'env -u CLAUDECODE git merge --no-ff feature', expect: 'deny' },
     'unbounded-wait': { cmd: 'until [ "$(pgrep -f vitest | wc -l | tr -d \' \')" = "0" ]; do sleep 20; done; echo clear', opts: { background: true }, expect: 'deny' },
     'full-verify-executor': { cmd: 'bash scripts/run-gates.sh > /work/scratch/run-gates.out 2>&1; echo "EXIT $?" >> /work/scratch/run-gates.out', opts: { background: true, agentId: 'sub1' }, expect: 'deny' },
     'codex-background': { cmd: '(node scripts/codex-run.mjs review --base abc1234 --out /work/shop/.review-work/r/verdict.md > /work/shop/.review-work/r/run.log 2>&1; echo "review exit $?" >> /work/shop/.review-work/r/run.log) &', expect: 'deny' },
@@ -247,16 +221,16 @@ test('the eight cites: each real command gets its rule, owner exactly when it as
 });
 
 test('decide: an owner hit asks on Claude Code in an asking mode and is refused with `! <command>` elsewhere', () => {
-  const command = 'git status && HARNESS_LANDING=owner git -C /work/shop merge --no-ff feature';
+  const command = 'git status && git -C /work/shop remote set-url origin /tmp/scratch';
   const input = { tool_name: 'Bash', tool_input: { command }, permission_mode: 'default' };
   const asked = decide(check(command), { input, env: { CLAUDE_PROJECT_DIR: '/work/shop' } });
   assert.equal(asked.exit, 0);
   const out = JSON.parse(asked.stdout).hookSpecificOutput;
   assert.equal(out.permissionDecision, 'ask');
-  assert.ok(out.permissionDecisionReason.startsWith('Owner key: ') && out.permissionDecisionReason.length <= 300, out.permissionDecisionReason);
+  assert.ok(out.permissionDecisionReason.startsWith('Owner: ') && out.permissionDecisionReason.length <= 300, out.permissionDecisionReason);
   const codex = decide(check(command), { input, env: { CLAUDE_PROJECT_DIR: '/work/shop', CODEX_THREAD_ID: 't1' } });
   assert.equal(codex.exit, 2);
-  assert.ok(codex.stderr.startsWith('BLOCKED (landing-override): '), codex.stderr);
+  assert.ok(codex.stderr.startsWith('BLOCKED (remote-change): '), codex.stderr);
   assert.ok(codex.stderr.includes(`\`! ${command}\``), codex.stderr);
   const block = decide(check('git commit -n -m x'), { input, env: { CLAUDE_PROJECT_DIR: '/work/shop' } });
   assert.equal(block.exit, 2);
@@ -301,6 +275,8 @@ test('a project rule from .agents/harness.json is applied, a broken one is dropp
   const owner = hook('deploy now', { cwd: dir, env: { ...ENV, CODEX_THREAD_ID: 't1' } });
   assert.equal(owner.status, 2, owner.stderr);
   assert.ok(owner.stderr.includes('`! deploy now`'), owner.stderr);
+  const first = hook('deploy now; git remote add up /y', { cwd: dir, env: { ...ENV, CODEX_THREAD_ID: 't1' } });
+  assert.match(first.stderr, /^BLOCKED \(remote-change\): /, 'a built-in owner hit comes before a project one');
   const probe = `const g = await import(${JSON.stringify(pathToFileURL(HOOK).href)}); process.stdout.write(JSON.stringify({ dropped: g.DROPPED, hit: g.check('dropdb x') }));`;
   const r = run(process.execPath, ['--input-type=module', '-e', probe], { cwd: dir });
   assert.equal(r.status, 0, r.stderr);

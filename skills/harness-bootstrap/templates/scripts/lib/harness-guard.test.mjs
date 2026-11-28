@@ -2,10 +2,9 @@
 // [M] mechanism (ships as-is): every test. They test the INSTALLED guard, never a copy: each case
 // is a throwaway repo whose pre-commit, pre-merge-commit and reference-transaction exec it, the way git runs it, with
 // this project's REGISTRY, ID_PATTERN, SCOPE and MAINLINE read from the guard itself. No other hook
-// of the project runs there, and no GIT_* variable or global config reaches it. The landing cases copy
-// this project's scripts/review-gate.mjs and every file it imports into the throwaway repo and commit
-// them there (the guard runs the mainline's committed copy), with CRITICAL in that copy rebound to
-// LANDING_CRITICAL, and read the ledger directories from run-sources.
+// of the project runs there, and no GIT_* variable or global config reaches it. What lands on the
+// mainline is the flow's (sync the mainline in, a green full run, then merge): the cases show a merge
+// and a fast-forward pass with no review, and a rewind or a deletion of the mainline is refused.
 // [B] binding: GUARD, MERGE_GUARD and REF_GUARD (the guard scripts the three hooks run, relative to the
 // repo root), HOOK_FILES (the hook files git runs for them), MAINLINE (the guard's expected MAINLINE: a binding
 // that is itself a control has its expected literal here) and IDS (the plan's ids; empty in change
@@ -44,15 +43,6 @@ const SCOPE = binding('SCOPE');
 
 const ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
 Object.assign(ENV, { GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' });
-// The landing check reads the host from the environment it inherits, and the host decides which
-// ledger counts. Pinned, so the cases know: on claude only codex-run's rows certify content. The
-// landing reads a host's own variables before HARNESS_HOST, so those are cleared: the suite run
-// inside a Codex or ZCode session pins the same host.
-const HOST = 'claude';
-const COUNTS = 'codex';
-for (const k of Object.keys(ENV)) if (k.startsWith('ZCODE_') || ['CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SANDBOX'].includes(k)) delete ENV[k];
-ENV.HARNESS_HOST = HOST;
-delete ENV.HARNESS_LANDING;
 
 const dirs = [];
 after(() => {
@@ -65,8 +55,8 @@ const tmp = (prefix) => {
 };
 const git = (cwd, ...args) => spawnSync('git', args, { cwd, encoding: 'utf8', env: ENV });
 const head = (d) => git(d, 'rev-parse', 'HEAD').stdout.trim();
-// git with the hooks off, for a fixture step that is not the action a test checks: every ref update
-// runs the reference-transaction hook, and a mainline commit runs two landing checks.
+// git with the hooks off, for a fixture step that is not the action a test checks (every ref update
+// runs the reference-transaction hook), and the owner's own way past a refusal, in their own terminal.
 const setup = (cwd, args, env = {}) => spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8', env: { ...ENV, ...env } });
 
 /** The hooks directory every throwaway repo runs (absolute), each hook exec'ing the installed guard. Written once: a new executable's first run can cost a scan. */
@@ -192,7 +182,7 @@ test('the bindings: REGISTRY is set, SCOPE and MAINLINE are the expected ones, a
 test('no registry, or row 0 alone: every branch commits; with no registry a rewind or a deletion of the mainline is still refused', () => {
   const d = repo();
   assert.equal(commit(d, 'free').moved, true, 'no registry');
-  // only the landing check needs the registry: mainline-rewind and delete-mainline run without one
+  // only the lock needs the registry: mainline-rewind and delete-mainline run without one
   const before = head(d);
   const back = git(d, 'reset', '-q', '--hard', 'HEAD~1');
   assert.notEqual(back.status, 0, `a rewind of ${MAINLINE} with no registry went through: ${back.stderr}`);
@@ -341,717 +331,274 @@ test("each plan id: a branch carrying the id merges into the id's task branch wh
   }
 });
 
-// ---- the landing check: a merge into the mainline carries no critical edit its last review did not read
+// ---- the mainline: what lands is the flow's, so a merge and a fast-forward pass with no review; the
+// reference-transaction hook refuses only a rewind or a deletion of the mainline ref, from any directory
 
-const GATE = 'scripts/review-gate.mjs';
-const LANDING_CRITICAL = '[/^src\\/money\\//]';
-const SOURCES = fs.readFileSync(path.join(ROOT, 'scripts/lib/run-sources.mjs'), 'utf8');
-const ledgerDir = (name) => new RegExp(`^export const ${name} = (?:b\\('run-sources', '${name}', )?(["'])(.*?)\\1\\)?;`, 'm').exec(SOURCES)?.[2];
-const LEDGERS = { codex: ledgerDir('LEDGER_DIR'), claude: ledgerDir('CLAUDE_LEDGER_DIR') };
-const LANDS = 'land/money';
-
-/** Copies `rel` and every file it imports by a relative path from ROOT into `d`, once each. */
-function copyClosure(d, rel, done = new Set()) {
-  if (done.has(rel)) return;
-  done.add(rel);
-  const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
-  fs.mkdirSync(path.dirname(path.join(d, rel)), { recursive: true });
-  fs.writeFileSync(path.join(d, rel), text);
-  for (const [, spec] of text.matchAll(/\b(?:from\s+|import\(\s*)['"](\.\.?\/[^'"]+)['"]/g)) copyClosure(d, path.posix.join(path.posix.dirname(rel), spec), done);
-}
-
-const MONEY = 'src/money/x.js';
-const OWNER_ENV = { HARNESS_LANDING: 'owner' };
-const lines = (...l) => `${l.join('\n')}\n`;
-
-/**
- * A repo with the landing check installed (CRITICAL = LANDING_CRITICAL) and committed on the
- * mainline, with `seed` ({ path: text }) committed beside it, row 0 alone. `commit: false` leaves the
- * copy in the working tree only, as an install whose mainline has no landing check yet. `gitDir`
- * keeps the git directory apart from the checkout (`git init --separate-git-dir`).
- */
-function landingRepo({ seed = {}, commit: install = true, gitDir } = {}) {
-  const d = repo({ gitDir });
-  copyClosure(d, GATE);
-  const core = path.join(d, 'scripts/lib/review-gate-core.mjs');
-  const text = fs.readFileSync(core, 'utf8');
-  const bound = text.replace(/^export const CRITICAL = (?:b\('review-gate-core', 'CRITICAL', )?\[[\s\S]*?\]\)?;/m, `export const CRITICAL = ${LANDING_CRITICAL};`);
-  assert.notEqual(bound, text, 'no `export const CRITICAL = [...];` line in review-gate-core.mjs to rebind');
-  fs.writeFileSync(core, bound);
-  for (const [rel, body] of Object.entries(seed)) {
-    fs.mkdirSync(path.dirname(path.join(d, rel)), { recursive: true });
-    fs.writeFileSync(path.join(d, rel), body);
-  }
-  if (install) {
-    git(d, 'add', '--', 'scripts', ...Object.keys(seed));
-    const r = setup(d, ['commit', '-q', '-m', 'install the landing check']);
-    assert.equal(r.status, 0, `commit the landing check: ${r.stderr}`);
-  }
-  registry(d, []);
-  return d;
-}
-
+const FEATURE = 'feature';
+const MAIN_REF = `refs/heads/${MAINLINE}`;
+const tip = (d, ref = MAIN_REF) => git(d, 'rev-parse', '-q', '--verify', ref).stdout.trim();
 const run = (d, args, env = {}) => spawnSync('git', args, { cwd: d, encoding: 'utf8', env: { ...ENV, ...env } });
+const REWIND = /: REFUSE - mainline-rewind: /;
+const DELETE = /: REFUSE - delete-mainline: /;
+const OWNER_LINE = `Only the owner rewinds or deletes ${MAINLINE}: ask the owner.`;
 
-/** Writes `rel` with `text` and commits it on the current branch, a fixture step with the hooks off (`env`: extra variables for the commit). */
-function commitFile(d, rel, text, env = {}) {
+/** Writes `rel` with `text` and commits it on the current branch, a fixture step with the hooks off. */
+function commitFile(d, rel, text) {
   fs.mkdirSync(path.dirname(path.join(d, rel)), { recursive: true });
   fs.writeFileSync(path.join(d, rel), text);
   git(d, 'add', rel);
-  const r = setup(d, ['commit', '-q', '-m', `edit ${rel}`], env);
+  const r = setup(d, ['commit', '-q', '-m', `edit ${rel}`]);
   assert.equal(r.status, 0, `commit ${rel}: ${r.stderr}`);
 }
 
-/** One ledger row of a review that read `baseTree -> tree`, in the codex or claude ledger. */
-function ledgerRow(d, tree, baseTree, { which = COUNTS, branch = LANDS, kind = 'adversarial' } = {}) {
-  assert.ok(LEDGERS[which], `no ${which} ledger directory bound in scripts/lib/run-sources.mjs`);
-  const file = path.join(d, LEDGERS[which], 'ledger.jsonl');
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.appendFileSync(file, `${JSON.stringify({ kind, outcome: 'ok', branch, tree, baseTree, at: new Date().toISOString() })}\n`);
-}
-
-const treeOf = (d, rev) => git(d, 'rev-parse', `${rev}^{tree}`).stdout.trim();
-/** A ledger row of a review of `branch` as it stands: from its merge base with the mainline to its tip. */
-function reviewed(d, branch = LANDS, opts = {}) {
-  const base = git(d, 'merge-base', MAINLINE, branch).stdout.trim();
-  ledgerRow(d, treeOf(d, branch), treeOf(d, base), opts);
-}
-const merge = (d, branch, env = {}) => run(d, ['merge', '--no-ff', '-q', '-m', `merge ${branch}`, branch], env);
-
-/** A landing repo whose branch LANDS changed `rel`, back on the mainline. */
-function landing(rel = MONEY, opts = {}) {
-  const d = landingRepo(opts);
-  setup(d, ['switch', '-q', '-c', LANDS]);
-  commitFile(d, rel, 'export const x = 1;\n');
-  setup(d, ['switch', '-q', MAINLINE]);
-  return d;
-}
-
-// The refusal quotes the landing line and never names the owner's override: an agent that reads it
-// must not learn the way past the check from it.
-function assertLandingRefused(d, m, verdict) {
-  assert.notEqual(m.status, 0, `a merge of ${LANDS} into ${MAINLINE} went through: ${m.stderr}`);
-  assert.match(m.stderr, REFUSAL);
-  assert.ok(m.stderr.includes('the landing check refused this merge: Landing: '), `the refusal does not quote the landing line: ${m.stderr}`);
-  assert.ok(m.stderr.includes(verdict), `the refusal is not ${verdict}: ${m.stderr}`);
-  assert.ok(!m.stderr.includes('HARNESS_LANDING'), `the refusal names the owner's override: ${m.stderr}`);
-}
-
-test('landing: a merge into the mainline of a branch that changed a critical path with no recorded review is refused', () => {
-  const d = landing();
-  const before = head(d);
-  const m = merge(d, LANDS);
-  assertLandingRefused(d, m, 'RE-REVIEW');
-  assert.equal(head(d), before);
-});
-
-test('landing: a cross-family review row that read the branch lets the merge through', () => {
-  const d = landing();
-  reviewed(d);
-  const m = merge(d, LANDS);
-  assert.equal(m.status, 0, `refused with a review of the branch: ${m.stderr}`);
-});
-
-test('landing: a critical edit after the review is refused for a re-review', () => {
-  const d = landing();
-  setup(d, ['switch', '-q', LANDS]);
-  reviewed(d, LANDS, { kind: 'review' });
-  commitFile(d, MONEY, 'export const x = 2;\n');
-  setup(d, ['switch', '-q', MAINLINE]);
-  const before = head(d);
-  const m = merge(d, LANDS);
-  assertLandingRefused(d, m, 'RE-REVIEW');
-  assert.equal(head(d), before);
-});
-
-test(`landing: on host ${HOST} a review in its own family's ledger alone is not enough`, () => {
-  const own = Object.keys(LEDGERS).find((k) => k !== COUNTS);
-  const d = landing();
-  reviewed(d, LANDS, { which: own });
-  const before = head(d);
-  const m = merge(d, LANDS);
-  assertLandingRefused(d, m, 'RE-REVIEW');
-  assert.equal(head(d), before);
-});
-
-test('landing: HARNESS_LANDING=owner merges past the check', () => {
-  const d = landing();
-  const m = merge(d, LANDS, OWNER_ENV);
-  assert.equal(m.status, 0, `the owner's merge was refused: ${m.stderr}`);
-});
-
-test('landing: a branch with no critical path merges with no review recorded', () => {
-  const d = landing('src/cold/y.js');
-  const m = merge(d, LANDS);
-  assert.equal(m.status, 0, `a cold branch was refused: ${m.stderr}`);
-});
-
-test('landing: the working-tree copy of the review gate is never what runs; a mainline without a committed one skips the check', () => {
-  const d = landing();
-  fs.rmSync(path.join(d, GATE));
-  assertLandingRefused(d, merge(d, LANDS), 'RE-REVIEW');
-  setup(d, ['merge', '--abort']);
-  const bare = landing(MONEY, { commit: false });
-  const m = merge(bare, LANDS);
-  assert.equal(m.status, 0, `refused with no committed ${GATE}: ${m.stderr}`);
-});
-
-test('landing: a conflicted merge concluded by a commit is checked by its result the same way', () => {
-  const d = landingRepo();
-  setup(d, ['switch', '-q', '-c', LANDS]);
-  commitFile(d, MONEY, 'export const x = 1;\n');
-  commitFile(d, 'a.txt', 'branch\n');
-  setup(d, ['switch', '-q', MAINLINE]);
-  commitFile(d, 'a.txt', 'mainline\n');
-  const m = setup(d, ['merge', '--no-ff', '-q', '-m', `merge ${LANDS}`, LANDS]);
-  assert.notEqual(m.status, 0, 'the merge was meant to conflict on a.txt');
-  assert.ok(fs.existsSync(path.join(d, '.git', 'MERGE_HEAD')), `no MERGE_HEAD after the conflict: ${m.stderr}`);
-  fs.writeFileSync(path.join(d, 'a.txt'), 'resolved\n');
-  git(d, 'add', 'a.txt');
-  const before = head(d);
-  const c = git(d, 'commit', '-q', '--no-edit');
-  assertLandingRefused(d, c, 'RE-REVIEW');
-  assert.equal(head(d), before);
-  reviewed(d);
-  const ok = git(d, 'commit', '-q', '--no-edit');
-  assert.equal(ok.status, 0, `refused with a review of the branch: ${ok.stderr}`);
-});
-
-test('landing: a clean auto-merge of a reviewed branch, where the mainline changed other lines of the same critical file, is refused', () => {
-  const d = landingRepo({ seed: { [MONEY]: lines('a', 'b', 'c', 'd', 'e', 'f', 'g') } });
-  setup(d, ['switch', '-q', '-c', LANDS]);
-  commitFile(d, MONEY, lines('A', 'b', 'c', 'd', 'e', 'f', 'g'));
-  reviewed(d);
-  setup(d, ['switch', '-q', MAINLINE]);
-  commitFile(d, MONEY, lines('a', 'b', 'c', 'd', 'e', 'f', 'G'), OWNER_ENV);
-  const before = head(d);
-  const m = merge(d, LANDS);
-  assertLandingRefused(d, m, 'RE-REVIEW');
-  assert.equal(head(d), before);
-  assert.equal(fs.readFileSync(path.join(d, MONEY), 'utf8'), lines('A', 'b', 'c', 'd', 'e', 'f', 'G'), 'the merge was meant to be clean');
-});
-
-test('landing: a conflict resolved to new critical content and concluded by git commit is refused', () => {
-  const d = landingRepo({ seed: { [MONEY]: lines('a', 'b') } });
-  setup(d, ['switch', '-q', '-c', LANDS]);
-  commitFile(d, MONEY, lines('branch', 'b'));
-  reviewed(d);
-  setup(d, ['switch', '-q', MAINLINE]);
-  commitFile(d, MONEY, lines('mainline', 'b'), OWNER_ENV);
-  assert.notEqual(setup(d, ['merge', '--no-ff', '-q', '-m', `merge ${LANDS}`, LANDS]).status, 0, `the merge was meant to conflict on ${MONEY}`);
-  fs.writeFileSync(path.join(d, MONEY), lines('neither', 'b'));
-  git(d, 'add', MONEY);
-  const before = head(d);
-  const c = git(d, 'commit', '-q', '--no-edit');
-  assertLandingRefused(d, c, 'RE-REVIEW');
-  assert.equal(head(d), before);
-});
-
-test('landing: a squash merge of an unreviewed critical edit, concluded by git commit on the mainline, is refused', () => {
-  const d = landing();
-  const s = setup(d, ['merge', '--squash', '-q', LANDS]);
-  assert.equal(s.status, 0, `git merge --squash: ${s.stderr}`);
-  const before = head(d);
-  const c = git(d, 'commit', '-q', '-m', 'squash');
-  assertLandingRefused(d, c, 'RE-REVIEW');
-  assert.equal(head(d), before);
-});
-
-test('landing: a merge by SHA, and a merge of a tag, of an unreviewed critical edit are refused', () => {
-  const d = landing();
-  const before = head(d);
-  const sha = git(d, 'rev-parse', LANDS).stdout.trim();
-  assertLandingRefused(d, merge(d, sha), 'RE-REVIEW');
-  assert.equal(head(d), before);
-  setup(d, ['merge', '--abort']);
-  setup(d, ['tag', 'landing-tag', LANDS]);
-  assertLandingRefused(d, merge(d, 'landing-tag'), 'RE-REVIEW');
-  assert.equal(head(d), before);
-});
-
-test('landing: a merge that spoofs a pull in GIT_REFLOG_ACTION is still checked', () => {
-  const d = landing();
-  const before = head(d);
-  assertLandingRefused(d, merge(d, LANDS, { GIT_REFLOG_ACTION: 'pull x' }), 'RE-REVIEW');
-  assert.equal(head(d), before);
-});
-
-test('landing: a branch that rebinds CRITICAL = [] (and GUARDS = []) in its own review-gate-core.mjs is refused: the mainline copy runs and sees a guard change', () => {
-  const d = landing();
-  setup(d, ['switch', '-q', LANDS]);
-  const core = 'scripts/lib/review-gate-core.mjs';
-  const text = fs.readFileSync(path.join(d, core), 'utf8');
-  const open = text
-    .replace(/^export const CRITICAL = (?:b\('review-gate-core', 'CRITICAL', )?\[[\s\S]*?\]\)?;/m, 'export const CRITICAL = [];')
-    .replace(/^export const GUARDS = (?:b\('review-gate-core', 'GUARDS', )?\[[\s\S]*?\]\)?;/m, 'export const GUARDS = [];');
-  assert.notEqual(open, text, `no CRITICAL or GUARDS binding in ${core} to rebind`);
-  commitFile(d, core, open);
-  setup(d, ['switch', '-q', MAINLINE]);
-  const before = head(d);
-  const m = merge(d, LANDS);
-  assertLandingRefused(d, m, 'NONE');
-  assert.ok(m.stderr.includes('a guard, a gate or a reviewed block changed'), `the refusal does not name the guard change: ${m.stderr}`);
-  assert.equal(head(d), before);
-});
-
 /**
- * A landing repo with a bare origin whose mainline holds an unreviewed critical edit (written from
- * another clone, where no hook runs), fetched, and a local mainline that diverged from it, editing
- * a.txt to `local`. The remote's copy of a.txt is `remote`, so a merge of the two conflicts only when
- * `conflict` is set; otherwise the remote leaves a.txt alone.
+ * A repo whose mainline has two commits and whose FEATURE branch is one commit ahead of it, the registry
+ * holding row 0 alone, back on the mainline (`gitDir`: the git directory kept apart from the checkout).
  */
-function remoteLanding({ conflict = false } = {}) {
-  const d = landingRepo();
-  const origin = tmp('harness-guard-origin-');
-  git(origin, 'init', '-q', '--bare', '-b', MAINLINE);
-  git(d, 'remote', 'add', 'origin', origin);
-  assert.equal(setup(d, ['push', '-q', 'origin', MAINLINE]).status, 0, 'push the mainline');
-  const other = path.join(tmp('harness-guard-clone-'), 'c');
-  assert.equal(git(path.dirname(other), 'clone', '-q', origin, other).status, 0, 'clone');
-  fs.mkdirSync(path.join(other, path.dirname(MONEY)), { recursive: true });
-  fs.writeFileSync(path.join(other, MONEY), 'export const x = 9;\n');
-  if (conflict) fs.writeFileSync(path.join(other, 'a.txt'), 'remote\n');
-  git(other, 'add', '-A');
-  assert.equal(git(other, 'commit', '-q', '-m', 'remote edit').status, 0, 'the remote edit');
-  assert.equal(git(other, 'push', '-q', 'origin', MAINLINE).status, 0, 'push the remote edit');
-  commitFile(d, 'a.txt', 'local\n');
-  assert.equal(setup(d, ['fetch', '-q', 'origin']).status, 0, 'fetch');
+function ahead({ gitDir } = {}) {
+  const d = repo({ gitDir });
+  registry(d, []);
+  commitFile(d, 'b.txt', 'mainline\n');
+  setup(d, ['switch', '-q', '-c', FEATURE]);
+  commitFile(d, 'src/feature.js', 'export const x = 1;\n');
+  setup(d, ['switch', '-q', MAINLINE]);
   return d;
 }
 
-test('landing: a clean merge of the remote mainline into a diverged local mainline trusts what the remote holds', () => {
-  const d = remoteLanding();
-  const m = merge(d, `origin/${MAINLINE}`);
-  assert.equal(m.status, 0, `the merge of origin/${MAINLINE} was refused: ${m.stderr}`);
-  assert.ok(fs.existsSync(path.join(d, MONEY)), 'the merge landed');
-  const p = remoteLanding();
-  const pull = run(p, ['pull', '-q', '--no-rebase', '--no-edit', 'origin', MAINLINE]);
-  assert.equal(pull.status, 0, `the pull of origin ${MAINLINE} was refused: ${pull.stderr}`);
-});
-
-test('landing: a conflicted pull of the remote mainline, concluded by git commit, trusts what the remote holds', () => {
-  const d = remoteLanding({ conflict: true });
-  assert.notEqual(setup(d, ['pull', '-q', '--no-rebase', '--no-edit', 'origin', MAINLINE]).status, 0, 'the pull was meant to conflict on a.txt');
-  fs.writeFileSync(path.join(d, 'a.txt'), 'resolved\n');
-  git(d, 'add', 'a.txt');
-  const c = git(d, 'commit', '-q', '--no-edit');
-  assert.equal(c.status, 0, `the commit that concludes the pull was refused: ${c.stderr}`);
-});
-
-/** A bin directory that holds the tools git and the guard run, and no node; `git` runs a command with it as PATH. */
-function noNode() {
-  const bin = tmp('harness-guard-bin-');
-  for (const tool of ['git', 'sh', 'awk', 'grep', 'sed', 'tr', 'head', 'basename', 'mktemp', 'rm', 'tar', 'cat']) {
-    const at = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8', env: ENV }).stdout.trim();
-    if (at.startsWith('/')) fs.symlinkSync(at, path.join(bin, tool));
-  }
-  const env = { ...ENV, PATH: bin };
-  assert.notEqual(spawnSync('sh', ['-c', 'command -v node'], { encoding: 'utf8', env }).status, 0, 'node is still on the test PATH');
-  return { bin, git: (d, args) => spawnSync(path.join(bin, 'git'), args, { cwd: d, encoding: 'utf8', env }) };
+// A refused rewind or deletion: git aborts the transaction, the ref keeps `before` ('' for one that was
+// absent), and the refusal ends with the owner line and names no way past it.
+function assertRefused(d, r, rule, before) {
+  assert.notEqual(r.status, 0, `${MAINLINE} was rewound or deleted: ${r.stderr}`);
+  assert.match(r.stderr, rule);
+  const line = r.stderr.split('\n').find((l) => REFUSAL.test(l)) ?? '';
+  assert.ok(line.endsWith(OWNER_LINE), `the refusal does not end "${OWNER_LINE}": ${line}`);
+  for (const way of ['HARNESS_LANDING', 'hooksPath', '--no-verify']) assert.ok(!r.stderr.includes(way), `the refusal names ${way}: ${r.stderr}`);
+  assert.equal(tip(d), before, `${MAINLINE} changed`);
 }
 
-test('landing: with no node on PATH the merge is refused, not let through', () => {
-  const d = landing();
-  const { bin } = noNode();
-  const env = { PATH: bin };
-  const before = head(d);
-  const m = spawnSync(path.join(bin, 'git'), ['merge', '--no-ff', '-q', '-m', 'merge', LANDS], { cwd: d, encoding: 'utf8', env: { ...ENV, ...env } });
-  assert.notEqual(m.status, 0, `merged with no node on PATH: ${m.stderr}`);
-  assert.match(m.stderr, REFUSAL);
-  assert.ok(m.stderr.includes('needs node, which is not on PATH'), `the refusal does not name the missing node: ${m.stderr}`);
-  assert.ok(!m.stderr.includes('HARNESS_LANDING'), `the refusal names the owner's override: ${m.stderr}`);
-  assert.equal(head(d), before);
-});
-
-// ---- every move of the mainline ref: the reference-transaction hook runs the same landing check
-
-const MAIN_REF = `refs/heads/${MAINLINE}`;
-const tip = (d, ref = MAIN_REF) => git(d, 'rev-parse', '-q', '--verify', ref).stdout.trim();
-
-// A refused move: git aborts the transaction, the mainline keeps `before` ('' for a ref that was
-// absent), and the refusal names the move and never the owner's override.
-function assertMoveRefused(d, r, before) {
-  assert.notEqual(r.status, 0, `the mainline moved to unreviewed critical content: ${r.stderr}`);
-  assert.match(r.stderr, REFUSAL);
-  assert.ok(r.stderr.includes(`move of ${MAINLINE}`), `the refusal does not name the move of ${MAINLINE}: ${r.stderr}`);
-  assert.ok(!r.stderr.includes('HARNESS_LANDING'), `the refusal names the owner's override: ${r.stderr}`);
-  assert.equal(tip(d), before, `${MAINLINE} moved`);
-}
-
-test('move: a fast-forward merge of an unreviewed critical edit onto the mainline is refused, and the mainline does not move', () => {
-  const d = landing();
-  assertMoveRefused(d, run(d, ['merge', '--ff-only', '-q', LANDS]), tip(d));
-});
-
-test('move: a fast-forward pull from the repository itself is refused', () => {
-  const d = landing();
-  assertMoveRefused(d, run(d, ['pull', '-q', '--ff-only', d, LANDS]), tip(d));
-});
-
-test('move: update-ref of the mainline to the edit is refused', () => {
-  const d = landing();
-  assertMoveRefused(d, run(d, ['update-ref', MAIN_REF, LANDS]), tip(d));
-});
-
-test('move: reset --hard of the mainline to the edit is refused', () => {
-  const d = landing();
-  assertMoveRefused(d, run(d, ['reset', '-q', '--hard', LANDS]), tip(d));
-});
-
-test('move: branch -f of the mainline from the branch checked out is refused', () => {
-  const d = landing();
-  setup(d, ['switch', '-q', LANDS]);
-  assertMoveRefused(d, run(d, ['branch', '-f', MAINLINE, LANDS]), tip(d));
-});
-
-/** A bare origin cloned from `d` whose mainline holds `d`'s LANDS tip (moved there, where no hook runs), as d's origin. */
-function originAt(d) {
-  const origin = path.join(tmp('harness-guard-origin-'), 'o.git');
-  assert.equal(git(path.dirname(origin), 'clone', '-q', '--bare', d, origin).status, 0, 'clone --bare');
-  assert.equal(git(origin, 'update-ref', MAIN_REF, `refs/heads/${LANDS}`).status, 0, 'the origin mainline at the edit');
-  git(d, 'remote', 'add', 'origin', origin);
-  return tip(d, LANDS);
-}
-
-test('move: a fast-forward to what the remote mainline holds passes, fetched first or fetched into the mainline', () => {
-  const d = landing();
-  const at = originAt(d);
-  const f = setup(d, ['fetch', '-q', 'origin']);
-  assert.equal(f.status, 0, `git fetch origin: ${f.stderr}`);
-  const m = run(d, ['merge', '--ff-only', '-q', `origin/${MAINLINE}`]);
-  assert.equal(m.status, 0, `the fast-forward to origin/${MAINLINE} was refused: ${m.stderr}`);
-  assert.equal(tip(d), at);
-  // one transaction moves the mainline and its remote-tracking ref: the remote line is trusted
-  const e = landing();
-  const there = originAt(e);
-  setup(e, ['switch', '-q', LANDS]);
-  const g = run(e, ['fetch', '-q', 'origin', `${MAINLINE}:${MAINLINE}`]);
-  assert.equal(g.status, 0, `git fetch origin ${MAINLINE}:${MAINLINE} was refused: ${g.stderr}`);
-  assert.equal(tip(e), there);
-});
-
-test('move: a fetch into the mainline from a path that is no configured remote is refused, on every git', () => {
-  const d = landing();
-  const other = path.join(tmp('harness-guard-other-'), 'o.git');
-  assert.equal(git(path.dirname(other), 'clone', '-q', '--bare', d, other).status, 0, 'clone --bare');
-  assert.equal(git(other, 'update-ref', MAIN_REF, `refs/heads/${LANDS}`).status, 0, 'the other mainline at the edit');
-  setup(d, ['switch', '-q', LANDS]);
+test('merge: a --no-ff merge onto the mainline with no review recorded goes through; a committed review gate that refuses everything never runs', () => {
+  const d = ahead();
+  const ran = path.join(tmp('harness-guard-gate-'), 'ran');
+  commitFile(d, 'scripts/review-gate.mjs', `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(ran)}, 'ran');\nprocess.stdout.write('Landing: x REFUSE\\n');\nprocess.exit(1);\n`);
   const before = tip(d);
-  // its FETCH_HEAD line names the mainline, but of a URL no remote holds
-  assertMoveRefused(d, run(d, ['fetch', '-q', other, `${MAINLINE}:${MAINLINE}`]), before);
+  const m = run(d, ['merge', '--no-ff', '-q', '-m', `merge ${FEATURE}`, FEATURE]);
+  assert.equal(m.status, 0, `the merge was refused: ${m.stderr}`);
+  assert.equal(tip(d, `${MAIN_REF}^1`), before, 'the mainline before is the first parent');
+  assert.equal(tip(d, `${MAIN_REF}^2`), tip(d, `refs/heads/${FEATURE}`), 'the branch is the second parent');
+  assert.ok(!fs.existsSync(ran), 'a review gate ran');
 });
 
-const REWIND = /: REFUSE - mainline-rewind: /;
-const DELETE = /: REFUSE - delete-mainline: /;
+test('merge: a squash merge and a conflicted merge, each concluded by git commit on the mainline, go through with no review', () => {
+  const d = ahead();
+  assert.equal(setup(d, ['merge', '--squash', '-q', FEATURE]).status, 0, 'git merge --squash');
+  const s = git(d, 'commit', '-q', '-m', 'squash');
+  assert.equal(s.status, 0, `the squash commit was refused: ${s.stderr}`);
+  const c = ahead();
+  setup(c, ['switch', '-q', FEATURE]);
+  commitFile(c, 'a.txt', 'branch\n');
+  setup(c, ['switch', '-q', MAINLINE]);
+  commitFile(c, 'a.txt', 'mainline\n');
+  assert.notEqual(setup(c, ['merge', '--no-ff', '-q', '-m', `merge ${FEATURE}`, FEATURE]).status, 0, 'the merge was meant to conflict on a.txt');
+  fs.writeFileSync(path.join(c, 'a.txt'), 'resolved\n');
+  git(c, 'add', 'a.txt');
+  const r = git(c, 'commit', '-q', '--no-edit');
+  assert.equal(r.status, 0, `the commit that concludes the merge was refused: ${r.stderr}`);
+  assert.equal(tip(c, `${MAIN_REF}^2`), tip(c, `refs/heads/${FEATURE}`), 'a merge commit');
+});
 
-test('move: a rewind of the mainline (reset --hard HEAD~1) is refused, and HARNESS_LANDING=owner rewinds it', () => {
-  const d = landing();
+test('move: a fast-forward of the mainline passes: merge --ff-only, pull --ff-only, update-ref, reset --hard, branch -f and a fetch into it', () => {
+  for (const [label, args, from] of [
+    ['merge --ff-only', () => ['merge', '--ff-only', '-q', FEATURE]],
+    ['pull --ff-only from the repository itself', (d) => ['pull', '-q', '--ff-only', d, FEATURE]],
+    ['update-ref', () => ['update-ref', MAIN_REF, FEATURE]],
+    ['reset --hard', () => ['reset', '-q', '--hard', FEATURE]],
+    ['branch -f from the branch checked out', () => ['branch', '-f', MAINLINE, FEATURE], FEATURE],
+    ['fetch from a path into the mainline', (d) => ['fetch', '-q', d, `${FEATURE}:${MAINLINE}`], FEATURE],
+  ]) {
+    const d = ahead();
+    if (from) setup(d, ['switch', '-q', from]);
+    const r = run(d, args(d));
+    assert.equal(r.status, 0, `${label} was refused: ${r.stderr}`);
+    assert.equal(tip(d), tip(d, `refs/heads/${FEATURE}`), `${label}: ${MAINLINE} did not move`);
+  }
+});
+
+test('move: a rewind of the mainline (reset --hard HEAD~1) is refused, naming no way past it; with the hooks off, as the owner runs it, it rewinds', () => {
+  const d = ahead();
   const before = tip(d);
   const back = tip(d, `${MAINLINE}~1`);
-  const r = run(d, ['reset', '-q', '--hard', 'HEAD~1']);
-  assertMoveRefused(d, r, before);
-  assert.match(r.stderr, REWIND);
-  const own = run(d, ['reset', '-q', '--hard', 'HEAD~1'], OWNER_ENV);
-  assert.equal(own.status, 0, `the owner's rewind was refused: ${own.stderr}`);
+  assertRefused(d, run(d, ['reset', '-q', '--hard', 'HEAD~1']), REWIND, before);
+  const own = setup(d, ['reset', '-q', '--hard', 'HEAD~1']);
+  assert.equal(own.status, 0, `the rewind with the hooks off: ${own.stderr}`);
   assert.equal(tip(d), back);
 });
 
 test('move: an amend of the mainline tip is refused (mainline-rewind)', () => {
-  const d = landing();
+  const d = ahead();
   const c = commit(d, 'cold');
-  assert.equal(c.moved, true, `a non-critical commit on ${MAINLINE}: ${c.stderr}`);
-  const before = tip(d);
-  const r = run(d, ['commit', '-q', '--amend', '-m', 'x']);
-  assertMoveRefused(d, r, before);
-  assert.match(r.stderr, REWIND);
+  assert.equal(c.moved, true, `a commit on ${MAINLINE}: ${c.stderr}`);
+  assertRefused(d, run(d, ['commit', '-q', '--amend', '-m', 'x']), REWIND, tip(d));
 });
 
 test('move: reset --hard of the mainline to a commit on another line of history is refused (mainline-rewind)', () => {
-  const d = landing();
+  const d = ahead();
   setup(d, ['switch', '-q', '-c', 'side', `${MAINLINE}~1`]);
   commitFile(d, 'side.txt', 'side\n');
   setup(d, ['switch', '-q', MAINLINE]);
-  const before = tip(d);
-  const r = run(d, ['reset', '-q', '--hard', 'side']);
-  assertMoveRefused(d, r, before);
-  assert.match(r.stderr, REWIND);
+  assertRefused(d, run(d, ['reset', '-q', '--hard', 'side']), REWIND, tip(d));
 });
 
 test('move: git branch -m of the mainline to another name is refused (delete-mainline)', () => {
-  const d = landing();
-  const before = tip(d);
-  const r = run(d, ['branch', '-m', 'other']);
-  assert.notEqual(r.status, 0, `${MAINLINE} was renamed: ${r.stderr}`);
-  assert.match(r.stderr, DELETE);
-  assert.ok(!r.stderr.includes('HARNESS_LANDING'), `the refusal names the owner's override: ${r.stderr}`);
-  assert.equal(tip(d), before, `${MAINLINE} is gone or moved`);
+  const d = ahead();
+  assertRefused(d, run(d, ['branch', '-m', 'other']), DELETE, tip(d));
 });
 
 test('move: git pack-refs --all and git gc pass and keep the mainline', () => {
-  const d = landing();
+  const d = ahead();
   const before = tip(d);
-  const lands = tip(d, `refs/heads/${LANDS}`);
+  const lands = tip(d, `refs/heads/${FEATURE}`);
   const p = run(d, ['pack-refs', '--all']);
   assert.equal(p.status, 0, `git pack-refs --all: ${p.stderr}`);
   const g = run(d, ['gc', '-q']);
   assert.equal(g.status, 0, `git gc: ${g.stderr}`);
   assert.equal(tip(d), before);
-  assert.equal(tip(d, `refs/heads/${LANDS}`), lands);
+  assert.equal(tip(d, `refs/heads/${FEATURE}`), lands);
 });
 
 test('move: update-ref -d of the mainline after pack-refs --all --no-prune (loose and packed at the tip) is refused (delete-mainline)', () => {
-  const d = landing();
-  setup(d, ['switch', '-q', LANDS]);
-  const before = tip(d);
+  const d = ahead();
+  setup(d, ['switch', '-q', FEATURE]);
   assert.equal(setup(d, ['pack-refs', '--all', '--no-prune']).status, 0, 'git pack-refs --all --no-prune');
   assert.ok(fs.existsSync(path.join(d, '.git', 'refs', 'heads', MAINLINE)), `the loose ${MAINLINE} was pruned`);
-  const del = run(d, ['update-ref', '-d', MAIN_REF]);
-  assert.notEqual(del.status, 0, `${MAINLINE} was deleted: ${del.stderr}`);
-  assert.match(del.stderr, DELETE);
-  assert.ok(!del.stderr.includes('HARNESS_LANDING'), `the refusal names the owner's override: ${del.stderr}`);
-  assert.equal(tip(d), before, `${MAINLINE} changed`);
+  assertRefused(d, run(d, ['update-ref', '-d', MAIN_REF]), DELETE, tip(d));
 });
 
-test('replace: a replacement that makes the edit read as the mainline is no rewind; update-ref to it is refused', () => {
-  const d = landing();
-  const before = tip(d);
-  assert.equal(setup(d, ['replace', tip(d, LANDS), before]).status, 0, 'git replace');
-  assertMoveRefused(d, run(d, ['update-ref', MAIN_REF, LANDS]), before);
-});
-
-test('graft: a graft that makes the edit an ancestor of the mainline is no rewind; update-ref to it is refused', () => {
-  const d = landing();
-  const before = tip(d);
-  fs.mkdirSync(path.join(d, '.git', 'info'), { recursive: true });
-  fs.writeFileSync(path.join(d, '.git', 'info', 'grafts'), `${before} ${tip(d, LANDS)}\n`);
-  assertMoveRefused(d, run(d, ['update-ref', MAIN_REF, LANDS]), before);
-});
-
-test('replace, commit: a replacement of the staged tree by the mainline\'s does not hide the unread edit from the commit', () => {
-  const d = landingRepo();
-  fs.mkdirSync(path.join(d, path.dirname(MONEY)), { recursive: true });
-  fs.writeFileSync(path.join(d, MONEY), 'export const x = 1;\n');
-  git(d, 'add', MONEY);
-  const staged = setup(d, ['write-tree']).stdout.trim();
-  assert.equal(setup(d, ['replace', staged, `${MAINLINE}^{tree}`]).status, 0, 'git replace of the staged tree');
-  const before = head(d);
-  const c = git(d, 'commit', '-q', '-m', 'unread');
-  assert.notEqual(c.status, 0, `committed the unread edit behind a replacement: ${c.stderr}`);
-  assert.match(c.stderr, REFUSAL);
-  assert.ok(c.stderr.includes('the landing check refused this '), `not refused by the landing check: ${c.stderr}`);
-  assert.equal(head(d), before);
-});
-
-test('move: a cross-family review row that read the edit lets the fast-forward through', () => {
-  const d = landing();
-  reviewed(d);
-  const r = run(d, ['merge', '--ff-only', '-q', LANDS]);
-  assert.equal(r.status, 0, `refused with a review of the branch: ${r.stderr}`);
-  assert.equal(tip(d), tip(d, LANDS));
-});
-
-test('move: HARNESS_LANDING=owner fast-forwards past the check', () => {
-  const d = landing();
-  const r = run(d, ['merge', '--ff-only', '-q', LANDS], OWNER_ENV);
-  assert.equal(r.status, 0, `the owner's fast-forward was refused: ${r.stderr}`);
-  assert.equal(tip(d), tip(d, LANDS));
-});
-
-test('move: with no node on PATH a commit on a branch passes (no mainline line, nothing spawned) and the fast-forward is refused', () => {
-  const d = landing();
-  const nn = noNode();
-  setup(d, ['switch', '-q', LANDS]);
-  fs.writeFileSync(path.join(d, 'b.txt'), 'branch\n');
-  git(d, 'add', 'b.txt');
-  const c = nn.git(d, ['commit', '-q', '-m', 'branch work']);
-  assert.equal(c.status, 0, `a commit on ${LANDS} with no node: ${c.stderr}`);
+test('replace and graft: a replacement or a graft that makes a rewind read as a fast-forward is still refused (mainline-rewind)', () => {
+  const d = ahead();
+  setup(d, ['switch', '-q', '-c', 'side', `${MAINLINE}~1`]);
+  commitFile(d, 'side.txt', 'side\n');
   setup(d, ['switch', '-q', MAINLINE]);
   const before = tip(d);
-  const m = nn.git(d, ['merge', '--ff-only', '-q', LANDS]);
-  assert.notEqual(m.status, 0, `fast-forwarded with no node on PATH: ${m.stderr}`);
-  assert.ok(m.stderr.includes('needs node, which is not on PATH'), `the refusal does not name the missing node: ${m.stderr}`);
-  assert.ok(!m.stderr.includes('HARNESS_LANDING'), `the refusal names the owner's override: ${m.stderr}`);
-  assert.equal(tip(d), before);
+  const side = tip(d, 'refs/heads/side');
+  // a replacement of side whose parent is the mainline tip: git reads the mainline as side's ancestor
+  assert.equal(setup(d, ['replace', '--graft', side, before]).status, 0, 'git replace --graft');
+  assert.equal(run(d, ['merge-base', '--is-ancestor', before, side]).status, 0, 'the replacement hides the rewind from git');
+  assertRefused(d, run(d, ['update-ref', MAIN_REF, side]), REWIND, before);
+  assert.equal(setup(d, ['replace', '-d', side]).status, 0, 'git replace -d');
+  // the same through a grafts file
+  fs.mkdirSync(path.join(d, '.git', 'info'), { recursive: true });
+  fs.writeFileSync(path.join(d, '.git', 'info', 'grafts'), `${side} ${before}\n`);
+  assert.equal(run(d, ['merge-base', '--is-ancestor', before, side]).status, 0, 'the graft hides the rewind from git');
+  assertRefused(d, run(d, ['update-ref', MAIN_REF, side]), REWIND, before);
 });
 
-test('move: deleting the mainline is refused; the owner deletes it; creating it again at the edit is checked against the remote mainline', () => {
-  const d = landing();
-  assert.equal(setup(d, ['update-ref', `refs/remotes/origin/${MAINLINE}`, MAIN_REF]).status, 0, 'a remote mainline at the old tip');
-  setup(d, ['switch', '-q', LANDS]);
-  const before = tip(d);
-  const del = run(d, ['update-ref', '-d', MAIN_REF]);
-  assert.notEqual(del.status, 0, `${MAINLINE} was deleted: ${del.stderr}`);
-  assert.match(del.stderr, DELETE);
-  assert.ok(!del.stderr.includes('HARNESS_LANDING'), `the refusal names the owner's override: ${del.stderr}`);
-  assert.equal(tip(d), before, `${MAINLINE} changed`);
-  const own = run(d, ['update-ref', '-d', MAIN_REF], OWNER_ENV);
-  assert.equal(own.status, 0, `the owner's deletion was refused: ${own.stderr}`);
+/** A bin directory that holds the tools git and the guard run, and no node; `git` runs a command with it as PATH. */
+function noNode() {
+  const bin = tmp('harness-guard-bin-');
+  for (const tool of ['git', 'sh', 'awk', 'grep', 'sed', 'tr', 'head', 'tail', 'cut', 'basename', 'cat']) {
+    const at = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8', env: ENV }).stdout.trim();
+    if (at.startsWith('/')) fs.symlinkSync(at, path.join(bin, tool));
+  }
+  const env = { ...ENV, PATH: bin };
+  assert.notEqual(spawnSync('sh', ['-c', 'command -v node'], { encoding: 'utf8', env }).status, 0, 'node is still on the test PATH');
+  return (d, args) => spawnSync(path.join(bin, 'git'), args, { cwd: d, encoding: 'utf8', env });
+}
+
+test('move: with no node on PATH a branch commit and a fast-forward of the mainline pass, and a rewind is refused: the guard runs no node', () => {
+  const d = ahead();
+  const nn = noNode();
+  setup(d, ['switch', '-q', FEATURE]);
+  fs.writeFileSync(path.join(d, 'c.txt'), 'branch\n');
+  git(d, 'add', 'c.txt');
+  const c = nn(d, ['commit', '-q', '-m', 'branch work']);
+  assert.equal(c.status, 0, `a commit on ${FEATURE} with no node: ${c.stderr}`);
+  setup(d, ['switch', '-q', MAINLINE]);
+  const m = nn(d, ['merge', '--ff-only', '-q', FEATURE]);
+  assert.equal(m.status, 0, `the fast-forward with no node: ${m.stderr}`);
+  assert.equal(tip(d), tip(d, `refs/heads/${FEATURE}`));
+  assertRefused(d, nn(d, ['reset', '-q', '--hard', 'HEAD~1']), REWIND, tip(d));
+});
+
+test('move: deleting the mainline is refused; with the hooks off the owner deletes it; creating it again passes', () => {
+  const d = ahead();
+  setup(d, ['switch', '-q', FEATURE]);
+  assertRefused(d, run(d, ['update-ref', '-d', MAIN_REF]), DELETE, tip(d));
+  assert.equal(setup(d, ['update-ref', '-d', MAIN_REF]).status, 0, 'the deletion with the hooks off');
   assert.equal(tip(d), '');
-  assertMoveRefused(d, run(d, ['update-ref', MAIN_REF, LANDS]), '');
+  const r = run(d, ['update-ref', MAIN_REF, FEATURE]);
+  assert.equal(r.status, 0, `creating ${MAINLINE} again was refused: ${r.stderr}`);
+  assert.equal(tip(d), tip(d, `refs/heads/${FEATURE}`));
 });
 
 // git's files backend renames in steps: the old name goes first, then the mainline, so the refusal comes
 // after the old name is gone. The refusal names the command that brings it back.
 test('move: git branch -M of another branch onto the mainline is refused (delete-mainline) and names the restore command', () => {
-  const d = landing();
-  setup(d, ['switch', '-q', '-c', 'feature']);
-  commitFile(d, 'feature.txt', 'feature\n');
-  const old = tip(d, 'refs/heads/feature');
+  const d = ahead();
+  setup(d, ['switch', '-q', FEATURE]);
+  const old = tip(d, `refs/heads/${FEATURE}`);
   const before = tip(d);
   const r = run(d, ['branch', '-M', MAINLINE]);
-  assert.notEqual(r.status, 0, `feature was renamed onto ${MAINLINE}: ${r.stderr}`);
-  const m = /: REFUSE - delete-mainline: .* git already removed feature; git branch feature ([0-9a-f]{40}) restores it\./.exec(r.stderr);
+  assertRefused(d, r, DELETE, before);
+  const m = new RegExp(`: REFUSE - delete-mainline: .* git already removed ${FEATURE}; git branch ${FEATURE} ([0-9a-f]{40}) restores it\\.`).exec(r.stderr);
   assert.ok(m, `the refusal does not name the restore command: ${r.stderr}`);
-  assert.equal(m[1], old, 'the restore command names another commit than the old tip of feature');
-  assert.equal(tip(d), before, `${MAINLINE} changed`);
-  const back = run(d, ['branch', 'feature', m[1]]);
-  assert.equal(back.status, 0, `git branch feature ${m[1]}: ${back.stderr}`);
-  assert.equal(tip(d, 'refs/heads/feature'), old);
+  assert.equal(m[1], old, `the restore command names another commit than the old tip of ${FEATURE}`);
+  const back = run(d, ['branch', FEATURE, m[1]]);
+  assert.equal(back.status, 0, `git branch ${FEATURE} ${m[1]}: ${back.stderr}`);
+  assert.equal(tip(d, `refs/heads/${FEATURE}`), old);
 });
 
-test('landing: a copy (RUNTIME_DIR empty) with no committed gate at the base but .agents/harness.json there passes, as before', () => {
-  // the mainline holds .agents/harness.json and no review gate; LANDS changed a critical path, unreviewed
-  const v14 = () => {
-    const d = repo();
-    commitFile(d, '.agents/harness.json', `${JSON.stringify({ mainline: MAINLINE })}\n`);
-    registry(d, []);
-    setup(d, ['switch', '-q', '-c', LANDS]);
-    commitFile(d, MONEY, 'export const x = 1;\n');
-    setup(d, ['switch', '-q', MAINLINE]);
-    return d;
-  };
-  const d = v14();
-  const m = merge(d, LANDS);
-  assert.equal(m.status, 0, `a merge with no committed ${GATE} was refused: ${m.stderr}`);
-  const f = v14();
-  const ff = run(f, ['merge', '--ff-only', '-q', LANDS]);
-  assert.equal(ff.status, 0, `a fast-forward with no committed ${GATE} was refused: ${ff.stderr}`);
-  assert.equal(tip(f), tip(f, `refs/heads/${LANDS}`));
+// ---- a move made from outside the working tree: the hook reads only refs, so it decides the same from
+// inside .git, with --git-dir or GIT_DIR, and in a bare repository (the hooks path is absolute, so git runs it)
+
+test('outside: from inside .git, under .git, with GIT_DIR or --git-dir from another directory, or -c core.bare=true, a rewind is refused and a fast-forward passes', () => {
+  for (const [label, at, pre, env] of [
+    ['inside .git', (d) => path.join(d, '.git'), [], () => ({})],
+    ['under .git', (d) => path.join(d, '.git', 'refs'), [], () => ({})],
+    ['GIT_DIR from another directory', () => tmp('harness-guard-elsewhere-'), [], (d) => ({ GIT_DIR: path.join(d, '.git') })],
+    ['GIT_DIR and GIT_WORK_TREE from another directory', () => tmp('harness-guard-elsewhere-'), [], (d) => ({ GIT_DIR: path.join(d, '.git'), GIT_WORK_TREE: d })],
+    ['--git-dir from another directory', () => tmp('harness-guard-elsewhere-'), (d) => [`--git-dir=${path.join(d, '.git')}`], () => ({})],
+    ['-c core.bare=true inside .git', (d) => path.join(d, '.git'), () => ['-c', 'core.bare=true'], () => ({})],
+  ]) {
+    const d = ahead();
+    const before = tip(d);
+    const words = typeof pre === 'function' ? pre(d) : pre;
+    const cwd = at(d);
+    const back = run(cwd, [...words, 'update-ref', MAIN_REF, tip(d, `${MAINLINE}~1`)], env(d));
+    assert.notEqual(back.status, 0, `${label}: the rewind went through`);
+    assertRefused(d, back, REWIND, before);
+    const ff = run(cwd, [...words, 'update-ref', MAIN_REF, tip(d, `refs/heads/${FEATURE}`)], env(d));
+    assert.equal(ff.status, 0, `${label}: the fast-forward was refused: ${ff.stderr}`);
+    assert.equal(tip(d), tip(d, `refs/heads/${FEATURE}`), `${label}: ${MAINLINE} did not move`);
+  }
 });
 
-// ---- a move made from outside the working tree: inside .git, or with --git-dir or GIT_DIR from another
-// directory, the guard cannot read the working tree, so it refuses (the hooks path is absolute, so git runs it)
-
-const OUTSIDE = 'outside the working tree';
-/** A refused move that names git running outside the working tree. */
-function assertOutsideRefused(d, r, before) {
-  assertMoveRefused(d, r, before);
-  assert.ok(r.stderr.includes(OUTSIDE), `the refusal does not say git ran ${OUTSIDE}: ${r.stderr}`);
-}
-
-test('outside: update-ref of the mainline run from inside .git is refused', () => {
-  const d = landing();
-  assertOutsideRefused(d, run(path.join(d, '.git'), ['update-ref', MAIN_REF, LANDS]), tip(d));
-});
-
-test('outside: update-ref of the mainline run from under .git is refused', () => {
-  const d = landing();
-  assertOutsideRefused(d, run(path.join(d, '.git', 'refs'), ['update-ref', MAIN_REF, LANDS]), tip(d));
-});
-
-test('outside: update-ref with GIT_DIR from another directory is refused', () => {
-  const d = landing();
-  assertOutsideRefused(d, run(tmp('harness-guard-elsewhere-'), ['update-ref', MAIN_REF, LANDS], { GIT_DIR: path.join(d, '.git') }), tip(d));
-});
-
-test('outside: update-ref with --git-dir from another directory is refused', () => {
-  const d = landing();
-  assertOutsideRefused(d, run(tmp('harness-guard-elsewhere-'), [`--git-dir=${path.join(d, '.git')}`, 'update-ref', MAIN_REF, LANDS]), tip(d));
-});
-
-test('outside: -c core.bare=true from inside .git is still refused', () => {
-  const d = landing();
-  assertOutsideRefused(d, run(path.join(d, '.git'), ['-c', 'core.bare=true', 'update-ref', MAIN_REF, LANDS]), tip(d));
-});
-
-test('outside: a bare clone, with the same absolute hooks path, moves its mainline', () => {
-  const d = landing();
+test('outside: in a bare clone and from a separate git directory, a rewind is refused and a fast-forward passes', () => {
+  const d = ahead();
   const bare = path.join(tmp('harness-guard-bare-'), 'b.git');
   assert.equal(setup(path.dirname(bare), ['clone', '-q', '--bare', d, bare]).status, 0, 'clone --bare');
   assert.equal(git(bare, 'config', 'core.hooksPath', hooksDir()).status, 0);
-  const at = tip(d, LANDS);
-  const r = run(bare, ['update-ref', MAIN_REF, at]);
-  assert.equal(r.status, 0, `the bare repository's move was refused: ${r.stderr}`);
-  assert.equal(tip(bare), at);
-});
-
-/** A landing repo whose git directory is kept apart from the checkout; returns both. */
-function separate() {
+  const front = tip(d, `refs/heads/${FEATURE}`);
+  const before = tip(bare);
+  assertRefused(bare, run(bare, ['update-ref', MAIN_REF, tip(bare, `${MAINLINE}~1`)]), REWIND, before);
+  const ff = run(bare, ['update-ref', MAIN_REF, front]);
+  assert.equal(ff.status, 0, `the bare repository's fast-forward was refused: ${ff.stderr}`);
+  assert.equal(tip(bare), front);
   const gd = path.join(tmp('harness-guard-gitdir-'), 'g');
-  return { d: landing(MONEY, { gitDir: gd }), gd };
-}
-
-test('outside: a separate git directory is no bare repository; update-ref of the mainline run from it is refused', () => {
-  const { d, gd } = separate();
-  const before = tip(d);
-  const r = run(d, ['update-ref', MAIN_REF, LANDS]);
-  assertMoveRefused(d, r, before);
-  assert.ok(!r.stderr.includes(OUTSIDE), `from the working tree, refused as ${OUTSIDE}: ${r.stderr}`);
-  assertOutsideRefused(d, run(gd, ['update-ref', MAIN_REF, LANDS]), before);
-});
-
-test('outside: a separate git directory with core.bare set in its config is still refused', () => {
-  const { d, gd } = separate();
-  assert.equal(setup(gd, ['config', 'core.bare', 'true']).status, 0);
-  assertOutsideRefused(d, run(gd, ['update-ref', MAIN_REF, LANDS]), tip(d));
-});
-
-test('outside: a separate git directory with -c core.bare=true on the move is still refused', () => {
-  const { d, gd } = separate();
-  assertOutsideRefused(d, run(gd, ['-c', 'core.bare=true', 'update-ref', MAIN_REF, LANDS]), tip(d));
-});
-
-test('outside: a bare clone with a linked worktree, run from the bare directory, is refused', () => {
-  const d = landing();
-  const bare = path.join(tmp('harness-guard-bare-'), 'b.git');
-  assert.equal(setup(path.dirname(bare), ['clone', '-q', '--bare', d, bare]).status, 0, 'clone --bare');
-  assert.equal(git(bare, 'config', 'core.hooksPath', hooksDir()).status, 0);
-  const wt = path.join(tmp('harness-guard-wt-'), 'w');
-  const w = setup(bare, ['worktree', 'add', '-q', wt, '-b', 'side']);
-  assert.equal(w.status, 0, `git worktree add: ${w.stderr}`);
-  assertOutsideRefused(bare, run(bare, ['update-ref', MAIN_REF, tip(d, LANDS)]), tip(bare));
-});
-
-test('outside: GIT_DIR with GIT_WORK_TREE from another directory reaches the landing check, which refuses the move', () => {
-  const d = landing();
-  const r = run(tmp('harness-guard-elsewhere-'), ['update-ref', MAIN_REF, LANDS], { GIT_DIR: path.join(d, '.git'), GIT_WORK_TREE: d });
-  assertMoveRefused(d, r, tip(d));
-  assert.ok(r.stderr.includes(`the landing check refused this move of ${MAINLINE}: Landing: `), `not refused by the landing check: ${r.stderr}`);
-  assert.ok(!r.stderr.includes(OUTSIDE), `refused as ${OUTSIDE}: ${r.stderr}`);
+  const s = ahead({ gitDir: gd });
+  for (const cwd of [s, gd]) assertRefused(s, run(cwd, ['update-ref', MAIN_REF, tip(s, `${MAINLINE}~1`)]), REWIND, tip(s));
+  const sf = run(gd, ['update-ref', MAIN_REF, tip(s, `refs/heads/${FEATURE}`)]);
+  assert.equal(sf.status, 0, `the fast-forward from the separate git directory was refused: ${sf.stderr}`);
 });
 
 test('outside: a fetch of the remote mainline into the mainline from a linked worktree passes', () => {
-  const d = landing();
-  const there = originAt(d);
-  setup(d, ['switch', '-q', LANDS]);
+  const d = ahead();
+  const origin = path.join(tmp('harness-guard-origin-'), 'o.git');
+  assert.equal(git(path.dirname(origin), 'clone', '-q', '--bare', d, origin).status, 0, 'clone --bare');
+  assert.equal(git(origin, 'update-ref', MAIN_REF, `refs/heads/${FEATURE}`).status, 0, 'the origin mainline ahead');
+  git(d, 'remote', 'add', 'origin', origin);
+  setup(d, ['switch', '-q', FEATURE]);
   const wt = worktree(d, 'probe/third');
   const r = run(wt, ['fetch', '-q', 'origin', `${MAINLINE}:${MAINLINE}`]);
   assert.equal(r.status, 0, `git fetch origin ${MAINLINE}:${MAINLINE} from a linked worktree was refused: ${r.stderr}`);
-  assert.equal(tip(d), there);
-});
-
-test('landing: NODE_OPTIONS cannot run code before the gate; the unread edit committed on the mainline is refused', () => {
-  const d = landingRepo();
-  fs.mkdirSync(path.join(d, path.dirname(MONEY)), { recursive: true });
-  fs.writeFileSync(path.join(d, MONEY), 'export const x = 1;\n');
-  git(d, 'add', MONEY);
-  const before = head(d);
-  const c = run(d, ['commit', '-q', '-m', 'unread'], { NODE_OPTIONS: '--import=data:text/javascript,process.exit(0)' });
-  assertLandingRefused(d, c, 'RE-REVIEW');
-  assert.equal(head(d), before);
-});
-
-test('landing: a node that exits 0 and prints no PASS line is refused', () => {
-  const d = landingRepo();
-  const shim = tmp('harness-guard-shim-');
-  fs.writeFileSync(path.join(shim, 'node'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  fs.mkdirSync(path.join(d, path.dirname(MONEY)), { recursive: true });
-  fs.writeFileSync(path.join(d, MONEY), 'export const x = 1;\n');
-  git(d, 'add', MONEY);
-  const before = head(d);
-  const c = run(d, ['commit', '-q', '-m', 'unread'], { PATH: `${shim}${path.delimiter}${ENV.PATH}` });
-  assert.notEqual(c.status, 0, `committed past a node that printed nothing: ${c.stderr}`);
-  assert.match(c.stderr, REFUSAL);
-  assert.ok(c.stderr.includes('printed no PASS line'), `the refusal does not say no PASS line was printed: ${c.stderr}`);
-  assert.equal(head(d), before);
+  assert.equal(tip(d), tip(d, `refs/heads/${FEATURE}`));
 });

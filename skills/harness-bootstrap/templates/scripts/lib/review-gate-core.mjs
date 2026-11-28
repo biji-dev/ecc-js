@@ -35,8 +35,8 @@
 // defect in 5% of 281 runs, the Sonnet code-reviewer no P0/P1 at all. So a fix that closed only P2s
 // on cold code gets no re-review of its own (`defer`: the unit review reads it when one is still to
 // come, its regression tests otherwise); P2s go in one batch round, and a P2-only round on critical
-// code past round 2 is `defer` too, never the cut: the landing check
-// re-reads every critical path it changed beyond reviewed content. A fix that closed a P0 or P1, or
+// code past round 2 is `defer` too, never the cut: its regression tests and the FULL verify on the
+// synced tree prove it (js.19: no hook runs the landing check). A fix that closed a P0 or P1, or
 // touched critical code in rounds 1 and 2, keeps its re-review. The Claude-side reader of what the
 // second family wrote is the Opus code-reviewer; a Sonnet one runs only where no second family does
 // (the session's degraded fallback, harness-bootstrap's reference/gate-design.md › Review lineup).
@@ -92,7 +92,7 @@ export const NOTES = b('review-gate-core', 'NOTES', 'docs/harness/upstream-notes
 export const TRIVIAL = b('review-gate-core', 'TRIVIAL', [
   /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.(toml|lock)|go\.(mod|sum)|pyproject\.toml|poetry\.lock|uv\.lock|requirements[^/]*\.txt|Gemfile(\.lock)?|composer\.(json|lock))$/,
 ]);
-// [B] Paths only the owner merges: the guards, the gates and the files that hold reviewed blocks.
+// [B] The guards, the gates and the files that hold reviewed blocks: `--tier harness` review, and NONE from --landing.
 // The landing check says NONE when a merge changes one, so no agent judges its own edit to them.
 export const DEFAULT_GUARDS = Object.freeze([
   /^(AGENTS|CLAUDE)\.md$/,

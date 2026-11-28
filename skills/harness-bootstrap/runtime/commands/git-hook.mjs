@@ -9,13 +9,11 @@
  * node) or the commit guard's own `harness guard: REFUSE - <message>`, and append a deny line to the guard
  * log (runtime/guard/log.mjs).
  *
- * G9: a throw from a hook module is refused when the change touches the mainline (pre-commit and
- * pre-merge-commit: the current branch is it; reference-transaction and pre-push: stdin names
- * refs/heads/<it>, or the mainline cannot be told) and passes otherwise, each with one stderr line and a
- * guard-log line (deny or failopen, rule guard-error). The mainline there is the stub's baked name
- * (HARNESS_STUB_MAINLINE, DEC-58) when it is a valid one, so a working-tree edit of harness.json never
- * decides it; the working tree's harness.json only when the stub gave none. No name or an unknown one:
- * usage, exit 1.
+ * G9: a throw from a hook module passes (js.19, DEC-105: a broken runtime never blocks work, the mainline
+ * included, as a missing one does not), with one stderr line naming the mainline the change touches, if it
+ * does, and a guard-log line (failopen, rule guard-error). The mainline there is the stub's baked name
+ * (HARNESS_STUB_MAINLINE, DEC-58) when it is a valid one; the working tree's harness.json only when the stub
+ * gave none. No name or an unknown one: usage, exit 1.
  *
  * C7: the only static imports are node: built-ins, so this file loads even when another runtime file is
  * missing (a hook module that does not load is a throw, and G9 answers it). The four hook names are this
@@ -102,7 +100,7 @@ async function guardLog() {
   }
 }
 
-/** G9: a hook that threw. Refused when the change touches the mainline, else passed; both logged when the log loads. */
+/** G9: a hook that threw. Passed, with one stderr line, and logged failopen when the log loads. */
 async function failSafe(name, args, stdin, ctx, error) {
   const first = String(error && error.message ? error.message : error).split('\n')[0];
   const top = repoTop();
@@ -119,15 +117,11 @@ async function failSafe(name, args, stdin, ctx, error) {
     touches = !m.known || stdin.toString('utf8').split('\n').some((l) => l.trim().split(/\s+/)[2] === ref);
   }
   const entry = { project: m.project, top, session: null, host: ctx.host ?? null, rule: 'guard-error', reason: first, cmd: cmdOf(name, args) };
-  const code = touches ? 1 : 0;
-  if (touches) {
-    process.stderr.write(`harness git-hook ${name}: ${first}; the change to ${m.name} is refused until the runtime works (harness doctor).\n`);
-  } else {
-    process.stderr.write(`harness git-hook ${name}: ${first}; passed (the change is not to ${m.name}).\n`);
-  }
+  const where = touches ? `the change to ${m.name} passed unchecked` : `passed (the change is not to ${m.name})`;
+  process.stderr.write(`harness git-hook ${name}: ${first}; ${where}: run harness doctor.\n`);
   const append = await guardLog();
-  if (append) append(ctx.home, { ...entry, decision: touches ? 'deny' : 'failopen' });
-  return code;
+  if (append) append(ctx.home, { ...entry, decision: 'failopen' });
+  return 0;
 }
 
 export async function run(argv, ctx) {

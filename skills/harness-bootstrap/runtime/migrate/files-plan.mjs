@@ -13,6 +13,7 @@ import { homedir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { oneLine } from './bindings-plan.mjs';
 import { grantOf, grantsPresentIn, normalizeGrant } from './history.mjs';
+import { parseArgs as countedArgs } from '../../templates/scripts/lib/run-counted-core.mjs';
 
 export const MANIFEST_PATH = '.agents/harness-manifest.json';
 export const ZCODE_CONFIG = '.zcode/config.json';
@@ -284,6 +285,45 @@ export function fullSuiteLines(text, fullCmds = []) {
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// The index just past the span that opens at i: `$(...)`, `${...}` or a backtick pair.
+function spanEndIn(text, i) {
+  if (text[i] === '`') {
+    const j = text.indexOf('`', i + 1);
+    return j < 0 ? text.length : j + 1;
+  }
+  const open = text[i + 1];
+  const close = open === '(' ? ')' : '}';
+  let depth = 0;
+  let k = i + 1;
+  while (k < text.length) {
+    const c = text[k];
+    if (c === "'") {
+      const q = text.indexOf("'", k + 1);
+      k = q < 0 ? text.length : q + 1;
+      continue;
+    }
+    if (c === '"') {
+      k += 1;
+      while (k < text.length && text[k] !== '"') k += text[k] === '\\' ? 2 : 1;
+      k += 1;
+      continue;
+    }
+    if (c === '\\') {
+      k += 2;
+      continue;
+    }
+    if (c === open) depth += 1;
+    else if (c === close) {
+      depth -= 1;
+      if (depth === 0) return k + 1;
+    }
+    k += 1;
+  }
+  return text.length;
+}
+
+const opensSpanIn = (text, i) => (text[i] === '$' && (text[i + 1] === '(' || text[i + 1] === '{')) || text[i] === '`';
+
 /**
  * The words of a simple command for invokedFiles: quotes removed, a `$(...)`, `${...}` or backtick span
  * kept whole and verbatim, and an unquoted `(` or `)` outside those a word of its own. An unquoted
@@ -300,43 +340,8 @@ function shellWords(text) {
     if (w !== null) out.push(w);
     w = null;
   };
-  // the index just past the span that opens at i: `$(...)`, `${...}` or a backtick pair
-  const spanEnd = (i) => {
-    if (text[i] === '`') {
-      const j = text.indexOf('`', i + 1);
-      return j < 0 ? text.length : j + 1;
-    }
-    const open = text[i + 1];
-    const close = open === '(' ? ')' : '}';
-    let depth = 0;
-    let k = i + 1;
-    while (k < text.length) {
-      const c = text[k];
-      if (c === "'") {
-        const q = text.indexOf("'", k + 1);
-        k = q < 0 ? text.length : q + 1;
-        continue;
-      }
-      if (c === '"') {
-        k += 1;
-        while (k < text.length && text[k] !== '"') k += text[k] === '\\' ? 2 : 1;
-        k += 1;
-        continue;
-      }
-      if (c === '\\') {
-        k += 2;
-        continue;
-      }
-      if (c === open) depth += 1;
-      else if (c === close) {
-        depth -= 1;
-        if (depth === 0) return k + 1;
-      }
-      k += 1;
-    }
-    return text.length;
-  };
-  const opensSpan = (i) => (text[i] === '$' && (text[i + 1] === '(' || text[i + 1] === '{')) || text[i] === '`';
+  const spanEnd = (i) => spanEndIn(text, i);
+  const opensSpan = (i) => opensSpanIn(text, i);
   let i = 0;
   while (i < text.length) {
     const c = text[i];
@@ -612,7 +617,80 @@ export function pathRefs(cmd, provided, top = null) {
 // plain $VAR or ${VAR} only, or a bare $VAR or ${VAR}; a command substitution never matches.
 const SHELL_VAR = String.raw`\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})`;
 const ENV_VALUE = String.raw`(?:[^\s'"\`$\\();&|<>]|'[^']*'|"(?:[^"\\\`$]|\\.|${SHELL_VAR})*"|${SHELL_VAR})*`;
-const NODE_SCRIPT_START = new RegExp(String.raw`^(\s*(?:(?:if|then|else|elif|do|while|until|!|\{)\s+|\(\s*)*(?:[A-Za-z_]\w*=${ENV_VALUE}\s+)*)node\s+((?:\.\/)?scripts\/([^/\s'"\`$;&|()<>]+)\.mjs)(?=$|[\s)<>])`);
+const COMMAND_PREFIX = String.raw`(\s*(?:(?:if|then|else|elif|do|while|until|!|\{)\s+|\(\s*)*(?:[A-Za-z_]\w*=${ENV_VALUE}\s+)*)`;
+const NODE_SCRIPT_START = new RegExp(String.raw`^${COMMAND_PREFIX}node\s+((?:\.\/)?scripts\/([^/\s'"\`$;&|()<>]+)\.mjs)(?=$|[\s)<>])`);
+const NODE_START = new RegExp(String.raw`^${COMMAND_PREFIX}(?=node\s)`);
+
+/**
+ * The words of a simple command with their offsets, [{start, end, plain}]: `plain` when the word has no
+ * quote, escape, `$` or backtick in it. An unquoted `(`, `)`, `<` or `>` ends a word and is a word of its own.
+ */
+function wordSpans(text) {
+  const out = [];
+  let i = 0;
+  while (i < text.length) {
+    if (/\s/.test(text[i])) {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    if ('()<>'.includes(text[i])) {
+      i += 1;
+      out.push({ start, end: i, plain: false });
+      continue;
+    }
+    let plain = true;
+    while (i < text.length && !/\s/.test(text[i]) && !'()<>'.includes(text[i])) {
+      const c = text[i];
+      if (c === "'") {
+        const j = text.indexOf("'", i + 1);
+        i = j < 0 ? text.length : j + 1;
+      } else if (c === '"') {
+        i += 1;
+        while (i < text.length && text[i] !== '"') i = opensSpanIn(text, i) ? spanEndIn(text, i) : i + (text[i] === '\\' ? 2 : 1);
+        i += 1;
+      } else if (c === '\\') {
+        i += 2;
+      } else if (opensSpanIn(text, i)) {
+        i = spanEndIn(text, i);
+      } else {
+        i += 1;
+        if (c !== '$') continue;
+      }
+      plain = false;
+    }
+    out.push({ start, end: Math.min(i, text.length), plain });
+  }
+  return out;
+}
+
+/**
+ * F (v14 dry run): `node scripts/<x>.mjs`, `<x>` one of `scripts`, as the command a node wrapper runs after
+ * its unquoted `--` word (`node scripts/gate-scope.mjs apps/web -- node scripts/run-counted.mjs ...`),
+ * wrapper after wrapper, in a simple command `text` that starts with `node <file>`. The wrapper runs the
+ * command through PATH, where `harness gates` puts `<HARNESS_HOME>/bin` first. The first command is
+ * NODE_SCRIPT_START's. -> [{start, end, from, x}], offsets into `text`.
+ */
+function wrappedScripts(text, scripts) {
+  const pre = NODE_START.exec(text);
+  if (!pre) return [];
+  const w = wordSpans(text).filter((s) => s.start >= pre[1].length);
+  const word = (k) => (w[k] && w[k].plain ? text.slice(w[k].start, w[k].end) : null);
+  const nodeFile = (k) => {
+    const t = word(k);
+    return t !== null && !t.startsWith('-') && /\.(?:mjs|cjs|js)$/.test(t);
+  };
+  const hits = [];
+  let k = 0;
+  while (word(k) === 'node' && nodeFile(k + 1)) {
+    const m = k > 0 ? /^(?:\.\/)?scripts\/([^/]+)\.mjs$/.exec(word(k + 1)) : null;
+    if (m && scripts.includes(m[1])) hits.push({ start: w[k].start, end: w[k + 1].end, from: `node ${word(k + 1)}`, x: m[1] });
+    let j = k + 2;
+    while (j < w.length && word(j) !== '--') j += 1;
+    k = j + 1;
+  }
+  return hits;
+}
 
 // DEC-38: a test file by its name
 export const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
@@ -752,42 +830,120 @@ function plainForm(cmd, top) {
   return { operands, min };
 }
 
-// a word's last part, as a glob over file names: * ? [..] and one level of {a,b}; null when it has none
-function nameGlob(base) {
-  if (!/[*?[{]/.test(base)) return null;
+// a glob as a regular expression source: * ? [..] and one level of {a,b}, each within one path part, and
+// with `paths` a `**` part for any number of parts; a word without them matches itself only; null when a
+// [ or { is never closed
+function globSource(glob, paths = false) {
   let out = '';
-  for (let k = 0; k < base.length; k += 1) {
-    const c = base[k];
-    if (c === '*') out += '[^/]*';
+  for (let k = 0; k < glob.length; k += 1) {
+    const c = glob[k];
+    if (paths && c === '*' && glob[k + 1] === '*' && (k === 0 || glob[k - 1] === '/') && (k + 2 === glob.length || glob[k + 2] === '/')) {
+      out += k + 2 === glob.length ? '.*' : '(?:[^/]+/)*';
+      k += 2;
+    } else if (c === '*') out += '[^/]*';
     else if (c === '?') out += '[^/]';
     else if (c === '[') {
-      const end = base.indexOf(']', k + 2);
+      const end = glob.indexOf(']', k + 2);
       if (end < 0) return null;
-      out += `[${base.slice(k + 1, end).replace(/^!/, '^').replace(/[\\\]]/g, '\\$&')}]`;
+      out += `[${glob.slice(k + 1, end).replace(/^!/, '^').replace(/[\\\]]/g, '\\$&')}]`;
       k = end;
     } else if (c === '{') {
-      const end = base.indexOf('}', k + 1);
+      const end = glob.indexOf('}', k + 1);
       if (end < 0) return null;
-      out += `(?:${base.slice(k + 1, end).split(',').map(escapeRe).join('|')})`;
+      out += `(?:${glob.slice(k + 1, end).split(',').map(escapeRe).join('|')})`;
       k = end;
     } else out += escapeRe(c);
   }
+  return out;
+}
+
+// the repository path `rel` (posix) really is, through any symlink, or null when it is not there or leaves the repository
+function realRel(top, rel) {
   try {
-    return new RegExp(`^${out}$`);
+    const r = toPosix(relative(realpathSync.native(top), realpathSync.native(join(top, ...rel.split('/')))));
+    return r === '' || r === '..' || r.startsWith('../') || isAbsolute(r) ? null : r;
   } catch {
     return null;
   }
 }
 
-/** DEC-41: the words of `cmd` that name a harness self-test: by its file name, or a glob over it, wherever it stands. */
-function selfTestNames(cmd, self) {
-  const names = new Set([...self].map((p) => p.slice(p.lastIndexOf('/') + 1)));
+// a regular expression for `src` (globSource), or null when it does not compile
+function regexOf(src) {
+  try {
+    return new RegExp(src);
+  } catch {
+    return null;
+  }
+}
+
+// the parts a word leads with that name no repository directory: `.`, `..`, an empty part (an absolute
+// path) and any part with `$`, `~` or a backtick (a variable, a home or a substitution)
+const UNSEEN_PART = (s) => s === '' || s === '.' || s === '..' || /[$~`]/.test(s);
+// J (DEC-83): a glob names a file only when a literal character besides `.` and `/` survives once its
+// metacharacters go: `*.test.mjs` and `run-*.mjs` do; `*`, `*[!0-9]*` and a case pattern's `*)` never do
+const LITERAL_NAME = (glob) => /[^./]/.test(glob.replace(/\[.[^\]]*\]|[*?{},]/g, ''));
+
+/**
+ * DEC-41, J: the words of `cmd` that name a harness self-test. A word with no slash names one by its file
+ * name, or as a glob over file names; a word with a directory part names one only as its whole repository
+ * path, or as a glob over whole paths (`scripts/lib/*.test.mjs` does, `src/*` and `packages/ui/*` never do);
+ * behind parts migrate cannot place (UNSEEN_PART: `$ROOT/`, `$(..)/`, `/abs/`, `../`) it names one by the
+ * trailing parts it shows. A glob with no literal part (LITERAL_NAME: `*`, `$TMP/*`) names none. With `top`,
+ * the word's longest literal leading part that is a symlink in the repository is read at its real path too
+ * (F-37: `links/self.test.mjs` linking to a self-test names it). B-1: a word is read against every literal
+ * directory the command moves to or names as a base (`cd scripts &&`, `--dir scripts`) too, and with `top`, a
+ * literal path that is no repository file, read from the top or from any of those directories, names a self-test it
+ * is a whole-part suffix of (fails closed).
+ */
+const BASE_WORDS = new Set(['cd', 'pushd', '--dir', '--root', '--cwd', '--prefix', '-C']);
+function selfTestNames(cmd, self, top = null) {
+  const paths = [...self];
+  const names = paths.map((p) => p.slice(p.lastIndexOf('/') + 1));
   const out = [];
-  for (const word of String(cmd).split(/[\s'"`;&|()<>=]+/)) {
+  const words = String(cmd).split(/[\s'"`;&|()<>=]+/);
+  const bases = [];
+  for (let k = 0; k + 1 < words.length; k += 1) {
+    if (!BASE_WORDS.has(words[k])) continue;
+    const d = words[k + 1].replace(/\/+$/, '').replace(/^(?:\.\/)+/, '');
+    if (d && !d.split('/').some((x) => UNSEEN_PART(x) || /[*?[{]/.test(x)) && !bases.includes(d)) bases.push(d);
+  }
+  for (const word of words) {
     if (!word || out.includes(word)) continue;
-    const base = word.replace(/\/+$/, '').split('/').pop();
-    const re = nameGlob(base);
-    if (names.has(base) || (re && [...names].some((n) => re.test(n)))) out.push(word);
+    let w = word.replace(/\/+$/, '');
+    while (w.startsWith('./')) w = w.slice(2);
+    if (w === '') continue;
+    const parts = w.split('/');
+    if (parts.length === 1) {
+      if (!LITERAL_NAME(w)) continue;
+      const src = globSource(w);
+      const re = src === null ? null : regexOf(`^${src}$`);
+      if (names.includes(w) || (re && names.some((n) => re.test(n)))) out.push(word);
+      continue;
+    }
+    let k = 0;
+    while (k < parts.length - 1 && UNSEEN_PART(parts[k])) k += 1;
+    const rest = parts.slice(k).join('/');
+    if (!LITERAL_NAME(rest)) continue;
+    const forms = [rest, ...(k === 0 ? bases.map((d) => posix.normalize(`${d}/${rest}`)).filter((f) => !f.startsWith('../')) : [])];
+    const literal = !/[*?[{]/.test(rest);
+    const suffix = k > 0 || (top !== null && literal && !forms.some((f) => existsSync(join(top, ...f.split('/')))));
+    if (top !== null && k === 0) {
+      const meta = parts.findIndex((x) => /[*?[{]/.test(x));
+      for (let d = meta < 0 ? parts.length : meta; d >= 1; d -= 1) {
+        const real = realRel(top, parts.slice(0, d).join('/'));
+        if (real === null) continue;
+        const alt = [real, ...parts.slice(d)].join('/');
+        if (alt !== rest) forms.push(alt);
+        break;
+      }
+    }
+    const hit = forms.some((f, n) => {
+      const tail = n === 0 && suffix;
+      const src = globSource(f, true);
+      const re = src === null ? null : regexOf(tail ? `(?:^|/)${src}$` : `^${src}$`);
+      return re ? paths.some((x) => re.test(x)) : paths.some((x) => x === f || (tail && x.endsWith(`/${f}`)));
+    });
+    if (hit) out.push(word);
   }
   return out;
 }
@@ -813,7 +969,7 @@ function selfTests(cmd, self, top) {
     if (others.length) return { block: `runs harness self-tests and test files the manifest does not list in one command (${sortPaths(others).join(', ')}): ${PRODUCT_GATE}` };
     return { drop: { files: files.size, tests: plain.min } };
   }
-  const named = selfTestNames(cmd, self);
+  const named = selfTestNames(cmd, self, top);
   return named.length ? { block: `names harness self-tests (${named.join(', ')}) ${NOT_PLAIN}` } : null;
 }
 
@@ -832,19 +988,22 @@ export function dropLine(d) {
  * F-2 (DEC-33): the carried gates with each simple command that starts with `node scripts/<x>.mjs` or
  * `node ./scripts/<x>.mjs`, where that is a provided copy of a script the runtime ships
  * (`<runtimeDir>/templates/scripts/<x>.mjs`), rewritten to `harness run <x>` (F-16: never the same text as
- * an argument or inside quotes). Any other provided path a gate still names, the repository's absolute path
+ * an argument or inside quotes), and so is the command a node wrapper runs after its `--` (wrappedScripts).
+ * Any other provided path a gate still names, the repository's absolute path
  * `top` included, blocks: migrate deletes it.
  * DEC-37, DEC-41 (T7): first, a gate that runs only harness self-tests in the one plain form is dropped
  * whole; any other gate that names a self-test blocks (selfTests). DEC-38: the self-tests are `selfTestList`
  * (the files plan's selfTests: every test file the manifest lists), else the provided test copies.
- * -> {gates, rewrites: [{gate, from, to}], blocked, drops: [{gate, part: null, files, tests}]} (a part drop
+ * M (DEC-83), P (DEC-84): fails, the gate lines the runtime would fail on every run: a run-counted call its
+ * parseArgs refuses (countedRefusals), a deleted test or a directory migrate empties of `provided` and `deletedTests` (deadWords).
+ * -> {gates, rewrites: [{gate, from, to}], blocked, fails, drops: [{gate, part: null, files, tests}]} (a part drop
  * from a plan made before DEC-41 still formats). The input is not changed.
  */
-export function planGates(gates, provided, runtimeDir, top = null, selfTestList = null) {
+export function planGates(gates, provided, runtimeDir, top = null, selfTestList = null, deletedTests = null) {
   const rewrites = [];
   const blocked = [];
   const drops = [];
-  if (!Array.isArray(gates)) return { gates, rewrites, blocked, drops };
+  if (!Array.isArray(gates)) return { gates, rewrites, blocked, fails: [], drops };
   const prov = sortPaths(Array.isArray(provided) ? provided : []);
   const self = new Set(Array.isArray(selfTestList) ? selfTestList : prov.filter((p) => TEST_FILE.test(p)));
   const scripts = [];
@@ -855,6 +1014,11 @@ export function planGates(gates, provided, runtimeDir, top = null, selfTestList 
     if (st && st.isFile()) scripts.push(m[1]);
   }
   const DROPPED = Symbol('dropped');
+  const fails = [];
+  const provSet = new Set(prov);
+  const dead = new Set([...prov, ...(Array.isArray(deletedTests) ? deletedTests : [])]);
+  let tracked;
+  const trackedFiles = () => (tracked === undefined ? (tracked = top ? gitTracked(top) : null) : tracked);
   const out = gates.map((g) => {
     if (!g || typeof g !== 'object' || typeof g.cmd !== 'string') return g;
     const t7 = selfTests(g.cmd, self, top);
@@ -868,8 +1032,10 @@ export function planGates(gates, provided, runtimeDir, top = null, selfTestList 
     }
     const hits = [];
     for (const seg of simpleCommands(g.cmd)) {
-      const m = NODE_SCRIPT_START.exec(g.cmd.slice(seg.start, seg.end));
+      const text = g.cmd.slice(seg.start, seg.end);
+      const m = NODE_SCRIPT_START.exec(text);
       if (m && scripts.includes(m[3])) hits.push({ start: seg.start + m[1].length, end: seg.start + m[0].length, from: `node ${m[2]}`, x: m[3] });
+      for (const h of wrappedScripts(text, scripts)) hits.push({ ...h, start: seg.start + h.start, end: seg.start + h.end });
     }
     const seen = new Set();
     for (const h of hits) {
@@ -885,9 +1051,86 @@ export function planGates(gates, provided, runtimeDir, top = null, selfTestList 
       const fix = s && scripts.includes(s[1]) ? `rewrite it on harness run ${s[1]} or drop it` : 'drop it or rewrite it on a harness command';
       blocked.push(`gate ${g.name} runs ${p}, a harness file migrate deletes: ${fix}, then run harness migrate again`);
     }
+    // M (DEC-83): a run-counted call the runtime refuses fails the gate on every run after the apply
+    for (const why of countedRefusals(cmd)) fails.push(`${g.name} runs run-counted with options the runtime refuses: ${why}: change the gate's line in .agents/harness.json`);
+    // P (DEC-84): a deleted test, or a directory migrate empties (ESLint's "No files matching the pattern")
+    for (const d of dead.size ? deadWords(cmd, dead, provSet, top, trackedFiles()) : []) fails.push(`${g.name} names ${d.path}, which migrate ${d.how}: drop it from the gate's line in .agents/harness.json`);
     return cmd === g.cmd ? g : { ...g, cmd };
   });
-  return { gates: out.filter((g) => g !== DROPPED), rewrites, blocked, drops };
+  return { gates: out.filter((g) => g !== DROPPED), rewrites, blocked, fails, drops };
+}
+
+// M: options and command start, before a run-counted call's words
+const PREFIX_ONLY = new RegExp(`^${COMMAND_PREFIX}`);
+
+/**
+ * M (DEC-83): the usage errors the runtime's own run-counted (run-counted-core.mjs parseArgs) gives each
+ * `harness run run-counted` call of `cmd`, at a simple command's start or right after a wrapper's `--`. Its
+ * options are the plain words up to its `--`, and the plain words after it stand for the command; a call
+ * with any other word among its options is not read.
+ */
+function countedRefusals(cmd) {
+  const out = [];
+  for (const seg of simpleCommands(cmd)) {
+    const text = cmd.slice(seg.start, seg.end);
+    const pre = PREFIX_ONLY.exec(text)[1].length;
+    const w = wordSpans(text).filter((s) => s.start >= pre);
+    const word = (k) => (w[k] && w[k].plain ? text.slice(w[k].start, w[k].end) : null);
+    for (let i = 0; i + 2 < w.length; i += 1) {
+      if ((i > 0 && word(i - 1) !== '--') || word(i) !== 'harness' || word(i + 1) !== 'run' || word(i + 2) !== 'run-counted') continue;
+      let j = i + 3;
+      while (j < w.length && word(j) !== null && word(j) !== '--') j += 1;
+      if (j < w.length && word(j) === null) continue;
+      const opts = w.slice(i + 3, j).map((_, k) => word(i + 3 + k));
+      const rest = w.slice(j + 1).map((_, k) => word(j + 1 + k)).filter((x) => x !== null);
+      try {
+        countedArgs(j < w.length ? [...opts, '--', ...(rest.length || j + 1 >= w.length ? rest : ['command'])] : opts);
+      } catch (e) {
+        out.push(String(e && e.message));
+      }
+    }
+  }
+  return [...new Set(out)];
+}
+
+/** The files git tracks (no untracked file: a CI checkout has none), or null outside a repository. */
+function gitTracked(top) {
+  const r = spawnSync('git', ['-C', top, 'ls-files', '-z', '--cached'], {
+    env: gitEnv(), encoding: 'utf8', timeout: 30000, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (r.error || r.status !== 0) return null;
+  return r.stdout.split('\0').filter(Boolean);
+}
+
+/**
+ * P (DEC-84): what `cmd` names as a plain repository-relative word (`p`, `./p`, `p/`) that migrate takes away,
+ * in the order named: a file of `dead` that is not in `prov` (a provided copy is pathRefs' block), or a
+ * directory whose tracked files are every one in `dead`. -> [{path, how: 'deletes' | 'empties'}]
+ */
+function deadWords(cmd, dead, prov, top, tracked) {
+  if (!top) return [];
+  const out = [];
+  const seen = new Set();
+  for (const seg of simpleCommands(cmd)) {
+    const text = cmd.slice(seg.start, seg.end);
+    for (const s of wordSpans(text)) {
+      const w = text.slice(s.start, s.end);
+      if (!s.plain || w.startsWith('-')) continue;
+      const rel = safeRel(w.replace(/\/+$/, ''));
+      if (rel === null || seen.has(rel)) continue;
+      seen.add(rel);
+      if (dead.has(rel)) {
+        if (!prov.has(rel)) out.push({ path: rel, how: 'deletes' });
+        continue;
+      }
+      if (!Array.isArray(tracked)) continue;
+      const st = lstatOf(join(top, rel));
+      if (!st || !st.isDirectory()) continue;
+      const under = tracked.filter((f) => f.startsWith(`${rel}/`));
+      if (under.length && under.every((f) => dead.has(f))) out.push({ path: rel, how: 'empties' });
+    }
+  }
+  return out;
 }
 
 // ---- settings ----------------------------------------------------------------------------------
@@ -1180,7 +1423,25 @@ function resolveForm(top, realTop, file, spec, sure, cache) {
   return { certain: null, may: sortPaths([...may]) };
 }
 
-const IMPORT_FIX = 'rewrite it on the runtime (harness run <script> or a harness command) or delete it, then run harness migrate again (T7)';
+// S (DEC-85): no harness command reaches a library import: the project keeps its own copy; a CLI runs on the runtime
+const CLI_COPY = /^scripts\/([^/]+)\.mjs$/;
+// the library CLIs harness run takes by name (runtime/commands/run.mjs LIB_CLIS), at their install paths
+const LIB_CLI_COPIES = { 'scripts/lib/admission.mjs': 'admission' };
+const cliName = (p) => (Object.hasOwn(LIB_CLI_COPIES, p) ? LIB_CLI_COPIES[p] : CLI_COPY.exec(p)?.[1] ?? null);
+// B-3: a name harness run takes only when the runtime ships the script (runtime/commands/run.mjs); with no
+// runtime given, every CLI copy's name
+function runsAs(p, runtimeDir) {
+  const name = cliName(p);
+  if (name === null || !runtimeDir) return name !== null;
+  const st = lstatOf(join(runtimeDir, 'templates', ...p.split('/')));
+  return Boolean(st && st.isFile());
+}
+function importFix(paths, runtimeDir = null) {
+  if (paths.length && paths.every((p) => runsAs(p, runtimeDir))) {
+    return `run it as ${paths.map((p) => `harness run ${cliName(p)}`).join(' or ')} in place of the import, or delete the import, then run harness migrate again (T7)`;
+  }
+  return 'copy it to scripts/lib/<name>.mjs, a path the manifest does not list, and point the import there, or delete the import, then run harness migrate again (T7)';
+}
 
 /**
  * DEC-38 (c), DEC-41 (c): the kept files that import a file migrate deletes. A manifest-listed test whose
@@ -1188,10 +1449,10 @@ const IMPORT_FIX = 'rewrite it on the runtime (harness run <script> or a harness
  * test goes too); any other kept file that imports one, or whose import may resolve to one, blocks, and so
  * does a kept symbolic link to one (F-26) and a kept module too big to read (F-29). Only files git lists
  * (tracked, or untracked and not ignored) are read, or every kept file outside a repository. ->
- * {deletedTests: [{path, copy}], blocks: [text], unread: [the modules over `limit` bytes]}
+ * {deletedTests: [{path, copy}], blocks: [text], blockedFiles: Set of the files those blocks name, unread: [the
+ * modules over `limit` bytes]}
  */
-function deadImports(top, kept, provided, listedTests, limit = MAX_MODULE_BYTES) {
-  const listed = gitListed(top);
+function deadImports(top, kept, provided, listedTests, limit = MAX_MODULE_BYTES, listed = gitListed(top), runtimeDir = null) {
   let realTop = top;
   try { realTop = realpathSync.native(top); } catch { /* keep */ }
   const cache = new Map();
@@ -1242,16 +1503,19 @@ function deadImports(top, kept, provided, listedTests, limit = MAX_MODULE_BYTES)
     }
   }
   const blocks = [];
+  const blockedFiles = new Set();
   for (const [f, list] of targets) {
     if (dead.has(f)) continue;
     const p = hit(f);
     if (p !== null) {
-      blocks.push(`kept ${f} imports ${p}, a harness file migrate deletes: ${IMPORT_FIX}`);
+      blocks.push(`kept ${f} imports ${p}, a harness file migrate deletes: ${importFix([p], runtimeDir)}`);
+      blockedFiles.add(f);
       continue;
     }
     for (const t of list) {
       const gone = sortPaths([...new Set([...t.may.filter((x) => dead.has(x)), ...[...dead].filter((x) => t.prefixes.some((p) => x.startsWith(p)))])]);
-      if (gone.length) blocks.push(`kept ${f} imports '${t.spec}', which may resolve to ${gone.join(' or ')}, ${gone.length === 1 ? 'a harness file' : 'harness files'} migrate deletes: ${IMPORT_FIX}`);
+      if (gone.length) blocks.push(`kept ${f} imports '${t.spec}', which may resolve to ${gone.join(' or ')}, ${gone.length === 1 ? 'a harness file' : 'harness files'} migrate deletes: ${importFix(gone, runtimeDir)}`);
+      if (gone.length) blockedFiles.add(f);
     }
   }
   for (const f of links) {
@@ -1260,7 +1524,124 @@ function deadImports(top, kept, provided, listedTests, limit = MAX_MODULE_BYTES)
   }
   // what it imports is unknown, so it blocks whenever migrate deletes anything it could reach
   if (dead.size) for (const f of unread) blocks.push(`kept ${f} is over ${limit} bytes, more than migrate reads for imports: move it out of the repository or stop tracking it, then run harness migrate again (T7)`);
-  return { deletedTests: deletedTests.sort(cmpBy('path')), blocks, unread: unread.sort(byteOrder) };
+  return { deletedTests: deletedTests.sort(cmpBy('path')), blocks, blockedFiles, unread: unread.sort(byteOrder) };
+}
+
+// ---- kept files that name a deleted copy by its path (K) --------------------------------------------
+
+// a kept file that runs commands or code: a CI workflow, package.json, a Makefile, a script or a module
+const RUNS_FILE = /^\.github\/workflows\/[^/]+\.ya?ml$|(?:^|\/)(?:\.gitlab-ci\.yml|package\.json|Makefile|(?:GNU)?makefile)$|\.(?:sh|bash|[cm]?js|jsx|[cm]?ts|tsx|py|mk)$/;
+// a lint or format tool's config, whose path lists skip a file that is gone: read like a doc
+const TOOL_CONFIG = /(?:^|\/)(?:(?:eslint|prettier|knip)\.config|\.eslintrc|\.prettierrc)\.[cm]?[jt]s$/;
+// the comment lines, which run nothing, by file kind
+const HASH_COMMENTS = /\.(?:ya?ml|sh|bash|py|mk)$|(?:^|\/)(?:Makefile|(?:GNU)?makefile)$/;
+const SLASH_COMMENTS = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/;
+const VAR_SRC = String.raw`\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)`;
+const MENTION_FIX = 'rewrite it on the runtime (harness gates / harness run <x>; a CI job needs the runtime installed, or runs the product commands itself) or delete it';
+const MAX_LINES_SHOWN = 5;
+// DEC-85: a `./` or `../` path token, whole
+const RELATIVE = /(?<![\w.\-/$])((?:\.\.?\/)+[\w.\-/]*[\w-])(?![\w.\-/])/g;
+
+// `12`, `12,40` or `12,40,55,61,70 (+3 more)`
+export const lineList = (lines) => {
+  const s = [...lines].sort((a, b) => a - b);
+  return `${s.slice(0, MAX_LINES_SHOWN).join(',')}${s.length > MAX_LINES_SHOWN ? ` (+${s.length - MAX_LINES_SHOWN} more)` : ''}`;
+};
+
+/**
+ * K: the kept files that name a file migrate deletes (`dead`) by its repository path, as a whole token: bare,
+ * after `./` or `../`, after a variable (`$ROOT/`, `${ROOT}/`, `"$ROOT"/`), a command substitution or the
+ * repository's absolute path, never after another directory name or before more path (`x.sh.bak`). DEC-84:
+ * or as path segments, its base name a quoted string right after quoted strings that hold its directories
+ * (`path.join(ROOT, 'scripts', 'lib', 'x.mjs')`, `'scripts/lib', 'x.mjs'`). In a file that runs commands or
+ * code (RUNS_FILE) outside its comment lines, each one blocks: it breaks once the copy is gone. A Markdown file
+ * or a lint tool's config only names it, and so does a quoted base name alone in code: a checklist mention.
+ * `skip` leaves out what migrate deletes, rewrites or keeps as its own records. ->
+ * {blocks: [text], mentions: [{file, lines, paths}]}
+ */
+function deadMentions({ top, kept, dead, skip, listed, limit }) {
+  const blocks = [];
+  const mentions = [];
+  if (!dead.size) return { blocks, mentions };
+  const lead = [`${VAR_SRC}\\/`, `"${VAR_SRC}"\\/`, String.raw`\$\([^()\n]*\)\/`, String.raw`(?:\.\.?\/)+`, ...topsOf(top).map((t) => `${escapeRe(t)}\\/`)].join('|');
+  const alt = [...dead].sort((a, b) => b.length - a.length || byteOrder(a, b)).map(escapeRe).join('|');
+  const re = new RegExp(String.raw`(?<![\w.\-/$])(?:${lead})?(${alt})(?![\w.\-/])`, 'g');
+  // DEC-84: the base names of the deleted files under a directory, each with the paths that end in it
+  const byBase = new Map();
+  for (const p of dead) {
+    const cut = p.lastIndexOf('/');
+    if (cut < 0) continue;
+    const base = p.slice(cut + 1);
+    if (!byBase.has(base)) byBase.set(base, []);
+    byBase.get(base).push(p);
+  }
+  const baseAlt = [...byBase.keys()].sort((a, b) => b.length - a.length || byteOrder(a, b)).map(escapeRe).join('|');
+  const baseRe = byBase.size ? new RegExp(String.raw`(['"\x60])(${baseAlt})\1`, 'g') : null;
+  const QUOTED = /(['"\x60])((?:(?!\1)[^\\\n])*)\1/g;
+  for (const f of kept) {
+    if (skip(f) || (listed !== null && !listed.has(f))) continue;
+    const runs = RUNS_FILE.test(f) && !TOOL_CONFIG.test(f);
+    if (!runs && !f.endsWith('.md') && !TOOL_CONFIG.test(f)) continue;
+    const st = lstatOf(join(top, f));
+    if (!st || !st.isFile() || st.size > limit) continue;
+    const raw = readText(join(top, f));
+    if (raw === null) continue;
+    const text = norm(raw);
+    const comment = HASH_COMMENTS.test(f) ? /^\s*#/ : SLASH_COMMENTS.test(f) ? /^\s*(?:\/\/|\/\*(?![\s\S]*\*\/)|\*(?!\/))/ : null;
+    let breaks = null;
+    const lineAt = (index) => {
+      if (breaks === null) {
+        breaks = [];
+        for (let k = text.indexOf('\n'); k !== -1; k = text.indexOf('\n', k + 1)) breaks.push(k);
+      }
+      let lo = 0;
+      let hi = breaks.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (breaks[mid] < index) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo + 1;
+    };
+    const lineStart = (index) => text.lastIndexOf('\n', index - 1) + 1;
+    const inComment = (index) => Boolean(comment) && comment.test(text.slice(lineStart(index), index));
+    const byPath = new Map();
+    const only = new Map();
+    const add = (map, p, line) => {
+      if (!map.has(p)) map.set(p, new Set());
+      map.get(p).add(line);
+    };
+    for (const m of text.matchAll(re)) if (!inComment(m.index)) add(byPath, m[1], lineAt(m.index));
+    // DEC-85: a relative path read against the file's own directory (`../../scripts/x.mjs` from app/tools/)
+    for (const m of text.matchAll(RELATIVE)) {
+      if (inComment(m.index)) continue;
+      const p = posix.normalize(posix.join(posix.dirname(f), m[1]));
+      if (dead.has(p)) add(byPath, p, lineAt(m.index));
+    }
+    if (runs && baseRe) {
+      for (const m of text.matchAll(baseRe)) {
+        if (inComment(m.index)) continue;
+        // the segments of the quoted strings before it on its line, in order
+        const segs = [...text.slice(lineStart(m.index), m.index).matchAll(QUOTED)].flatMap((q) => q[2].split('/').filter(Boolean));
+        const line = lineAt(m.index);
+        const joined = byBase.get(m[2]).filter((p) => {
+          const dirs = p.split('/').slice(0, -1);
+          return dirs.length <= segs.length && dirs.every((d, k) => segs[segs.length - dirs.length + k] === d);
+        });
+        for (const p of joined) add(byPath, p, line);
+        if (!joined.length) for (const p of byBase.get(m[2])) add(only, p, line);
+      }
+    }
+    for (const p of byPath.keys()) only.delete(p);
+    if (runs) {
+      for (const [p, lines] of byPath) blocks.push(`kept ${f}:${lineList(lines)} runs or reads ${p}, a harness file migrate deletes: ${MENTION_FIX}`);
+    }
+    const named = runs ? only : byPath;
+    if (named.size) {
+      mentions.push({ file: f, lines: [...new Set([...named.values()].flatMap((s) => [...s]))].sort((a, b) => a - b), paths: sortPaths([...named.keys()]) });
+    }
+  }
+  return { blocks, mentions: mentions.sort(cmpBy('file')) };
 }
 
 // ---- core.hooksPath (DEC-39) ---------------------------------------------------------------------
@@ -1312,25 +1693,33 @@ export function tildePath(p) {
  * an absolute path, which git reads from the directory a command runs in; 'husky'
  * (husky's `<top>/.husky/_`, with its runner `h`: kept, the hooks are `.husky/<name>`); 'inside' (another
  * directory of the repository) or 'outside' (any other place). For the last two `why` is the block, naming
- * the fix; `dir` is the directory whose files git runs as hooks, from top (null when none is read).
+ * the fix with the main checkout's absolute .githooks (DEC-81: core.hooksPath is shared by every worktree);
+ * `dir` is the directory whose files git runs as hooks, from top (null when none is read).
  */
 export function hooksPathKind(top, value) {
   if (value === null || value === undefined || value === '') return { kind: 'unset', dir: null, why: null };
   const v = String(value);
-  const outside = {
+  const hooks = mainHooksPath(top);
+  const outside = (gone) => ({
     kind: 'outside',
     dir: null,
-    why: `core.hooksPath is outside the repository: ${v}: copy the hooks this repository needs into ${GITHOOKS} and set core.hooksPath to ${GITHOOKS}, then run harness migrate again`,
-  };
+    why: gone
+      ? `core.hooksPath is outside the repository and names no directory: ${v}: git runs no hook at all, so nothing is guarded: set core.hooksPath to ${hooks}, then run harness migrate again`
+      : `core.hooksPath is outside the repository: ${v}: copy the hooks this repository needs into ${hooks} and set core.hooksPath to ${hooks}, then run harness migrate again`,
+  });
   const p = tildePath(v);
-  if (p === null) return outside;
+  if (p === null) return outside(false);
   const resolved = realish(isAbsolute(p) ? p : join(top, p));
   const rel = toPosix(relative(realish(top), resolved));
   if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {
     // a linked worktree reads the shared config: its main checkout's absolute .githooks is what apply writes
     const main = linkedWorktreeMain(top);
     if (main !== null && resolved === join(main, GITHOOKS)) return { kind: 'githooks', dir: GITHOOKS, why: null, relative: false };
-    return outside;
+    let dirThere = false;
+    try {
+      dirThere = statSync(resolved).isDirectory();
+    } catch { /* no such directory */ }
+    return outside(!dirThere);
   }
   if (rel === GITHOOKS) return { kind: 'githooks', dir: GITHOOKS, why: null, relative: !isAbsolute(p) };
   const runner = lstatOf(join(top, HUSKY_DIR, '_', 'h'));
@@ -1338,8 +1727,51 @@ export function hooksPathKind(top, value) {
   return {
     kind: 'inside',
     dir: rel === '' ? null : rel,
-    why: `core.hooksPath is ${v}, not ${GITHOOKS} or husky's ${HUSKY_DIR}/_: move its hooks to ${GITHOOKS}, set core.hooksPath to ${GITHOOKS}, then run harness migrate again`,
+    why: `core.hooksPath is ${v}, not ${GITHOOKS} or husky's ${HUSKY_DIR}/_: move its hooks to ${GITHOOKS}, set core.hooksPath to ${hooks}, then run harness migrate again`,
   };
+}
+
+/** DEC-81: the main checkout's absolute .githooks for the repository at `top`: the one core.hooksPath every worktree shares. */
+export function mainHooksPath(top) {
+  return join(linkedWorktreeMain(top) ?? realish(top), GITHOOKS);
+}
+
+// DEC-81: a script that sets core.hooksPath from the checkout's top, and the main-worktree test that makes it safe
+const FROM_TOP = /core\.hookspath\s+["']?\$\(git rev-parse --show-toplevel\)\/?([^"'\s;&|)]*)/i;
+const MAIN_ONLY = /--git-dir\b[\s\S]*--git-common-dir\b|--git-common-dir\b[\s\S]*--git-dir\b/;
+export const COMMON_FORM = '$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)';
+// B-2: COMMON_FORM names the main checkout only when the common directory is named .git (not a separate git dir
+// or a submodule's); true when git cannot say (the form the fix text has always named)
+function commonBesideGit(top) {
+  const r = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: top, env: gitEnv(), encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] });
+  const common = r.status === 0 ? r.stdout.trim() : '';
+  return common === '' || basename(common) === '.git';
+}
+export const MAIN_GUARD = '[ "$(git rev-parse --path-format=absolute --git-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" ] || exit 0';
+
+/**
+ * DEC-81: a block per package.json script that writes core.hooksPath from `git rev-parse --show-toplevel`
+ * without the main-worktree test. A package manager runs it in every checkout (prepare runs on each
+ * install), and in a linked worktree it points the shared config at that worktree: once the worktree is
+ * gone git runs no hook at all. [] when package.json is absent or not JSON (another check reports that).
+ */
+export function packageHooksPathBlocks(top) {
+  let scripts;
+  try {
+    scripts = JSON.parse(readText(join(top, 'package.json')) ?? 'null')?.scripts;
+  } catch {
+    return [];
+  }
+  if (!scripts || typeof scripts !== 'object') return [];
+  const out = [];
+  for (const [name, cmd] of Object.entries(scripts)) {
+    const m = typeof cmd === 'string' ? FROM_TOP.exec(cmd) : null;
+    if (!m || MAIN_ONLY.test(cmd)) continue;
+    const dir = m[1].replace(/\/+$/, '') || GITHOOKS;
+    const fix = commonBesideGit(top) ? `write git config core.hooksPath "${COMMON_FORM}/${dir}", or begin the script with ${MAIN_GUARD}` : `begin the script with ${MAIN_GUARD}`;
+    out.push(`package.json script ${name} sets core.hooksPath from git rev-parse --show-toplevel, so run in a linked worktree it points every checkout's hooks at that worktree, and once the worktree is gone git runs no hook at all: ${fix}, then run harness migrate again`);
+  }
+  return out;
 }
 
 /** DEC-39 (b): the main checkout of a linked worktree at `top` (its `.git` file names a git dir with a commondir), or null. */
@@ -1628,6 +2060,7 @@ function emptyPlan(hooksPath, why, limit) {
     deletedTests: [],
     selfTests: [],
     unread: [],
+    mentions: [],
     readLimit: limit,
     husky: null,
     blocked: [why],
@@ -1636,17 +2069,19 @@ function emptyPlan(hooksPath, why, limit) {
 
 /**
  * The files plan (see 05b): { hooksPath, provided, missing, kept, ownHooks, settings, grants, heldRows,
- * gitignore, upstreamNotes, deletedTests, selfTests, unread, readLimit, husky, blocked }. All paths relative
- * to top, lists sorted in byte order. Reads only. DEC-38: selfTests, every test file the manifest lists (the
- * harness self-tests a gate may run); deletedTests, the listed tests of a deleted copy, deleted with it.
- * F-29: unread, the kept modules over readLimit bytes, not read for imports. DEC-39: husky, for a
+ * gitignore, upstreamNotes, deletedTests, selfTests, unread, readLimit, mentions, husky, blocked }. All paths relative
+ * to top, lists sorted in byte order. Reads only. O (DEC-84): selfTests, the test files the manifest lists with
+ * a template the runtime holds, not reviewed (the harness self-tests a gate may run); DEC-38: deletedTests,
+ * the listed tests of a deleted copy (any listed test), deleted with it.
+ * F-29: unread, the kept modules over readLimit bytes, not read for imports. K: mentions, the kept docs that
+ * name a deleted copy ({file, lines, paths}, deadMentions). DEC-39: husky, for a
  * core.hooksPath at husky's .husky/_: {dir, notRun: the stub names husky has no wrapper for}; each own
  * hook there is `.husky/<name>` with {husky: true, stubCall, create, replacesCopy} (huskyHooks). A1: with
  * core.hooksPath unset, ownHooks also holds each hook git runs from the common dir's hooks, {carry: true, path:
  * where it is, movesTo: its forwarder} (carryHooks). A linked worktree blocks first.
  */
 export function planFiles({
-  top, manifest, history, gates = [], registry = '.claude/registry.md', stateDir = null, mainline = 'main', moduleLimit = MAX_MODULE_BYTES,
+  top, manifest, history, gates = [], registry = '.claude/registry.md', stateDir = null, mainline = 'main', moduleLimit = MAX_MODULE_BYTES, runtimeDir = null,
 }) {
   const blocked = [];
   const worktree = linkedWorktreeBlock(top, mainline);
@@ -1670,21 +2105,31 @@ export function planFiles({
     else missing.push(rel);
   }
   const providedSet = new Set(provided);
-  const selfTests = sortPaths([...new Set(entries.map((e) => (e && typeof e.path === 'string' ? safeRel(e.path) : null))
-    .filter((p) => p !== null && TEST_FILE.test(p)))]);
+  // O (DEC-84): a harness self-test is a listed test with a template the runtime holds; a reviewed one, or
+  // one with no such template, tests the project's own kept code and stays a product test
+  const heldTemplate = (e) => typeof e.template === 'string' && e.kind !== 'reviewed'
+    && (!runtimeDir || (lstatOf(join(runtimeDir, ...e.template.split('/')))?.isFile() ?? false));
+  const testsOf = (list) => sortPaths([...new Set(list.map((e) => safeRel(e.path)).filter((p) => p !== null && TEST_FILE.test(p)))]);
+  const listedTests = testsOf(entries.filter((e) => e && typeof e.path === 'string'));
+  const heldTests = testsOf(entries.filter((e) => e && typeof e.path === 'string' && heldTemplate(e)));
 
   // kept, less the listed tests of a deleted copy (DEC-38)
   const all = walkFiles(top);
   const notKept = new Set([...providedSet, MANIFEST_PATH, ZCODE_CONFIG]);
-  const dead = deadImports(top, all.filter((f) => !notKept.has(f)), provided, new Set(selfTests), moduleLimit);
+  const listed = gitListed(top);
+  // DEC-38: a listed test of a deleted copy goes with it, a self-test or not
+  const dead = deadImports(top, all.filter((f) => !notKept.has(f)), provided, new Set(listedTests), moduleLimit, listed, runtimeDir);
   blocked.push(...dead.blocks);
   for (const d of dead.deletedTests) notKept.add(d.path);
+  // a listed test deleted with its copy is gone after the apply too: a gate over it is a harness self-test (T7)
+  const selfTests = sortPaths([...new Set([...heldTests, ...dead.deletedTests.map((d) => d.path)])]);
   const kept = all.filter((f) => !notKept.has(f));
 
   // own git hooks
   const hooksPath = gitHooksPath(top);
   const hp = hooksPathKind(top, hooksPath);
   if (hp.why) blocked.push(hp.why);
+  blocked.push(...packageHooksPathBlocks(top));
   let hooksDir = hp.kind === 'unset' || hp.kind === 'githooks' ? GITHOOKS : hp.dir;
   if (hooksDir !== null) {
     const st = lstatOf(join(top, hooksDir));
@@ -1792,6 +2237,17 @@ export function planFiles({
     heldRows.sort(cmpBy('unit', 'branch'));
   }
 
+  // K: a kept file that runs or reads a deleted copy by its path blocks; a doc that names one is a mention.
+  // Left out: what migrate deletes or rewrites (a manifest block, the settings files, the own hooks), the
+  // harness's own records and a file an import block already names
+  // DEC-85: a file the manifest lists with no block (a reviewed test or runner) is the project's, and read
+  const records = new Set([...entries.filter((e) => e && typeof e.path === 'string' && (e.block !== undefined || e.kind === 'scaffold')).map((e) => safeRel(e.path)), ...SETTINGS_FILES, ...ownHooks.map((h) => h.path), regRel]);
+  const record = (f) => records.has(f) || f.startsWith('.agents/harness/') || f.startsWith('docs/harness/') || f.endsWith('.state.md') || dead.blockedFiles.has(f);
+  const named = deadMentions({
+    top, kept, dead: new Set([...provided, ...dead.deletedTests.map((d) => d.path)]), skip: record, listed, limit: moduleLimit,
+  });
+  blocked.push(...named.blocks);
+
   // grants
   const defaults = new Set(grantsPresentIn(history, 10, 13).map((t) => normalizeGrant(t)));
   const v14 = normalizeGrant(V14_GRANT);
@@ -1837,6 +2293,7 @@ export function planFiles({
     deletedTests: dead.deletedTests,
     selfTests,
     unread: dead.unread,
+    mentions: named.mentions,
     readLimit: moduleLimit,
     husky,
     blocked: [...new Set(blocked)].sort(byteOrder),

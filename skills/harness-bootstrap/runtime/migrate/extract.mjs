@@ -4,7 +4,7 @@
 // a shell value is read by its quoting rules. Nothing here writes or spawns.
 import vm from 'node:vm';
 import { createHash } from 'node:crypto';
-import { strictB } from '../replay/strict-b.mjs';
+import { strictB, tokenize } from '../replay/strict-b.mjs';
 
 const NAME = '[A-Za-z_$][\\w$]*';
 const JS_DECL = new RegExp(`^\\s*(?:export\\s+)?const\\s+(${NAME})\\s*=`);
@@ -226,9 +226,63 @@ function shellEnd(lines, i, last = lines.length - 1) {
   return j;
 }
 
-function findJsRegions(lines, header) {
+// The indexes, in `lines`, of the lines from `from` up to `to` that hold a `const` at bracket depth 0 by strictB's
+// own lexer (never one in a comment, a string, a template or any body), or null when the lexer stops or the
+// brackets do not balance.
+const OPENS = new Set(['(', '[', '{']);
+const CLOSES = new Set([')', ']', '}']);
+function depthZeroConstLines(lines, from = 0, to = lines.length) {
+  const starts = [];
+  let off = 0;
+  for (let k = from; k < to; k += 1) {
+    starts.push(off);
+    off += lines[k].length + 1;
+  }
+  const out = new Set();
+  let depth = 0;
+  for (const t of tokenize(lines.slice(from, to).join('\n'))) {
+    if (t.t === 'err') return null;
+    if (t.t === 'p' && OPENS.has(t.v)) depth += 1;
+    else if (t.t === 'p' && CLOSES.has(t.v)) {
+      depth -= 1;
+      if (depth < 0) return null;
+    } else if (depth === 0 && t.t === 'id' && t.v === 'const') {
+      let lo = 0;
+      let hi = starts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (starts[mid] <= t.start) lo = mid;
+        else hi = mid - 1;
+      }
+      out.add(from + lo);
+    }
+  }
+  return depth === 0 ? out : null;
+}
+
+// R (DEC-85): the first declaration of a NAME in `known` after marker line `i` and before the next marker,
+// a const at the start of a line and at depth 0 by the lexer (never one in a comment, a template or a body):
+// {start, end} or null. A [B] comment above helper code (`const H = ...; function h() {}`) and then the
+// binding names that binding. When the lexer cannot read the span, null (extractBindings' outside check
+// then refuses the NAME).
+function knownAfter(lines, i, known) {
+  let stop = i + 1;
+  while (stop < lines.length && !JS_MARKER_START.test(lines[stop])) stop += 1;
+  const top = depthZeroConstLines(lines, i + 1, stop);
+  if (top === null) return null;
+  for (let m = i + 1; m < stop; m += 1) {
+    const d = top.has(m) && /^(?:export\s+)?const\s/.test(lines[m]) ? parseDecl(lines, m) : null;
+    if (d && !d.error && known.has(d.name)) return { start: m, end: d.end };
+  }
+  return null;
+}
+
+function findJsRegions(lines, header, known = null, keep = null) {
   const regions = [];
   let i = 0;
+  // R: a marker whose first declaration is neither a NAME the runtime reads nor one in `keep` (a binding some
+  // version declared), read at the NAME's declaration
+  const moved = (decl) => (known && !known.has(decl.name) && !(keep && keep.has(decl.name)) ? knownAfter(lines, i, known) : null);
   while (i < lines.length) {
     const line = lines[i];
     if (JS_BLOCK_START.test(line)) {
@@ -243,6 +297,12 @@ function findJsRegions(lines, header) {
       let k = i + 1;
       while (k < lines.length && (lines[k].trim() === '' || JS_COMMENT.test(lines[k]))) k += 1;
       const decl = k < lines.length ? parseDecl(lines, k) : null;
+      const at = decl && !decl.error ? moved(decl) : null;
+      if (at) {
+        regions.push({ start: at.start, end: at.end, form: 'block-open', marker: i });
+        i = at.end + 1;
+        continue;
+      }
       if (decl && !decl.error) {
         regions.push({ start: i, end: decl.end, form: 'block-open' });
         i = decl.end + 1;
@@ -260,6 +320,12 @@ function findJsRegions(lines, header) {
       let k = i + 1;
       while (k < lines.length && JS_COMMENT.test(lines[k])) k += 1;
       const decl = k < lines.length ? parseDecl(lines, k) : null;
+      const at = decl && !decl.error ? moved(decl) : null;
+      if (at) {
+        regions.push({ start: at.start, end: at.end, form: 'comment', marker: i });
+        i = at.end + 1;
+        continue;
+      }
       if (decl && !decl.error) {
         regions.push({ start: i, end: decl.end, form: 'comment' });
         i = decl.end + 1;
@@ -485,15 +551,54 @@ function declarators(src, start) {
   return { names, placed: depth === 0 };
 }
 
+// Q (DEC-85): the offsets of the `const` keywords of `source` that are not inside a function or arrow body, by
+// strictB's own lexer (a template with substitutions is one token), or null when it stops or the brackets do not
+// balance. A body is the `{` after `=>`, or after `)` whose `(` follows a name that is not if, for, while, switch,
+// catch or with (a function, a method). An `export const` is named wherever it is: export is top-level only, so
+// one inside a body is a statement strictB swallowed (DEC-71), and fails closed.
+const BLOCK_WORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'with']);
+const CLOSE = { ')': '(', ']': '[', '}': '{' };
+function topConsts(source) {
+  const toks = tokenize(source);
+  const out = new Set();
+  const stack = [];
+  let bodies = 0;
+  let closed = null; // the `(` the previous token closed
+  for (let k = 0; k < toks.length; k += 1) {
+    const t = toks[k];
+    const prev = toks[k - 1];
+    if (t.t === 'err') return null;
+    if (t.t === 'p' && (t.v === '(' || t.v === '[' || t.v === '{')) {
+      const fn = t.v === '{' && prev !== undefined && prev.t === 'p'
+        && (prev.v === '=>' || (prev.v === ')' && closed !== null && closed.before !== undefined && closed.before.t === 'id' && !BLOCK_WORDS.has(closed.before.v)));
+      stack.push({ c: t.v, fn, before: prev });
+      if (fn) bodies += 1;
+      closed = null;
+    } else if (t.t === 'p' && Object.hasOwn(CLOSE, t.v)) {
+      const open = stack.pop();
+      if (!open || open.c !== CLOSE[t.v]) return null;
+      if (open.fn) bodies -= 1;
+      closed = t.v === ')' ? open : null;
+    } else {
+      closed = null;
+      if (t.t === 'id' && t.v === 'const' && (bodies === 0 || (prev !== undefined && prev.t === 'id' && prev.v === 'export'))) out.add(t.start);
+    }
+  }
+  return stack.length === 0 ? out : null;
+}
+
 // DEC-71: the names every const declaration in `source` declares, in order and once each: [{name, index,
-// first}] (`first` the declaration's first NAME). A declaration's text is not parsed: a const inside a
-// function body, or text in a string or comment that looks like a declaration, is named too, which fails
-// closed (it blocks only when v14 reads that name). When the scan cannot place a comma, every `, NAME =`
+// first}] (`first` the declaration's first NAME). Q (DEC-85): a const inside a function or arrow body is not
+// named (topConsts); when the lexer cannot read `source`, it is, and so is text in a string or comment that
+// looks like a declaration, which fails closed (it blocks only when v14 reads that name). When the scan cannot place a comma, every `, NAME =`
 // after that `const` counts as well.
 function constNames(source) {
   const out = [];
   const add = (name, index, first) => { if (!out.some((n) => n.name === name)) out.push({ name, index, first }); };
+  const top = topConsts(source);
   for (const c of source.matchAll(JOINED_CONST)) {
+    // Q (DEC-85): a const inside a function or arrow body is no binding of the module
+    if (top !== null && !top.has(c.index + c[0].lastIndexOf('const'))) continue;
     const after = c.index + c[0].length;
     const m = DECLARATOR.exec(source.slice(after));
     if (!m) continue;
@@ -667,10 +772,11 @@ function tokenFacts(lines, kind, out, accepted) {
  * `tokens` is the token rule's facts (DEC-72): {lines: [{line, text}], accepted: [{name, line, source}] (js),
  * counts, escape, escapeAt}.
  */
-export function extractBindings(text, { kind, module } = {}) {
+export function extractBindings(text, { kind, module, known = null, keep = null } = {}) {
   const lines = norm(text).split('\n');
   const header = headerLines(lines, kind);
-  const regions = kind === 'js' ? findJsRegions(lines, header) : kind === 'sh' ? findShRegions(lines, header) : null;
+  const regions = kind === 'js' ? findJsRegions(lines, header, known instanceof Set ? known : null, keep instanceof Set ? keep : null)
+    : kind === 'sh' ? findShRegions(lines, header) : null;
   if (!regions) throw new Error(`unknown kind: ${kind}`);
   const out = { values: {}, functions: {}, gates: null, unparsed: [], regions, stray: [], lines: [] };
   let accepted = [];
@@ -687,8 +793,30 @@ export function extractBindings(text, { kind, module } = {}) {
       }
     }
   }
-  const inRegion = (i) => regions.some((r) => i >= r.start && i <= r.end);
+  const inRegion = (i) => regions.some((r) => (i >= r.start && i <= r.end) || r.marker === i);
   out.stray = markerLines(lines, kind, header).filter((i) => !inRegion(i)).map((i) => i + 1);
+  if (kind === 'js' && known instanceof Set && keep instanceof Set) outsideBindings(lines, inRegion, known, keep, out);
   out.tokens = tokenFacts(lines, kind, out, accepted);
   return out;
+}
+
+/**
+ * A-1 (DEC-85 review): a NAME v14 reads (`known`) that some version declared in [B] (`keep`), declared at
+ * depth 0 outside every region, is refused by its NAME: its value would otherwise go unread and v14's default
+ * take its place. A NAME already carried or refused is left. When the lexer cannot read the file, every line
+ * that starts a const counts (fails closed).
+ */
+function outsideBindings(lines, inRegion, known, keep, out) {
+  const seen = new Set([...Object.keys(out.values), ...out.unparsed.map((u) => u.name)]);
+  const top = depthZeroConstLines(lines);
+  for (let m = 0; m < lines.length; m += 1) {
+    if (inRegion(m) || !/^\s*(?:export\s+)?const\s/.test(lines[m]) || (top !== null && !top.has(m))) continue;
+    const d = parseDecl(lines, m);
+    const source = lines.slice(m, (d && Number.isInteger(d.end) ? d.end : m) + 1).join('\n');
+    for (const n of constNames(source)) {
+      if (!known.has(n.name) || !keep.has(n.name) || seen.has(n.name)) continue;
+      seen.add(n.name);
+      out.unparsed.push({ name: n.name, line: m + 1 + (source.slice(0, n.index).match(/\n/g) || []).length, source, error: 'declared outside a [B] block', refused: true, rule: 'scanner' });
+    }
+  }
 }

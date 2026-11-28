@@ -528,14 +528,22 @@ export async function runMigrate({ mode, acceptFile = null, cwd = process.cwd(),
       registry: bindings.harnessJson?.registry ?? '.claude/registry.md',
       stateDir: bindings.harnessJson?.dirs?.state ?? null,
       mainline: mainlineOf(bindings.harnessJson),
+      runtimeDir: ctx.runtimeDir,
     });
     // F-2 (DEC-33): a carried gate that runs a provided copy runs the runtime's script instead; any
     // other deleted file a gate names blocks. DEC-37: a harness self-test gate (or part) is dropped;
     // DEC-38: every test file the manifest lists is one. planFiles above read the original gate commands.
-    const g = planGates(bindings.harnessJson?.gates, files.provided, ctx.runtimeDir, top, files.selfTests);
+    const g = planGates(bindings.harnessJson?.gates, files.provided, ctx.runtimeDir, top, files.selfTests, files.deletedTests.map((d) => d.path));
     if (Array.isArray(g.gates)) bindings.harnessJson.gates = g.gates;
     bindings.gateRewrites = g.rewrites;
     bindings.gateDrops = g.drops;
+    // M, P: a gate line the runtime would fail on every run is a `MIGRATE gates FAIL`
+    bindings.gateFails = g.fails;
+    // N (DEC-84): never READY with no gate left when the install registered some (all dropped by T7)
+    const registered = (bindings.gatesRegistered || []).reduce((n, r) => n + r.count, 0);
+    if (registered > 0 && g.drops.length && Array.isArray(g.gates) && g.gates.length === 0) {
+      bindings.gateFails = [...bindings.gateFails, `none left: every gate the install registered (${registered}) is dropped as a harness self-test (T7): bind the project's own gates in .agents/harness.json`];
+    }
     if (g.blocked.length) {
       files.blocked = [...new Set([...files.blocked, ...g.blocked])].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
     }

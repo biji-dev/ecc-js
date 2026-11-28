@@ -338,6 +338,111 @@ test('a refused binding v14 does not read never blocks: unread, a LOCALFIX line 
   assert.strictEqual(JSON.parse(JSON.stringify(p)).unread[0].source, source, 'the full source survives into the plan as JSON');
 });
 
+// ---- E (DEC-80): a [B] function whose whole body is null is the value null; another PHASE_OF function is the page's ----
+const DUE_COPY = 'scripts/lib/harness-due-core.mjs';
+const PHASE_V12 = 'export const PHASE_OF = /^([A-Za-z]+-?\\d+)[-.]\\w/;';
+const dueWith = (from, to) => ({ extra: [{ path: DUE_COPY, template: DUE, edit: (t) => once(t, from, to) }] });
+
+test('E: nullFunction takes a function that returns null and nothing else', async () => {
+  const { nullFunction } = await load('bindings-plan.mjs');
+  for (const fn of ['() => null', '() => null; // no phases', 'id => (null)', '(a, b) => { return null }', 'function () { return null; }', 'function none(id) { /* off */ return null; };']) {
+    assert.strictEqual(nullFunction(`export const PHASE_OF = ${fn}`, 'PHASE_OF'), true, fn);
+  }
+  for (const fn of ['async () => null', "() => 'null'", '() => null || x', 'function* () { return null; }', '(a = 1) => null', '() => { log(); return null; }', '() => /x/', '() => undefined']) {
+    assert.strictEqual(nullFunction(`export const PHASE_OF = ${fn}`, 'PHASE_OF'), false, fn);
+  }
+  assert.strictEqual(nullFunction('export const OTHER = () => null', 'PHASE_OF'), false, 'another name');
+});
+
+test('E: a [B] function whose whole body is null is carried as null where v14 binds the name to null; a name that does not take null still blocks', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  for (const fn of ['() => null; // no phases here', 'function () { return null; };']) {
+    const p = await plan(makeInstall(tpl, dueWith(PHASE_V12, `export const PHASE_OF = ${fn}`)));
+    assert.deepStrictEqual(p.blocked, [], fn);
+    assert.deepStrictEqual(p.unparsed, [], fn);
+    assert.strictEqual(p.harnessJson.bindings['harness-due-core'].PHASE_OF, null, fn);
+    const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: p, files: null });
+    assert.ok(r.lines.includes('MIGRATE bindings OK carry harness-due-core.PHASE_OF -> bindings.harness-due-core.PHASE_OF'), r.lines.join('\n'));
+    assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+  }
+  // OWED_DAYS is a number in v14: null would not take effect, so the function is the hand binding it always was
+  const top = makeInstall(tpl, dueWith('export const OWED_DAYS = 3;', 'export const OWED_DAYS = () => null;'));
+  const [line, source] = lineAt(top, DUE_COPY, 'export const OWED_DAYS = ');
+  const p = await plan(top);
+  assert.deepStrictEqual(p.blocked, [`bind harness-due-core.OWED_DAYS by hand in .agents/harness.json: the install's code was ${source} at ${DUE_COPY}:${line} (refused by strictB)`]);
+});
+
+test('E: a PHASE_OF function that is not a null body is a page local fix: no blocker, one LOCALFIX line, a checklist item; a hand binding still wins', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const { formatPlan } = await load('report.mjs');
+  const { checklist } = await load('checklist.mjs');
+  const fn = 'export const PHASE_OF = (id) => { const m = /^([A-Z]+)-\\d+/.exec(id); return m ? `P-${m[1]}` : null; };';
+  const top = makeInstall(tpl, dueWith(PHASE_V12, fn));
+  const [line, source] = lineAt(top, DUE_COPY, 'export const PHASE_OF = ');
+  const p = await plan(top);
+  assert.deepStrictEqual(p.blocked, []);
+  // the scanner's `m`, declared in the function's body, goes with it
+  assert.deepStrictEqual(p.unparsed.map((u) => [u.name, u.resolved]), [['PHASE_OF', 'page']]);
+  const why = "PHASE_OF holds a function, which v14 does not take (refused by strictB): bind harness-due-core.PHASE_OF in .agents/harness.json as a RegExp {re, flags}, null, or {match: {re, flags}, phase: 'P-$1'}, or let v14's default stand";
+  assert.deepStrictEqual(p.localLines, [{ module: 'harness-due-core', path: DUE_COPY, line, source, why }]);
+  assert.ok(!Object.hasOwn(p.harnessJson.bindings?.['harness-due-core'] ?? {}, 'PHASE_OF'), 'nothing carried');
+  const r = formatPlan({ manifest: { entries: [], skillVersion: 12 }, bindings: p, files: null });
+  assert.deepStrictEqual(r.lines.filter((l) => l.includes(' LOCALFIX ')), [`MIGRATE bindings LOCALFIX ${DUE_COPY} line ${line} (${why})`]);
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+  const ls = checklist({ plan: { bindings: p, files: {} }, top, snapshotDir: '/snap', runtimeDir: '/rt' });
+  const item = ls.find((l) => l.startsWith(`MIGRATE checklist localfix ${DUE_COPY}:${line} (${why}): `));
+  assert.ok(item && item.endsWith(`; name ${DUE_COPY}:${line} on the project page`), ls.join('\n'));
+  // the owner's binding in harness.json takes effect: bound by hand, nothing for the page
+  const own = { match: { re: '^([A-Z]+)-\\d+' }, phase: 'P-$1' };
+  const bound = await plan(top, { existing: { schema: 1, bindings: { 'harness-due-core': { PHASE_OF: own } } } });
+  assert.deepStrictEqual(bound.blocked, []);
+  assert.deepStrictEqual(bound.localLines, []);
+  assert.deepStrictEqual(bound.handBound.map((h) => [h.module, h.name, h.field]), [['harness-due-core', 'PHASE_OF', 'bindings.harness-due-core.PHASE_OF']]);
+});
+
+// ---- DEC-64: a non-exported [B] const an install changed is carried like an exported one ----
+const V13 = '796e7ff3';
+const NON_EXPORTED = [
+  { template: 'templates/leftover-processes.mjs', path: '.claude/hooks/leftover-processes.mjs', from: 'const REAP_MINUTES = 10;', to: 'const REAP_MINUTES = 20;', module: 'leftover-processes', name: 'REAP_MINUTES', value: 20 },
+  { template: 'templates/context-budget.mjs', path: '.claude/hooks/context-budget.mjs', from: 'const MARGIN = 40_000;', to: 'const MARGIN = 60_000;', module: 'context-budget', name: 'MARGIN', value: 60000 },
+];
+
+test('DEC-64: a v13 install whose non-exported [B] consts changed carries them to bindings.<module>.<NAME>; unchanged, nothing', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  if (git('cat-file', '-e', `${V13}^{commit}`) === null) {
+    console.log(`    (skipped: ${V13} is not in this clone)`);
+    return;
+  }
+  const { formatPlan } = await load('report.mjs');
+  const v13 = { ...tpl };
+  for (const c of NON_EXPORTED) v13[c.template] = git('show', `${V13}:skills/harness-bootstrap/${c.template}`);
+  const install = (edited) => makeInstall(v13, { extra: NON_EXPORTED.map((c) => ({ path: c.path, template: c.template, edit: edited ? (t) => once(t, c.from, c.to) : undefined })) });
+  const ours = (p) => p.carried.filter((c) => NON_EXPORTED.some((x) => x.module === c.module))
+    .map((c) => [c.module, c.name, c.value, c.field]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+
+  const p = await plan(install(true));
+  assert.deepStrictEqual(p.blocked, []);
+  assert.deepStrictEqual(ours(p), [
+    ['context-budget', 'MARGIN', 60000, 'bindings.context-budget.MARGIN'],
+    ['leftover-processes', 'REAP_MINUTES', 20, 'bindings.leftover-processes.REAP_MINUTES'],
+  ]);
+  assert.deepStrictEqual([p.unparsed, p.localFixes], [[], []]);
+  assert.deepStrictEqual(p.harnessJson.bindings['leftover-processes'], { REAP_MINUTES: 20 });
+  assert.deepStrictEqual(p.harnessJson.bindings['context-budget'], { MARGIN: 60000 });
+  const r = formatPlan({ manifest: { entries: [], skillVersion: 13 }, bindings: p, files: null });
+  for (const c of NON_EXPORTED) {
+    assert.ok(r.lines.includes(`MIGRATE bindings OK carry ${c.module}.${c.name} -> bindings.${c.module}.${c.name}`), r.lines.join('\n'));
+  }
+  // the same copies as the template wrote them: the defaults, nothing carried
+  const plain = await plan(install(false));
+  assert.deepStrictEqual(ours(plain), []);
+  for (const c of NON_EXPORTED) assert.ok(!Object.hasOwn(plain.harnessJson.bindings ?? {}, c.module), c.module);
+});
+
 // The v12 session-resume line that starts with `start`, replaced whole by `to`.
 const srLine = (start, to) => ({ 'templates/session-resume.mjs': (t) => once(t, t.split('\n').find((l) => l.startsWith(start)), to) });
 const inBlock = (...decl) => ['// ---- [B] project bindings', ...decl, '// ---- end [B]'].join('\n');
@@ -613,7 +718,7 @@ test('planGates: a provided runtime script in a gate becomes harness run; any ot
     `gate core runs scripts/lib/run-counted-core.mjs, a harness file migrate deletes${DROP_FIX}`,
   ]);
   // nothing provided: nothing rewritten, nothing blocked
-  assert.deepStrictEqual(planGates(gates, [], SKILL), { gates, rewrites: [], blocked: [], drops: [] });
+  assert.deepStrictEqual(planGates(gates, [], SKILL), { gates, rewrites: [], blocked: [], fails: [], drops: [] });
 });
 
 test('planGates: only a simple command that starts with node scripts/<x>.mjs is rewritten; data, options and absolute paths block (F-2, F-16)', async () => {
@@ -656,6 +761,34 @@ test('planGates: only a simple command that starts with node scripts/<x>.mjs is 
     `gate in runs scripts/run-counted.mjs, a harness file migrate deletes${RUN_FIX('run-counted')}`,
     `gate old runs scripts/qzx-old.mjs, a harness file migrate deletes${DROP_FIX}`,
   ]);
+});
+
+test('planGates: node scripts/<x>.mjs right after an unquoted -- word, the command a wrapper runs, is rewritten too; quoted, in $(...) or backticks, or after an option, it blocks', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const counted = '^COUNTED bun [1-9][0-9]* passed';
+  const gates = [
+    { name: 'scoped', mode: 'paths', cmd: 'node scripts/gate-scope.mjs apps/web -- node scripts/run-counted.mjs --kind bun --min 12 -- pnpm -s --filter web --fail-if-no-match test', counted },
+    { name: 'dot', mode: 'always', cmd: 'node scripts/gate-scope.mjs packages/core -- node ./scripts/run-counted.mjs --kind node -- node --test' },
+    { name: 'both', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind bun -- node scripts/gate-scope.mjs x -- node scripts/run-counted.mjs --kind bun -- bun test' },
+    { name: 'quoted', mode: 'always', cmd: 'node scripts/gate-scope.mjs x "-- node scripts/run-counted.mjs"' },
+    { name: 'subst', mode: 'always', cmd: 'echo $(true -- node scripts/run-counted.mjs)' },
+    { name: 'tick', mode: 'always', cmd: 'echo `true -- node scripts/run-counted.mjs x`' },
+    { name: 'opt', mode: 'always', cmd: 'node scripts/gate-scope.mjs x -- node --require ./x.cjs scripts/run-counted.mjs' },
+  ];
+  const g = planGates(gates, ['scripts/run-counted.mjs'], SKILL);
+  assert.deepStrictEqual(g.gates.map((x) => x.cmd), [
+    'node scripts/gate-scope.mjs apps/web -- harness run run-counted --kind bun --min 12 -- pnpm -s --filter web --fail-if-no-match test',
+    'node scripts/gate-scope.mjs packages/core -- harness run run-counted --kind node -- node --test',
+    'harness run run-counted --kind bun -- node scripts/gate-scope.mjs x -- harness run run-counted --kind bun -- bun test',
+    gates[3].cmd, gates[4].cmd, gates[5].cmd, gates[6].cmd,
+  ]);
+  assert.strictEqual(g.gates[0].counted, counted, 'the rest of the gate is kept');
+  assert.deepStrictEqual(g.rewrites, [
+    { gate: 'scoped', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' },
+    { gate: 'dot', from: 'node ./scripts/run-counted.mjs', to: 'harness run run-counted' },
+    { gate: 'both', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' },
+  ]);
+  assert.deepStrictEqual(g.blocked, ['quoted', 'subst', 'tick', 'opt'].map((n) => `gate ${n} runs scripts/run-counted.mjs, a harness file migrate deletes${RUN_FIX('run-counted')}`));
 });
 
 const PRODUCT_GATE = 'move those to a product gate with a recounted --min, then run harness migrate again (T7)';
@@ -714,7 +847,7 @@ test('planGates (DEC-37, DEC-41): a gate that runs only harness self-tests in th
   assert.deepStrictEqual(k.gates, [gates[0], gates[8]]);
   // a glob that matches no provided copy is the product's own: kept as it is
   const own = { name: 'own', mode: 'always', cmd: 'node --test scripts/lib/own-*.test.mjs' };
-  assert.deepStrictEqual(planGates([own], provided, SKILL, top), { gates: [own], rewrites: [], blocked: [], drops: [] });
+  assert.deepStrictEqual(planGates([own], provided, SKILL, top), { gates: [own], rewrites: [], blocked: [], fails: [], drops: [] });
   // nothing provided: nothing dropped
   assert.deepStrictEqual(planGates(gates, [], SKILL, top).drops, []);
 });
@@ -1022,14 +1155,16 @@ test('existing wins field by field; a different carried value is listed', async 
   assert.ok(r.lines.includes('MIGRATE bindings OK carry unit-step-core.STEPS_DIR -> dirs.steps'));
 });
 
-test('harness.json over 150 lines pretty-printed blocks; validate errors block', async () => {
+test('harness.json over 150 lines pretty-printed warns and never blocks (DEC-78); validate errors block', async () => {
   const tpl = templates();
   if (!tpl) return;
   const many = Array.from({ length: 40 }, (_, i) => `gate qzx${i} always 'qzx-check ${i}'`).join('\n');
   const p = await plan(makeInstall(tpl, { edit: { 'templates/run-gates.sh': (t) => once(t, '\n# <<< harness:gates\n', `\n${many}\n# <<< harness:gates\n`) } }));
   assert.strictEqual(p.harnessJson.gates.length, 40);
-  assert.ok(JSON.stringify(p.harnessJson, null, 2).split('\n').length > 150);
-  assert.ok(p.blocked.some((b) => /^bindings-size \d+ lines; largest: gates \d+ lines, /.test(b)), p.blocked.join('\n'));
+  const n = JSON.stringify(p.harnessJson, null, 2).split('\n').length;
+  assert.ok(n > 150);
+  assert.deepStrictEqual(p.blocked, []);
+  assert.deepStrictEqual(p.sizeWarnings, [`${n} lines, over the 150-line budget: drop values that restate a default or that the project no longer uses`]);
   const small = await plan(makeInstall(tpl), { validate: (obj) => (obj.schema === 1 ? ['qzx: rejected'] : []) });
   assert.deepStrictEqual(small.blocked, ['harness.json: qzx: rejected']);
 });
@@ -1227,11 +1362,12 @@ test('unit-stack: a stack_* body is bound as UPPER_SNAKE and the loader takes it
   assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
 });
 
-test('over budget: bindings-size names the largest items and nothing is trimmed', async () => {
+test('over budget (DEC-78): a WARN line and a checklist item name the largest items; nothing is trimmed and nothing blocks', async () => {
   const tpl = templates();
   if (!tpl) return;
   const { formatPlan } = await load('report.mjs');
   const { readManifest } = await load('manifest.mjs');
+  const { checklist } = await load('checklist.mjs');
   const many = Array.from({ length: 40 }, (_, i) => `gate qzx${i} always 'qzx-check ${i}'`).join('\n');
   const top = makeInstall(tpl, {
     edit: {
@@ -1248,11 +1384,20 @@ test('over budget: bindings-size names the largest items and nothing is trimmed'
   assert.strictEqual(p.harnessJson.gates.length, 40, 'not trimmed');
   assert.strictEqual(p.harnessJson.idPattern, 'QZX-[0-9]+');
   const reports = p.harnessJson.bindings['harness-due-core'].REPORTS;
-  const want = `bindings-size ${n} lines; largest: gates ${lines(p.harnessJson.gates)} lines, bindings.harness-due-core.REPORTS ${lines(reports)} lines, home 1 lines`;
-  assert.deepStrictEqual(p.blocked, [want]);
+  const warn = `${n} lines, over the 150-line budget: drop values that restate a default or that the project no longer uses`;
+  const largest = `largest: gates ${lines(p.harnessJson.gates)} lines, bindings.harness-due-core.REPORTS ${lines(reports)} lines, home 1 lines`;
+  assert.deepStrictEqual(p.blocked, []);
+  assert.deepStrictEqual(p.sizeWarnings, [warn]);
   const r = formatPlan({ manifest: readManifest(top), bindings: p, files: null });
-  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${want}`);
-  assert.strictEqual(r.reason, want);
+  assert.ok(r.lines.includes(`MIGRATE bindings WARN ${warn}`), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE READY');
+  assert.strictEqual(r.reason, null);
+  const ls = checklist({ plan: { bindings: p, files: {} }, top, snapshotDir: '/snap', runtimeDir: '/rt' });
+  assert.ok(ls.includes(`MIGRATE checklist trim .agents/harness.json: ${warn}; ${largest}`), ls.join('\n'));
+  // within budget: no WARN line and no trim item
+  const small = await plan(makeInstall(tpl));
+  assert.deepStrictEqual([small.sizeWarnings, small.largest], [[], []]);
+  assert.ok(!formatPlan({ manifest: readManifest(top), bindings: small, files: null }).lines.some((l) => l.startsWith('MIGRATE bindings WARN ')));
 });
 
 // ---- fx4a2 r2 (B-2, B-5): a hand binding counts only when it takes effect; every line is one line -------
@@ -1598,4 +1743,286 @@ test('P3: formatPlan escapes a line break in a grant path, so a direct caller ge
     assert.deepStrictEqual(r.lines.filter((l) => raw.test(l)), [], text);
     assert.ok(r.lines.includes(`MIGRATE grants REWRITE docs/owner${BS}${text}.md:4`), r.lines.join('\n'));
   }
+});
+
+// ---- J-P (DEC-83, DEC-84): self-test words, shell-reader kinds, run-counted options, kept runners, emptied paths
+
+const tmpTop = (tag) => {
+  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `harness-migrate-plan-${tag}-`)));
+  dirs.push(top);
+  return top;
+};
+const putIn = (top, rel, text = '// a file\n') => {
+  fs.mkdirSync(path.dirname(path.join(top, rel)), { recursive: true });
+  fs.writeFileSync(path.join(top, rel), text);
+};
+const gitIn = (top, ...args) => {
+  const r = spawnSync('git', ['-C', top, ...args], { env: { ...cleanEnv(), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+};
+const GATE_FIX = ": drop it from the gate's line in .agents/harness.json";
+
+test('planGates J (DEC-83): a word with a slash names a self-test as a whole path; a bare word only with a literal name', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const top = tmpTop('j');
+  const selfTests = ['scripts/lib/run-gates.test.mjs'];
+  for (const p of [...selfTests, 'src/app.test.ts', 'apps/web/page.test.ts', 'packages/ui/button.test.ts']) putIn(top, p);
+  const blockedFor = (w) => planGates([{ name: 'g', mode: 'always', cmd: `npx vitest run ${w}` }], [], null, top, selfTests).blocked;
+  for (const w of ['src/*', 'apps/web/*', 'packages/ui/*', '*', '*[!0-9]*', 'v22.*', '*)']) assert.deepStrictEqual(blockedFor(w), [], w);
+  for (const w of ['scripts/lib/*.test.mjs', 'scripts/lib/run-gates.test.mjs', 'run-gates.test.mjs', '*.test.mjs', 'run-*.mjs']) {
+    assert.deepStrictEqual(blockedFor(w), [NOT_PLAIN('g', w)], w);
+  }
+  // the v13 node pin gate: a case pattern names nothing
+  const pin = { name: 'node22', mode: 'always', cmd: 'v=$(node --version); case "$v" in v22.*) ;; *) exit 1 ;; esac' };
+  assert.deepStrictEqual(planGates([pin], [], null, top, selfTests), { gates: [pin], rewrites: [], blocked: [], fails: [], drops: [] });
+});
+
+test('bindingTaken L (DEC-83): a shell reader NAME bound to a number or a boolean where the default is a string is taken', async () => {
+  const { bindingTaken } = await load('bindings-plan.mjs');
+  const rg = (v) => ({ schema: 1, bindings: { 'run-gates': { GATE_JOBS: v } } });
+  const field = 'bindings.run-gates.GATE_JOBS';
+  assert.strictEqual(bindingTaken(rg(1), 'run-gates', 'GATE_JOBS', '1', field), true, 'a number');
+  assert.strictEqual(bindingTaken(rg(true), 'run-gates', 'GATE_JOBS', '1', field), true, 'a boolean');
+  assert.strictEqual(bindingTaken({ schema: 1, bindings: { 'unit-stack': { MIN_FREE_GB: 10 } } }, 'unit-stack', 'MIN_FREE_GB', '5', 'bindings.unit-stack.MIN_FREE_GB'), true, 'unit-stack reads through the shell too');
+  assert.strictEqual(bindingTaken(rg([1]), 'run-gates', 'GATE_JOBS', '1', field), false, 'an array is no shell value');
+  assert.strictEqual(bindingTaken(rg(null), 'run-gates', 'GATE_JOBS', '1', field), false, 'null');
+  // a JS reader keeps the type check
+  assert.strictEqual(bindingTaken({ schema: 1, bindings: { 'session-resume': { REGISTRY: 7 } } }, 'session-resume', 'REGISTRY', '.claude/registry.md', 'bindings.session-resume.REGISTRY'), false, 'a JS reader');
+});
+
+test('planBindings L (DEC-83): {"bindings":{"run-gates":{"GATE_JOBS":1}}} binds a refused GATE_JOBS by hand and does not block', async () => {
+  const tplText = fs.readFileSync(path.join(SKILL, 'templates', 'run-gates.sh'), 'utf8');
+  const text = once(tplText, '\nGATE_JOBS=1\n', '\nGATE_JOBS=2 # GATE_JOBS, two at a time\n');
+  const top = tmpTop('l');
+  putIn(top, 'scripts/run-gates.sh', text);
+  const manifest = { schema: 1, entries: [{ path: 'scripts/run-gates.sh', kind: 'generated', template: 'templates/run-gates.sh', templateSha256: sha256(tplText), sha256: sha256(text) }] };
+  const { planBindings } = await load('bindings-plan.mjs');
+  const { loadHistory } = await load('history.mjs');
+  const run = (existing) => planBindings({ top, manifest, history: loadHistory(), runtimeDir: SKILL, aliasOf, host: 'mac', project: 'shop', existing });
+  const refused = run(null);
+  assert.strictEqual(refused.blocked.length, 1, refused.blocked.join('\n'));
+  assert.match(refused.blocked[0], /^bind run-gates\.GATE_JOBS by hand in \.agents\/harness\.json: .* \(refused by token\)$/);
+  for (const v of [1, true]) {
+    const p = run({ schema: 1, bindings: { 'run-gates': { GATE_JOBS: v } } });
+    assert.deepStrictEqual(p.blocked, [], String(v));
+    assert.deepStrictEqual(p.handBound.map((h) => [h.module, h.name]), [['run-gates', 'GATE_JOBS']], String(v));
+  }
+});
+
+test('planGates M (DEC-83): a run-counted call the runtime refuses fails the gate, rewritten or bound by hand', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const { formatPlan } = await load('report.mjs');
+  const { parseArgs } = await import(pathToFileURL(path.join(SKILL, 'templates', 'scripts', 'lib', 'run-counted-core.mjs')).href);
+  const usage = (argv) => {
+    try {
+      parseArgs(argv);
+      return null;
+    } catch (error) {
+      return error.message;
+    }
+  };
+  const top = tmpTop('m');
+  putIn(top, 'scripts/run-counted.mjs');
+  const gates = [
+    { name: 'kind', mode: 'always', cmd: 'node scripts/run-counted.mjs --kind jest --min 3 -- npx jest' },
+    { name: 'option', mode: 'always', cmd: 'npm run -s lint && harness run run-counted --kind vitest --min 3 --floor 2 -- npx vitest run' },
+    { name: 'valid', mode: 'always', cmd: 'harness run run-counted --kind vitest --min 3 -- npx vitest run' },
+    { name: 'unread', mode: 'always', cmd: 'harness run run-counted --kind "$KIND" --min 3 -- npx vitest run' },
+  ];
+  const g = planGates(gates, ['scripts/run-counted.mjs'], SKILL, top);
+  const kindWhy = usage(['--kind', 'jest', '--min', '3', '--', 'npx', 'jest']);
+  const optionWhy = usage(['--kind', 'vitest', '--min', '3', '--floor', '2', '--', 'npx', 'vitest', 'run']);
+  assert.match(kindWhy, /--kind must be one of/);
+  assert.match(optionWhy, /unknown option: --floor/);
+  assert.strictEqual(usage(['--kind', 'vitest', '--min', '3', '--', 'npx', 'vitest', 'run']), null);
+  const fix = ": change the gate's line in .agents/harness.json";
+  assert.deepStrictEqual(g.fails, [
+    `kind runs run-counted with options the runtime refuses: ${kindWhy}${fix}`,
+    `option runs run-counted with options the runtime refuses: ${optionWhy}${fix}`,
+  ]);
+  assert.deepStrictEqual(g.rewrites, [{ gate: 'kind', from: 'node scripts/run-counted.mjs', to: 'harness run run-counted' }]);
+  assert.deepStrictEqual(g.blocked, []);
+  const r = formatPlan({ manifest: { entries: [], skillVersion: 13 }, bindings: { gateFails: g.fails }, files: null });
+  assert.ok(r.lines.includes(`MIGRATE gates FAIL ${g.fails[0]}`), r.lines.join('\n'));
+  assert.strictEqual(r.lines[r.lines.length - 1], `MIGRATE BLOCKED ${g.fails[0]}`);
+  assert.strictEqual(r.ready, false);
+});
+
+test('planGates P (DEC-84): a gate word naming a deleted test or a directory migrate empties fails; a directory that keeps a file passes', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const top = tmpTop('p');
+  for (const p of ['tools/harness/a.mjs', 'tools/harness/b.mjs', 'scripts/lib/admission.mjs', 'scripts/lib/keep.mjs', 'tests/harness/old.test.mjs', 'src/app.ts']) putIn(top, p);
+  gitIn(top, 'init', '-q');
+  gitIn(top, 'add', '-A');
+  const provided = ['scripts/lib/admission.mjs', 'tools/harness/a.mjs', 'tools/harness/b.mjs'];
+  const gates = [
+    { name: 'emptied', mode: 'always', cmd: 'npx eslint tools/harness' },
+    { name: 'slash', mode: 'always', cmd: 'npx eslint ./tools/harness/ src' },
+    { name: 'kept', mode: 'always', cmd: 'npx eslint scripts/lib src' },
+    { name: 'test_dir', mode: 'always', cmd: 'npx vitest run tests/harness' },
+    { name: 'test_file', mode: 'always', cmd: 'npx vitest run tests/harness/old.test.mjs' },
+  ];
+  const g = planGates(gates, provided, SKILL, top, [], ['tests/harness/old.test.mjs']);
+  assert.deepStrictEqual(g.fails, [
+    `emptied names tools/harness, which migrate empties${GATE_FIX}`,
+    `slash names tools/harness, which migrate empties${GATE_FIX}`,
+    `test_dir names tests/harness, which migrate empties${GATE_FIX}`,
+    `test_file names tests/harness/old.test.mjs, which migrate deletes${GATE_FIX}`,
+  ]);
+  // a provided copy a gate names is the existing block, not a fail
+  const f = planGates([{ name: 'file', mode: 'always', cmd: 'npx eslint scripts/lib/admission.mjs' }], provided, SKILL, top, [], []);
+  assert.deepStrictEqual(f.fails, []);
+  assert.deepStrictEqual(f.blocked, ['gate file runs scripts/lib/admission.mjs, a harness file migrate deletes: drop it or rewrite it on a harness command, then run harness migrate again']);
+  // nothing deleted: nothing fails
+  assert.deepStrictEqual(planGates(gates, [], SKILL, top, [], []).fails, []);
+});
+
+test('planBindings N (DEC-84): a reviewed runner at its own path is read as the run-gates source; one migrate cannot read blocks', async () => {
+  const tplText = fs.readFileSync(path.join(SKILL, 'templates', 'run-gates.sh'), 'utf8');
+  const RUNNER = '.agents/skills/verify/run-gates.sh';
+  let text = once(tplText, "# gate lint always 'npm run -s lint'", "gate lint always 'npm run -s lint'");
+  text = once(text, "# gate test always 'npm test'", "gate_counted test always '^COUNTED vitest [1-9][0-9]* passed' 'harness run run-counted --kind vitest --min 3 -- npx vitest run'");
+  text = once(text, "\nKEY_EXTRA=''\n", "\nKEY_EXTRA='node --version'\n");
+  const { planBindings } = await load('bindings-plan.mjs');
+  const { loadHistory } = await load('history.mjs');
+  const run = (body) => {
+    const top = tmpTop('n');
+    putIn(top, RUNNER, body);
+    return planBindings({ top, manifest: { schema: 1, entries: [{ path: RUNNER, kind: 'reviewed' }] }, history: loadHistory(), runtimeDir: SKILL, aliasOf, host: 'mac', project: 'shop' });
+  };
+  const p = run(text);
+  assert.deepStrictEqual(p.harnessJson.gates, [
+    { name: 'lint', mode: 'always', cmd: 'npm run -s lint' },
+    { name: 'test', mode: 'always', cmd: 'harness run run-counted --kind vitest --min 3 -- npx vitest run', counted: '^COUNTED vitest [1-9][0-9]* passed' },
+  ]);
+  assert.deepStrictEqual(p.harnessJson.bindings, { 'run-gates': { KEY_EXTRA: 'node --version' } });
+  assert.deepStrictEqual(p.gatesRegistered, [{ path: RUNNER, count: 2 }]);
+  assert.deepStrictEqual([p.blocked, p.localFixes], [[], []]);
+  // a gates block migrate cannot read: never READY with no gates
+  const open = run(text.replace(/^# <<< harness:gates.*$/m, ''));
+  assert.strictEqual(open.harnessJson.gates, undefined);
+  assert.deepStrictEqual(open.blocked, [`bind gates by hand in .agents/harness.json: ${RUNNER}, the runner the manifest keeps, registers gates outside a block migrate reads`]);
+  // a reviewed shell file with neither the block nor a runner NAME is not read
+  const other = run('#!/bin/sh\necho hello\n');
+  assert.deepStrictEqual([other.gatesRegistered, other.blocked, other.harnessJson.gates], [[], [], undefined]);
+  // with a template entry for the runner, the reviewed file is not read
+  const top = tmpTop('n-both');
+  putIn(top, RUNNER, text);
+  putIn(top, 'scripts/run-gates.sh', tplText);
+  const both = planBindings({
+    top, history: loadHistory(), runtimeDir: SKILL, aliasOf, host: 'mac', project: 'shop',
+    manifest: { schema: 1, entries: [{ path: RUNNER, kind: 'reviewed' }, { path: 'scripts/run-gates.sh', kind: 'generated', template: 'templates/run-gates.sh', templateSha256: sha256(tplText), sha256: sha256(tplText) }] },
+  });
+  assert.deepStrictEqual([both.harnessJson.gates, both.gatesRegistered], [undefined, []]);
+});
+
+test('planBindings R, Q (DEC-85): EXTRA_RULES under its [B] comment after helper code is read and blocks; a const in a rule body is no binding', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const helper = [
+    "const H = new Set(['db-reset']);",
+    'function h(argv) { return H.has(argv[1]); }',
+    "export const EXTRA_RULES = [{ name: 'r', test: ({ argv }) => { const at = argv.indexOf('-f'); return h(argv) && at > 0; }, reason: 'x' }];",
+  ].join('\n');
+  const top = makeInstall(tpl, { extra: [{ path: '.claude/hooks/command-guard.mjs', template: CMD_GUARD, edit: (t) => once(t, 'export const EXTRA_RULES = [];', helper) }] });
+  const [gl] = lineAt(top, '.claude/hooks/command-guard.mjs', 'export const EXTRA_RULES = ');
+  const g = await plan(top);
+  assert.strictEqual(g.blocked.length, 1, g.blocked.join('\n'));
+  assert.ok(g.blocked[0].startsWith('bind command-guard.EXTRA_RULES by hand in .agents/harness.json: '), g.blocked[0]);
+  assert.ok(g.blocked[0].endsWith(` at .claude/hooks/command-guard.mjs:${gl} (refused by strictB)`), g.blocked[0]);
+  const names = g.unparsed.filter((u) => u.module === 'command-guard').map((u) => u.name);
+  assert.ok(!names.includes('H') && !names.includes('at'), names.join(' '));
+  assert.deepStrictEqual(g.stray, []);
+});
+
+test('planBindings T (DEC-85): a verbatim copy that differs from its template is edited whatever the manifest sha256 says; the date stamp is no edit', async () => {
+  const tpl = templates();
+  if (!tpl) return;
+  const CORE = 'templates/scripts/lib/run-counted-core.mjs';
+  const template = '// generated YYYY-MM-DD\nexport const x = 1;\n';
+  const top = makeInstall(tpl, {
+    files: [
+      { path: 'scripts/lib/run-counted-core.mjs', template: CORE, text: '// generated 2026-11-08\nexport const x = 2;\n' },
+      { path: 'scripts/lib/qzx-copy-core.mjs', template: CORE, text: '// generated 2026-11-08\nexport const x = 1;\n' },
+    ],
+  });
+  // the install re-recorded sha256 for both (makeInstall's default); templateSha256 names the template
+  const mp = path.join(top, '.agents', 'harness-manifest.json');
+  const m = JSON.parse(fs.readFileSync(mp, 'utf8'));
+  for (const e of m.entries) if (e.template === CORE) e.templateSha256 = sha256(template);
+  fs.writeFileSync(mp, `${JSON.stringify(m, null, 2)}\n`);
+  const p = await plan(top);
+  assert.deepStrictEqual(p.edited, [{ path: 'scripts/lib/run-counted-core.mjs', template: CORE }]);
+});
+
+test('planBindings N (DEC-85 review A-2): a runner gate line outside the harness:gates block blocks with its line; the none-left guard counts it', async () => {
+  const tplText = fs.readFileSync(path.join(SKILL, 'templates', 'run-gates.sh'), 'utf8');
+  const RUNNER = 'tools/verify/run-gates.sh';
+  const { planBindings } = await load('bindings-plan.mjs');
+  const { loadHistory } = await load('history.mjs');
+  const run = (body, existing = null) => {
+    const top = tmpTop('n-out');
+    putIn(top, RUNNER, body);
+    return planBindings({ top, manifest: { schema: 1, entries: [{ path: RUNNER, kind: 'reviewed' }] }, history: loadHistory(), runtimeDir: SKILL, aliasOf, host: 'mac', project: 'shop', existing });
+  };
+  const outside = (lines) => `bind gates by hand in .agents/harness.json: ${RUNNER} registers gates outside the harness:gates block migrate reads (line ${lines})`;
+  // no block at all: the [B] value is carried, the gates are not, and the plan blocks once
+  const bare = run("#!/bin/bash\nGATE_JOBS=2 # [B]\ngate lint always 'npm run -s lint'\n  gate_counted test always '^ok' 'npm test'\n# gate off always 'true'\n");
+  assert.deepStrictEqual(bare.blocked, [outside('3, 4')]);
+  assert.deepStrictEqual(bare.gatesRegistered, [{ path: RUNNER, count: 2 }]);
+  assert.strictEqual(bare.harnessJson.gates, undefined);
+  // one gate in the block and one after it: the block's gate is carried, the other blocks
+  const inBlock = once(tplText, "# gate lint always 'npm run -s lint'", "gate lint always 'npm run -s lint'");
+  const mixedText = inBlock.replace(/^(# <<< harness:gates.*)$/m, "$1\ngate test always 'npm test'");
+  const at = mixedText.split('\n').indexOf("gate test always 'npm test'") + 1;
+  const mixed = run(mixedText);
+  assert.deepStrictEqual(mixed.harnessJson.gates, [{ name: 'lint', mode: 'always', cmd: 'npm run -s lint' }]);
+  assert.deepStrictEqual(mixed.blocked, [outside(String(at))]);
+  assert.deepStrictEqual(mixed.gatesRegistered, [{ path: RUNNER, count: 2 }]);
+  // the template itself registers no gate outside its block
+  assert.deepStrictEqual(run(inBlock).blocked, []);
+  // A2-1: gates bound by hand in harness.json replace the runner's, so the block is gone; an empty list binds none
+  const hand = [{ name: 'unit', mode: 'fast', cmd: 'npm test' }];
+  const bound = run(mixedText, { gates: hand });
+  assert.deepStrictEqual([bound.blocked, bound.harnessJson.gates], [[], hand]);
+  assert.deepStrictEqual(run(mixedText, { gates: [] }).blocked, [outside(String(at))]);
+});
+
+test('planGates J (DEC-85 review B-1): a self-test named against a directory the gate moves to, or a literal path that is no file, still blocks; a product path does not', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const top = tmpTop('j-cd');
+  const self = ['scripts/lib/self.test.mjs', 'scripts/lib/two.test.mjs'];
+  for (const p of [...self, 'src/lib/self.test.mjs']) putIn(top, p);
+  const of = (cmd) => planGates([{ name: 'g', mode: 'full', cmd }], self, SKILL, top, self, []);
+  for (const [cmd, names] of [
+    ['cd scripts && node --test lib/self.test.mjs', 'lib/self.test.mjs'],
+    ['cd scripts && node --test lib/*.test.mjs', 'lib/*.test.mjs'],
+    ['cd ./scripts/ && node --test lib/two.test.mjs', 'lib/two.test.mjs'],
+    ['npx vitest run --dir scripts lib/self.test.mjs', 'lib/self.test.mjs'],
+    ['npx vitest run --dir=scripts lib/self.test.mjs', 'lib/self.test.mjs'],
+    ['pushd scripts; npx vitest run lib/self.test.mjs', 'lib/self.test.mjs'],
+  ]) {
+    assert.deepStrictEqual(of(cmd).blocked, [NOT_PLAIN('g', names)], cmd);
+  }
+  for (const cmd of ['node --test src/lib/self.test.mjs', 'cd src && node --test lib/self.test.mjs', 'npx vitest run --dir src lib/self.test.mjs', 'cd "$DIR" && node --test lib/other.test.mjs']) {
+    const g = of(cmd);
+    assert.deepStrictEqual([g.blocked, g.fails, g.gates.length], [[], [], 1], cmd);
+  }
+});
+
+test('planGates M (DEC-85 review B-5): a run-counted call with nothing after its -- fails with the runtime own message; a quoted command is not read as none', async () => {
+  const { planGates } = await load('files-plan.mjs');
+  const { parseArgs } = await import(pathToFileURL(path.join(SKILL, 'templates', 'scripts', 'lib', 'run-counted-core.mjs')).href);
+  let why = null;
+  try {
+    parseArgs(['--kind', 'node', '--min', '1', '--']);
+  } catch (error) {
+    why = error.message;
+  }
+  assert.ok(why, 'the runtime refuses an empty command');
+  const g = planGates([
+    { name: 'empty', mode: 'always', cmd: 'harness run run-counted --kind node --min 1 --' },
+    { name: 'quoted', mode: 'always', cmd: 'harness run run-counted --kind node --min 1 -- "$RUNNER"' },
+  ], [], SKILL, tmpTop('m-empty'));
+  assert.deepStrictEqual(g.fails, [`empty runs run-counted with options the runtime refuses: ${why}: change the gate's line in .agents/harness.json`]);
 });

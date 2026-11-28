@@ -8,7 +8,7 @@
 // command runs, an earlier call's settings.
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { b, findTop, usableEntries } from './scripts/lib/bindings.mjs';
 
@@ -16,9 +16,9 @@ import { b, findTop, usableEntries } from './scripts/lib/bindings.mjs';
 // binding (bindings.command-guard.MAINLINE in .agents/harness.json; DEC-43); this guard does not.
 export const MAINLINE = ['main', 'master'];
 
-// [B] The directory the repository's hooks live in. `git config core.hooksPath` may be set to its absolute
-// forms only: "$(git rev-parse --show-toplevel)/<this>" or the repository top's path followed by /<this>;
-// a husky directory (.husky/_) also as written, since husky writes it relative.
+// [B] The directory the repository's hooks live in. `git config core.hooksPath` may name only the main checkout's
+// <this>: "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/<this>", its absolute path, or in the main checkout
+// "$(git rev-parse --show-toplevel)/<this>"; a husky directory (.husky/_) also as written, since husky writes it relative.
 export const HOOKS_DIR = '.githooks';
 
 // [B] Project rules as data: [{ name, re, flags?, reason, cite?, owner? }], matched against each split command.
@@ -50,8 +50,8 @@ const WHY = {
   huskyEnv: 'HUSKY set on a command turns husky\'s hooks off, so the commit guard never runs. Run it without HUSKY.', husky: 'the husky CLI rewrites core.hooksPath (`husky <arg>` sets it to `<arg>/_`, which turns every hook off); `pnpm install` runs the project\'s own prepare script.',
   hooksC: 'git\'s -c or --config-env core.hooksPath replaces the repository\'s hooks for that command, so no guard runs. Run it without the override.',
   hooksEnv: 'GIT_CONFIG_PARAMETERS or GIT_CONFIG_KEY_<n> can set core.hooksPath, which turns the repository\'s hooks off. Run git without it.',
-  hooksWrite: () => `core.hooksPath may be set only to the hooks directory, absolute and in the repository's own config: git config core.hooksPath "$(git rev-parse --show-toplevel)/${HOOKS}". Leave it alone otherwise.`,
-  relative: () => `a relative core.hooksPath is read from the directory each git command runs in, so git run inside .git runs no hook. Set it absolute: git config core.hooksPath "$(git rev-parse --show-toplevel)/${HOOKS}"`,
+  hooksWrite: (at) => at && at.main === null ? `core.hooksPath may be set only to the main checkout's hooks directory, and git cannot name the main checkout from this linked worktree (its git directory is kept outside the main checkout): run git config core.hooksPath "<main checkout>/${HOOKS}" in the main checkout. Leave it alone otherwise.` : `core.hooksPath may be set only to the main checkout's hooks directory, absolute and in the repository's own config: git config core.hooksPath "${at && at.common !== at.main ? at.main : COMMON}/${HOOKS}". Leave it alone otherwise.`,
+  relative: () => `a relative core.hooksPath is read from the directory each git command runs in, so git run inside .git runs no hook. Set it absolute: git config core.hooksPath "${COMMON}/${HOOKS}"`,
   section: 'removing or renaming git\'s core section drops core.hooksPath, which turns the repository\'s hooks off. Leave it alone.',
   landing: 'HARNESS_LANDING is the owner\'s key past the landing check: an agent never sets, reads into or clears it. Fix what the landing check reports, or ask the owner.',
   owner: 'HARNESS_LANDING=owner is the owner\'s key past the landing check: the owner turns it, never an agent.', host: 'the landing check reads the host from HARNESS_HOST, CLAUDECODE, CODEX_THREAD_ID, CODEX_SANDBOX and ZCODE_*: a line that runs git must not set, clear or drop them. Run git in the host\'s own environment.',
@@ -59,7 +59,7 @@ const WHY = {
   full: "FULL is the session's, once at landing; an executor runs bash scripts/run-gates.sh --since <the slice's base>", codex: "launch it in the background with the host's own option instead (Claude Code: the Bash tool's run_in_background) and the default --timeout-min; only a shell `&` is refused. A `&` launch detaches the run from the session, so the host never reports its exit and a run that died with its shell leaves no verdict. Count the run only once its ledger row or output file exists.",
   remote: 'a change to a remote\'s URL moves where every fetch and push goes: that is the owner\'s to approve.',
 };
-const base = (v) => (v ? basename(v) : ''), trim = (v) => v.replace(/\/+$/, ''), shortOpt = (t) => /^-[^-]/.test(t);
+const base = (v) => (v ? basename(v) : ''), trim = (v) => v.replace(/\/+$/, ''), shortOpt = (t) => /^-[^-]/.test(t), COMMON = '$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)';
 const hit = (rule, reason, owner = false) => (owner ? { rule, reason, owner: true } : { rule, reason });
 const upTo = (s, c, from) => (s.indexOf(c, from) < 0 ? s.length : s.indexOf(c, from));
 function real(p) { try { return realpathSync(p); } catch { return p; } }
@@ -236,12 +236,16 @@ function configOp(rest) { // a `git config` write: { key, value (null for an uns
   if (mode === 'unset' || mode === 'unset-all') return { key: pos[0] ?? '', value: null, scoped };
   return mode || pos.length >= 2 ? { key: pos[0] ?? '', value: pos[1] ?? null, scoped } : null;
 }
-// The repository top of the directory git runs in: opts.top, or one rev-parse spawn (2000 ms) for a -C.
-function gitTop(g, opts) {
-  if (!g.C.length) return opts.top; const dir = g.C.reduce((d, x) => resolve(d, x), opts.cwd);
-  const r = spawnSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+// The real top, main checkout and common directory's parent of the directory git runs in (opts.top, or its -C): one rev-parse spawn (2000 ms).
+// The main checkout is the common directory's parent when that directory is named .git, else the top (a separate git dir, a submodule),
+// and null in a linked worktree of such a repository (its git dir is not the common dir): git cannot name it there (R2-1).
+function checkouts(g, opts) {
+  const dir = g.C.reduce((d, x) => resolve(d, x), g.C.length ? opts.cwd : opts.top ?? opts.cwd);
+  const r = spawnSync('git', ['-C', dir, 'rev-parse', '--show-toplevel', '--git-common-dir', '--git-dir'], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'], detached: true });
   try { if (r.pid > 0) process.kill(-r.pid, 'SIGKILL'); } catch { /* the process group is gone */ }
-  return r.status === 0 ? r.stdout.trim() || null : null;
+  const [top, common, gd] = r.status === 0 ? r.stdout.split('\n') : []; if (!top || !common) return null;
+  const c = resolve(dir, common), beside = basename(c) === '.git', linked = Boolean(gd) && real(resolve(dir, gd)) !== real(c);
+  return { top: real(top), main: beside ? real(dirname(c)) : linked ? null : real(top), common: real(dirname(c)) };
 }
 function skipsHooks(args) {
   for (const t of args) {
@@ -277,13 +281,17 @@ function hooksPath(c, g, op, opts) {
   if (g.config.some((k) => k.split('=')[0].toLowerCase() === 'core.hookspath')) return hit('hooks-path-override', WHY.hooksC);
   if (op?.section !== undefined) return op.section.toLowerCase() === 'core' ? hit('hooks-path-override', WHY.section) : null;
   if (op?.key?.toLowerCase() !== 'core.hookspath') return null;
-  const v = trim(op.value ?? ''), h = trim(HOOKS), husky = h.startsWith('.husky/');
-  if (op.value !== null && !op.scoped) {
-    if (v === `$(git rev-parse --show-toplevel)/${h}` || (husky && (v === h || v === `./${h}`))) return null;
-    const top = gitTop(g, opts); // the realpath too: macOS /var is /private/var
-    if (top && (v === `${top}/${h}` || v === `${real(top)}/${h}`)) return null;
+  const v = trim(op.value ?? ''), h = trim(HOOKS), husky = h.startsWith('.husky/'), local = op.value !== null && !op.scoped;
+  let at;
+  if (local) {
+    if (husky && (v === h || v === `./${h}`)) return null;
+    const dir = isAbsolute(v) && v.endsWith(`/${h}`) ? real(v.slice(0, -h.length - 1)) : null, st = v === `$(git rev-parse --show-toplevel)/${h}`, cm = v === `${COMMON}/${h}`;
+    if (dir || st || cm) at = checkouts(g, opts);
+    if (cm && (!at || at.common === at.main)) return null; // the common form names the main checkout only beside a .git
+    if (at && at.main !== null && (dir === at.main || (st && at.top === at.main))) return null; // real: macOS /var
   }
-  return hit('hooks-path-override', !husky && (v === h || v === `./${h}`) ? WHY.relative() : WHY.hooksWrite());
+  if (!husky && (v === h || v === `./${h}`)) return hit('hooks-path-override', WHY.relative());
+  return hit('hooks-path-override', WHY.hooksWrite(local ? (at === undefined ? checkouts(g, opts) : at) : null)); // one spawn at most
 }
 function ownerForm(c) { // HARNESS_LANDING=owner git [-C DIR] merge|commit|push ..., no substitution, at depth 0
   const w = c.words.map((x) => x.v);

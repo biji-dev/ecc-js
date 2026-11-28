@@ -210,10 +210,14 @@ export function runGuard({ name, args = [], stdin = Buffer.alloc(0), script, env
   });
 }
 
-/** {rule, reason} from the first `harness guard: REFUSE - ` line of the guard's stderr. */
+/**
+ * {rule, reason} from the first `harness guard: REFUSE - ` line of the guard's stderr. A guard that failed
+ * with no such line (a shell error, `sh: 1: x: not found`) is guard-error, with its first stderr line.
+ */
 export function ruleOf(stderr) {
-  const line = String(stderr || '').split('\n').find((l) => l.includes(REFUSE_MARK));
-  if (line === undefined) return { rule: 'scope', reason: String(stderr || '').split('\n')[0] };
+  const lines = String(stderr || '').split('\n');
+  const line = lines.find((l) => l.includes(REFUSE_MARK));
+  if (line === undefined) return { rule: 'guard-error', reason: lines.find((l) => l.trim() !== '') ?? '' };
   const reason = line.slice(line.indexOf(REFUSE_MARK) + REFUSE_MARK.length);
   let rule = 'scope';
   if (reason.startsWith('mainline-rewind: ')) rule = 'mainline-rewind';

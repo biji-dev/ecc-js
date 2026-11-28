@@ -5,6 +5,7 @@ import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { OWN_AGENTS } from '../install/copy.mjs';
 import { oneLine as one, regionText } from './bindings-plan.mjs';
+import { lineList } from './files-plan.mjs';
 
 export const PAGE = '.agents/skills/task-runner/SKILL.md';
 export const PROCESS = '.agents/skills/task-runner/process.md';
@@ -81,6 +82,11 @@ export function checklist({ plan, top, snapshotDir, runtimeDir, accepted = [] } 
       item(`${h.path}:${g.line} runs ${g.cmd}, a harness file migrate deleted: drop the line; the stubs run the guard now`);
     }
   }
+  // K: a kept doc or lint config that names a deleted harness file by its path (one that runs it blocked apply)
+  for (const x of list(plan && plan.files && plan.files.mentions)) {
+    const paths = list(x.paths);
+    item(`${x.file}:${lineList(list(x.lines))} names ${paths.join(', ')}, ${paths.length === 1 ? 'a harness file' : 'harness files'} migrate deleted: point it at the runtime (harness gates, harness run <x>) or drop it`);
+  }
 
   for (const x of list(b.localFixes)) {
     item(`localfix diff ${old(x.path)} ${join(runtimeDir, ...String(x.template).split('/'))}`);
@@ -95,6 +101,11 @@ export function checklist({ plan, top, snapshotDir, runtimeDir, accepted = [] } 
   }
   for (const x of list(b.localLines)) {
     item(`localfix ${at(x.path, x.line)} (${x.why}): ${regionText(x.source)}; name ${at(x.path, x.line)} on the project page`);
+  }
+  // DEC-78: never trimmed by migrate; the owner's session drops what restates a default or is unused
+  for (const w of list(b.sizeWarnings)) {
+    const big = list(b.largest).map(([n, k]) => `${n} ${k} lines`).join(', ');
+    item(`trim .agents/harness.json: ${w}${big ? `; largest: ${big}` : ''}`);
   }
   for (const x of list(b.edited)) {
     item(`edited ${x.path}: its edit after install is gone with the copy; the old copy is ${old(x.path)}`);

@@ -296,8 +296,9 @@ async function applyLines({
   let harnessJson = bindings.harnessJson;
   if (Array.isArray(harnessJson.gates)) {
     const selfTests = Array.isArray(files.selfTests) ? files.selfTests : null;
-    const g = planGates(harnessJson.gates, list(files.provided), runtimeDir || join(harnessHome, 'runtime', 'current'), top, selfTests);
+    const g = planGates(harnessJson.gates, list(files.provided), runtimeDir || join(harnessHome, 'runtime', 'current'), top, selfTests, list(files.deletedTests).map((d) => d.path));
     if (g.blocked.length) return blocked(g.blocked[0]);
+    if (g.fails.length) return blocked(`gate ${g.fails[0]}`);
     if (g.rewrites.length || g.drops.length) {
       harnessJson = { ...harnessJson, gates: g.gates };
       for (const r of g.rewrites) lines.push(`MIGRATE gates REWRITE ${one(r.gate)} ${one(r.from)} -> ${one(r.to)}`);

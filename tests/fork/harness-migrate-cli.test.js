@@ -568,6 +568,11 @@ async function main() {
     const mixed = await migrate(H5, t, ['--dry-run']);
     assert.strictEqual(mixed.status, 1, mixed.stdout + mixed.stderr);
     assert.ok(linesOf(mixed.stdout).some((l) => l.startsWith('MIGRATE BLOCKED gate test names harness self-tests (scripts/lib/run-counted-core.test.mjs) outside the one form migrate drops')), mixed.stdout);
+    // N (DEC-84): when every gate the install registered drops as a self-test, none is left: blocked
+    put(t, 'scripts/run-gates.sh', gatesFile.replace("gate test always 'npm test'\n", ''), 0o755);
+    const none = await migrate(H5, t, ['--dry-run']);
+    assert.strictEqual(none.status, 1, none.stdout + none.stderr);
+    assert.ok(last(none.stdout).startsWith('MIGRATE BLOCKED none left: every gate the install registered (2) is dropped as a harness self-test (T7)'), none.stdout);
     put(t, 'scripts/run-gates.sh', gatesFile, 0o755);
     const dry = await migrate(H5, t, ['--dry-run']);
     assert.strictEqual(dry.status, 0, dry.stdout + dry.stderr);

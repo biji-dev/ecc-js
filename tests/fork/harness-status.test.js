@@ -1233,7 +1233,7 @@ test('4. hooks-path-relative: a complete .githooks install with a relative core.
   const rep = report(repo);
   assert.deepStrictEqual(hooksPathIds(rep), ['hooks-path-relative'], ids(rep).join());
   assert.strictEqual(rep.hazards.find(h => h.id === 'hooks-path-relative').detail,
-    'core.hooksPath is relative (.githooks); git run from inside .git, or with --git-dir or GIT_DIR from another directory, finds no hook, so a mainline move skips the guard: set it to "$(git rev-parse --show-toplevel)/.githooks"');
+    'core.hooksPath is relative (.githooks); git run from inside .git, or with --git-dir or GIT_DIR from another directory, finds no hook, so a mainline move skips the guard: set it to "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/.githooks"');
   git(repo, ['config', 'core.hooksPath', path.join(repo, '.githooks')]);
   assert.deepStrictEqual(hooksPathIds(report(repo)), [], 'the absolute path');
   git(repo, ['config', 'core.hooksPath', '.githooks']);
@@ -2595,7 +2595,7 @@ test('v14: a removed stub is stub-missing, a hook of another kind stub-foreign, 
   assert.ok(!ids(rep).includes('merge-unguarded') && !ids(rep).includes('ref-unguarded'), 'the v14 stubs are not read as a legacy guard');
 });
 
-test('v14: bindings-invalid for schema 2, not JSON, not an object, or over 150 lines', () => {
+test('v14: bindings-invalid for schema 2, not JSON, not an object, or over 1000 lines; 151 to 1000 lines is the bindings-large proposal (DEC-78)', () => {
   const schema2 = v14Report(v14Fixture({ bindings: { ...V14_BINDINGS, schema: 2 } }));
   const h = hazardsOf(schema2, 'bindings-invalid');
   assert.strictEqual(h.length, 1, ids(schema2).join());
@@ -2603,9 +2603,32 @@ test('v14: bindings-invalid for schema 2, not JSON, not an object, or over 150 l
   assert.strictEqual(schema2.lineage.verdict, 'v14');
   assert.match(hazardsOf(v14Report(v14Fixture({ raw: '{ "schema": 1, ' })), 'bindings-invalid')[0].detail, /^invalid JSON/);
   assert.strictEqual(hazardsOf(v14Report(v14Fixture({ raw: '[1]\n' })), 'bindings-invalid')[0].detail, 'not a JSON object');
-  const long = { ...V14_BINDINGS, bindings: { m: Object.fromEntries(Array.from({ length: 150 }, (_, i) => [`K${i}`, i])) } };
-  assert.match(hazardsOf(v14Report(v14Fixture({ bindings: long })), 'bindings-invalid')[0].detail, /lines, over the 150-line budget$/);
-  assert.deepStrictEqual(hazardsOf(v14Report(v14Fixture()), 'bindings-invalid'), []);
+  const keys = (n) => ({ ...V14_BINDINGS, bindings: { m: Object.fromEntries(Array.from({ length: n }, (_, i) => [`K${i}`, i])) } });
+  // 150 keys: over the budget, a warning in the loader's words, not invalid
+  const long = v14Report(v14Fixture({ bindings: keys(150) }));
+  const lines = long.v14.bindings.lines;
+  assert.ok(lines > 150 && lines <= 1000, `${lines} lines`);
+  assert.deepStrictEqual(hazardsOf(long, 'bindings-invalid'), [], ids(long).join());
+  assert.deepStrictEqual(long.proposals.filter(p => p.id === 'bindings-large'), [
+    { id: 'bindings-large', path: '.agents/harness.json', detail: `${lines} lines, over the 150-line budget: drop values that restate a default or that the project no longer uses` },
+  ]);
+  assert.strictEqual(long.v14.bindings.problem, null);
+  // over the 1000-line cap: invalid, in the loader's words, and no second line for the budget
+  const huge = v14Report(v14Fixture({ bindings: keys(1000) }));
+  const h1 = hazardsOf(huge, 'bindings-invalid');
+  assert.deepStrictEqual(h1.map(x => x.detail), [`${huge.v14.bindings.lines} lines, over the 1000-line cap`]);
+  assert.ok(huge.v14.bindings.lines > 1000);
+  assert.deepStrictEqual(huge.proposals.filter(p => p.id === 'bindings-large'), []);
+  // the clean fixture: neither
+  const clean = v14Report(v14Fixture());
+  assert.deepStrictEqual(hazardsOf(clean, 'bindings-invalid'), []);
+  assert.deepStrictEqual(clean.proposals.filter(p => p.id === 'bindings-large'), []);
+});
+
+test('v14: status pins the loader\'s size limits (templates/scripts/lib/bindings.mjs MAX_LINES, MAX_HARD_LINES)', async () => {
+  const status = require(SCRIPT);
+  const lib = await import(require('url').pathToFileURL(path.join(path.dirname(SCRIPT), '..', 'templates', 'scripts', 'lib', 'bindings.mjs')).href);
+  assert.deepStrictEqual([status.BINDINGS_MAX_LINES, status.BINDINGS_HARD_LINES], [lib.MAX_LINES, lib.MAX_HARD_LINES]);
 });
 
 test('v14: harness.json and the manifest both here: the manifest path as before, plus the migrate --apply proposal', () => {

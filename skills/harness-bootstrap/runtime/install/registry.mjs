@@ -143,7 +143,7 @@ export function registerRepo({ harnessHome, top, project, home, host, write = fa
     return { status: 'ADD', entry, next: reg ? { ...reg, repos: [...reg.repos, entry] } : { schema: 2, repos: [entry] } };
   };
   if (!write) {
-    const { next, ...r } = decide();
+    const { next: _next, ...r } = decide();
     return r;
   }
   try {

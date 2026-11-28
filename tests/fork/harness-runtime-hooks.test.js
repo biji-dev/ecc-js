@@ -147,6 +147,32 @@ test('the adapter follows input.cwd: from a subdirectory, and from another harne
   assert.strictEqual(said(away), said(top));
 });
 
+test('DEC-81: a core.hooksPath that names no directory is one line at session start with the fix, before the resume text; a present one or unset is none', () => {
+  const top = repo({ schema: 1, registry: 'docs/locks.md' });
+  put(top, 'docs/locks.md', REGISTRY);
+  const lineOf = (r) => said(r).split('\n').filter((l) => l.includes('hooks off'));
+  // a linked worktree pointed the shared config at itself, then went away
+  const wt = path.join(path.dirname(top), 'wt');
+  git(top, 'worktree', 'add', '-q', '-b', 'side', wt);
+  git(top, 'config', 'core.hooksPath', path.join(wt, '.githooks'));
+  git(top, 'worktree', 'remove', '--force', wt);
+  const fix = `git config core.hooksPath "${path.join(top, '.githooks')}"`;
+  const r = hook(['session-resume'], { cwd: top, input: start(top) });
+  assert.strictEqual(r.status, 0, r.err);
+  assert.deepStrictEqual(lineOf(r), [`[session-resume] hooks off: core.hooksPath ${path.join(wt, '.githooks')} names no directory, so git runs no hook and nothing guards a commit or a merge: ${fix}`]);
+  assert.match(said(r), /^\[session-resume\] hooks off: [^\n]*\n\[session-resume\] startup: [\s\S]*^HELD CR-021 /m);
+  // with no registry the line stands alone; husky's directory names husky as the fix
+  const bare = repo({ schema: 1 });
+  git(bare, 'config', 'core.hooksPath', '.husky/_');
+  assert.deepStrictEqual(said(hook(['session-resume'], { cwd: bare, input: start(bare) })).split('\n'), [
+    '[session-resume] hooks off: core.hooksPath .husky/_ names no directory, so git runs no hook and nothing guards a commit or a merge: run husky (the prepare script) to recreate it',
+  ]);
+  fs.mkdirSync(path.join(bare, '.husky', '_'), { recursive: true });
+  assert.strictEqual(hook(['session-resume'], { cwd: bare, input: start(bare) }).out, '');
+  git(top, 'config', '--unset', 'core.hooksPath');
+  assert.deepStrictEqual(lineOf(hook(['session-resume'], { cwd: top, input: start(top) })), []);
+});
+
 console.log('\nharness hook: context-budget');
 
 /** A transcript whose last main-thread usage adds up to `tokens` (as harness-context-budget.test.js builds it). */

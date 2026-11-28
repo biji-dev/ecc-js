@@ -325,6 +325,32 @@ test('a registry entry homed on another host fails registry-home; an unknown hom
   assert.ok(res.lines.includes('DOCTOR WARN registry-home ledger home unknown'), res.lines.join('\n'));
 });
 
+test('hooks-off (DEC-81): a harness repository homed here whose core.hooksPath names no directory fails with the fix; present, unset or not a harness repository: DOCTOR OK hooks-off', async () => {
+  const h = makeHost();
+  const [shop, ledger] = readJson(path.join(h.harnessHome, 'repos.json')).repos.map(r => r.path);
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (cwd, ...args) => assert.strictEqual(spawnSync('git', args, { cwd, env, encoding: 'utf8' }).status, 0, `git ${args.join(' ')}`);
+  for (const top of [shop, ledger]) {
+    fs.mkdirSync(top, { recursive: true });
+    git(top, 'init', '-q');
+  }
+  writeJson(path.join(shop, '.agents', 'harness.json'), { schema: 1, project: 'shop', home: 'mac' });
+  git(shop, 'config', 'core.hooksPath', path.join(shop, '.githooks'));
+  git(ledger, 'config', 'core.hooksPath', path.join(ledger, 'gone')); // no .agents/harness.json: not checked
+  const only = l => l.includes(' hooks-off');
+  assert.strictEqual(assertOnlyFail(await runDoctor(h), 'hooks-off'),
+    `DOCTOR FAIL hooks-off shop: core.hooksPath ${path.join(shop, '.githooks')} names no directory, so git runs no hook at all: git -C ${shop} config core.hooksPath "${path.join(shop, '.githooks')}"`);
+  fs.mkdirSync(path.join(shop, '.githooks'));
+  writeJson(path.join(ledger, '.agents', 'harness.json'), { schema: 1, project: 'ledger', home: 'mac' });
+  git(ledger, 'config', 'core.hooksPath', '.husky/_');
+  assert.strictEqual(assertOnlyFail(await runDoctor(h), 'hooks-off'),
+    `DOCTOR FAIL hooks-off ledger: core.hooksPath .husky/_ names no directory, so git runs no hook at all: run husky in ${ledger} (its prepare script) to recreate it`);
+  git(ledger, 'config', '--unset', 'core.hooksPath');
+  const res = await runDoctor(h);
+  assert.strictEqual(res.ok, true, res.lines.join('\n'));
+  assert.deepStrictEqual(res.lines.filter(only), ['DOCTOR OK hooks-off']);
+});
+
 test('a schema 1 registry fails registry', async () => {
   const h = makeHost();
   writeJson(path.join(h.harnessHome, 'repos.json'), { schema: 1, repos: [{ path: '/x/shop', project: 'shop' }] });

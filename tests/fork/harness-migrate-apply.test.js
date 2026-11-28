@@ -335,7 +335,7 @@ test('apply: core.hooksPath .husky blocks; a plan not ready blocks', async () =>
   const before = walk(top);
   const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs });
   // DEC-39: a hooks dir that is neither .githooks nor husky's .husky/_ blocks, naming the fix
-  assert.deepStrictEqual([r.code, r.lines], [1, ["MIGRATE BLOCKED core.hooksPath is .husky, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to .githooks, then run harness migrate again"]]);
+  assert.deepStrictEqual([r.code, r.lines], [1, [`MIGRATE BLOCKED core.hooksPath is .husky, not .githooks or husky's .husky/_: move its hooks to .githooks, set core.hooksPath to ${path.join(top, '.githooks')}, then run harness migrate again`]]);
   const n = await applyMigration({ top, harnessHome: home, project: 'fixture', plan: { ...plan, ready: false }, now: NOW, writeStubs: fakeStubs });
   assert.strictEqual(n.code, 1);
   assert.match(n.lines[0], /^MIGRATE BLOCKED the plan is not ready/);
@@ -569,11 +569,11 @@ test('apply: a carried gate that runs a provided runtime script is written as ha
   const { applyMigration } = await load('apply.mjs');
   const { top, home, plan } = await buildRepo('gate-rewrite');
   assert.ok(plan.files.provided.includes('scripts/run-counted.mjs'));
-  const gate = { name: 'test', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind bun -- bun test', counted: '^COUNTED bun [1-9][0-9]* passed' };
+  const gate = { name: 'test', mode: 'full', cmd: 'node scripts/run-counted.mjs --kind bun --min 1 -- bun test', counted: '^COUNTED bun [1-9][0-9]* passed' };
   const withGate = { ...plan, bindings: { ...plan.bindings, harnessJson: { ...plan.bindings.harnessJson, gates: [gate] } } };
   const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan: withGate, now: NOW, writeStubs: fakeStubs, runtimeDir: SKILL });
   assert.strictEqual(r.code, 0, r.lines.join('\n'));
-  assert.deepStrictEqual(JSON.parse(read(top, '.agents/harness.json')).gates, [{ ...gate, cmd: 'harness run run-counted --kind bun -- bun test' }]);
+  assert.deepStrictEqual(JSON.parse(read(top, '.agents/harness.json')).gates, [{ ...gate, cmd: 'harness run run-counted --kind bun --min 1 -- bun test' }]);
   assert.ok(r.lines.includes('MIGRATE gates REWRITE test node scripts/run-counted.mjs -> harness run run-counted'), r.lines.join('\n'));
   assert.strictEqual(exists(top, 'scripts/run-counted.mjs'), false);
 });

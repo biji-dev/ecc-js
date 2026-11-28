@@ -36,6 +36,7 @@
 // INSTALLED.json and that copy's templates/scripts/lib/harness-due-core.mjs.
 //
 // Hazard ids of a v14 repository: bindings-invalid, runtime-missing, stub-missing, stub-foreign.
+// Its proposals: migrate-check, and bindings-large for a bindings file over the 150-line budget (DEC-78).
 // Its lineage verdict is `v14` (source `harness.json`); no template-copy hazard and no legacy
 // fingerprint applies, and its proposal is `run harness migrate --check`.
 //
@@ -56,10 +57,12 @@ const { spawnSync } = require('child_process');
 const SKIP_DIRS = new Set(['node_modules', '.git', '.worktrees', 'dist', 'build', 'coverage']);
 const MAX_READ = 2 * 1024 * 1024;
 const MANIFEST = '.agents/harness-manifest.json';
-// v14 (harness migrate --apply): the bindings file, at most BINDINGS_MAX_LINES lines (templates/scripts/lib/
-// bindings.mjs MAX_LINES), and the four git stubs (runtime/stubs/index.mjs), each with this second line
+// v14 (harness migrate --apply): the bindings file, a size warning over BINDINGS_MAX_LINES lines and a problem
+// over BINDINGS_HARD_LINES (templates/scripts/lib/bindings.mjs MAX_LINES and MAX_HARD_LINES, DEC-78), and the
+// four git stubs (runtime/stubs/index.mjs), each with this second line
 const HARNESS_JSON = '.agents/harness.json';
 const BINDINGS_MAX_LINES = 150;
+const BINDINGS_HARD_LINES = 1000;
 const V14_VERSION = 14;
 const STUB_NAMES = ['pre-commit', 'pre-merge-commit', 'reference-transaction', 'pre-push'];
 const STUB_MARK = '# harness v14 git stub:';
@@ -633,10 +636,11 @@ function dueFromCore(src, out) {
 
 // ---- v14 --------------------------------------------------------------------
 
-/** .agents/harness.json: { path, lines, problem (null when valid), data (the object, kept while it is a
- *  schema 1 object, as the runtime keeps it over the line budget) }. Parsed here: this file stays CommonJS. */
+/** .agents/harness.json: { path, lines, problem (null when valid), warning (the loader's size warning over the
+ *  line budget, else null), data (the object, kept while it is a schema 1 object, as the runtime keeps it) }.
+ *  Parsed here: this file stays CommonJS. */
 function readBindingsFile() {
-  const out = { path: HARNESS_JSON, lines: null, problem: null, data: null };
+  const out = { path: HARNESS_JSON, lines: null, problem: null, warning: null, data: null };
   const raw = read(HARNESS_JSON, Infinity);
   if (raw === null) {
     out.problem = 'not a readable file';
@@ -656,7 +660,8 @@ function readBindingsFile() {
   else if (parsed.schema !== 1) out.problem = typeof parsed.schema === 'number' ? `unknown schema ${parsed.schema}` : `unknown schema (${typeof parsed.schema})`;
   else {
     out.data = parsed;
-    if (out.lines > BINDINGS_MAX_LINES) out.problem = `${out.lines} lines, over the ${BINDINGS_MAX_LINES}-line budget`;
+    if (out.lines > BINDINGS_HARD_LINES) out.problem = `${out.lines} lines, over the ${BINDINGS_HARD_LINES}-line cap`;
+    else if (out.lines > BINDINGS_MAX_LINES) out.warning = `${out.lines} lines, over the ${BINDINGS_MAX_LINES}-line budget: drop values that restate a default or that the project no longer uses`;
   }
   return out;
 }
@@ -1004,7 +1009,7 @@ function buildReport() {
     // git must run its hooks from there
     const { installed, mergeGuarded, refGuarded } = v14 ? { installed: v14.hooksWired, mergeGuarded: true, refGuarded: true } : guardHooks();
     if (!installed && v14) {
-      haz('guard-missing', 'registry exists but git runs no hook from .githooks, where the v14 git stubs are: set core.hooksPath to "$(git rev-parse --show-toplevel)/.githooks"');
+      haz('guard-missing', 'registry exists but git runs no hook from .githooks, where the v14 git stubs are: set core.hooksPath to "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/.githooks"');
     } else if (!installed) {
       const snippet = DOCS.some(f => {
         const t = read(f) || '';
@@ -1024,7 +1029,7 @@ function buildReport() {
       // uses $GIT_DIR/hooks (lefthook's place), which it always finds
       const hooksPath = isRepoTop() ? gitOut(['config', '--local', '--get', 'core.hooksPath']) : null;
       if (hooksPath && !hooksPath.startsWith('/') && !hooksPath.startsWith('~/')) {
-        haz('hooks-path-relative', `core.hooksPath is relative (${hooksPath}); git run from inside .git, or with --git-dir or GIT_DIR from another directory, finds no hook, so a mainline move skips the guard: set it to "$(git rev-parse --show-toplevel)/${hooksPath}"`);
+        haz('hooks-path-relative', `core.hooksPath is relative (${hooksPath}); git run from inside .git, or with --git-dir or GIT_DIR from another directory, finds no hook, so a mainline move skips the guard: set it to "$(cd "$(git rev-parse --git-common-dir)/.." && pwd -P)/${hooksPath}"`);
       } else if (hooksPath) {
         const dir = hooksPath.startsWith('~/') ? path.join(os.homedir(), hooksPath.slice(2)) : hooksPath;
         let found = false;
@@ -1394,6 +1399,8 @@ function buildReport() {
     proposals.push({ id: 'migrate-apply', path: MANIFEST, detail: `${HARNESS_JSON} and ${MANIFEST} are both here: run harness migrate --apply to finish the move to v14` });
   }
   if (v14) proposals.push({ id: 'migrate-check', path: HARNESS_JSON, detail: 'run harness migrate --check: the v14 test of this repository' });
+  // DEC-78: over the budget is the loader's warning, never bindings-invalid
+  if (v14 && v14.bindings.warning) proposals.push({ id: 'bindings-large', path: HARNESS_JSON, detail: v14.bindings.warning });
 
   return {
     repo: REPO,
@@ -1865,6 +1872,6 @@ function main() {
   process.stdout.write(text ? renderText(report) : `${JSON.stringify(report, null, 2)}\n`);
 }
 
-module.exports = { READONLY_CLAIM, TEMPLATES_SINCE };
+module.exports = { READONLY_CLAIM, TEMPLATES_SINCE, BINDINGS_MAX_LINES, BINDINGS_HARD_LINES };
 
 if (require.main === module) main();

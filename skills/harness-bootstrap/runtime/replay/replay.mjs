@@ -5,7 +5,10 @@
  * top is the install (it holds .agents/harness.json), oldDir the old copy in the install layout
  * (<old>/scripts/run-gates.sh, <old>/scripts/lib/review-gate-core.mjs). Three comparisons, in this order:
  *   gates   the old script's gate list (its harness:gates block) against harness.json `gates`, by name:
- *           mode, cmd and counted regex. A block line that does not read is `gates parse`.
+ *           mode, cmd and counted regex. A block with a line that does not read as plain words (an
+ *           assignment, an expansion) is read as the old script registers it (DEC-91): the block alone,
+ *           run in bash in the temp dir with the replay's env, gate and gate_counted printing each call;
+ *           when that fails (an exit, a timeout, a call that does not read) each such line is `gates parse`.
  *   merges  the last `last` first-parent merges of refs/heads/<mainline>, oldest first, replayed in a temp
  *           `git clone --shared --no-checkout` of top (never in top's own .git): per merge M the clone's
  *           replay-base branch is M^1 and HEAD is M, detached; the old script (its gates stubbed to
@@ -51,7 +54,9 @@
  * `accept` (a path, DEC-60) is an --accept file: rules.mjs acceptance puts it in force or gives why not,
  * and then the last skipped entry is { half: 'accept', why } and the run is the run without it. In force,
  * its core stands in for versions[k].masked for its release k (`release` { version, source: 'accepted',
- * core }), and a diff with no INTENDED whose diffLine its `diffs` list gains `accepted: true`.
+ * core }), and a diff with no INTENDED whose diffLine its `diffs` list gains `accepted: true`. DEC-92: so
+ * does each merge's diff for a gate one side lacks when its `gates <name>` line was accepted, ABSENT on the
+ * same side (it follows from that line alone); never a merge's mode, run or checkout diff.
  * A diff is { merge, field, old, new, intended, oldText?, newText?, accepted? }; `same` counts the comparisons that
  * matched; `skipped` lists what was not compared: { half: 'releases', why } first for a table, then a
  * golden, that does not read, { half: 'gates' | 'cells', path } for a half whose old file is missing, then
@@ -75,9 +80,11 @@ import { BOUND_NAMES, HALF_NEEDS } from './matrix.mjs';
 import {
   ABSENT, acceptance, bindingsRule, cellDigest, cellRule, claimedRelease, coreProvenance, gateRewrite, lightPathsHold, listText, readGolden, releaseRule, releaseTable, releaseVersion, t7SelfTest, words,
 } from './rules.mjs';
-import { assignedValue, gatesBlock, stubGates } from './shell.mjs';
+import { assignedValue, blockScript, evaluatedGates, gatesBlock, stubGates } from './shell.mjs';
 
 export const RUN_TIMEOUT_MS = 120000;
+// DEC-91: the old gates block run alone (assignments and gate calls only)
+const EVAL_TIMEOUT_MS = 30000;
 // the release table beside this file: no env var, flag or argument names another one
 const RELEASES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'releases.json');
 
@@ -90,6 +97,15 @@ function loadReleases() {
     return { why: 'releases.json is missing' };
   }
   return releaseTable(text);
+}
+
+/** The names of the scripts the runtime ships (templates/scripts/*.mjs), for gate-rewrite; empty when unread. */
+function shippedScripts(runtimeDir) {
+  try {
+    return fs.readdirSync(path.join(runtimeDir, 'templates', 'scripts')).filter((f) => f.endsWith('.mjs')).map((f) => f.slice(0, -4)).sort();
+  } catch {
+    return [];
+  }
 }
 
 /** The runtime template's golden matrix (rules.mjs readGolden): { golden } or { why }; read from runtimeDir only. */
@@ -199,7 +215,7 @@ function compare(t, equal, make) {
 
 // ---- gates: the list
 
-function compareGate(t, name, o, n) {
+function compareGate(t, name, o, n, scripts) {
   if (!o || !n) {
     t.diffs.push(o
       ? { merge: 'gates', field: name, old: o.mode, new: ABSENT, intended: t7SelfTest(o.cmd) ? 't7-self-test' : null, oldText: o.cmd }
@@ -207,17 +223,17 @@ function compareGate(t, name, o, n) {
     return;
   }
   compare(t, o.mode === n.mode, () => ({ merge: 'gates', field: `${name}:mode`, old: o.mode, new: n.mode, intended: null }));
-  compare(t, o.cmd === n.cmd, () => ({ merge: 'gates', field: `${name}:cmd`, old: sha8(o.cmd), new: sha8(n.cmd), intended: gateRewrite(o.cmd, n.cmd) ? 'gate-rewrite' : null, oldText: o.cmd, newText: n.cmd }));
+  compare(t, o.cmd === n.cmd, () => ({ merge: 'gates', field: `${name}:cmd`, old: sha8(o.cmd), new: sha8(n.cmd), intended: gateRewrite(o.cmd, n.cmd, scripts) ? 'gate-rewrite' : null, oldText: o.cmd, newText: n.cmd }));
   const dash = (c) => (c === null ? '-' : sha8(c));
   compare(t, o.counted === n.counted, () => ({ merge: 'gates', field: `${name}:counted`, old: dash(o.counted), new: dash(n.counted), intended: null, oldText: o.counted ?? '', newText: n.counted ?? '' }));
 }
 
-function compareGateList(t, oldScript, block, newGates) {
+function compareGateList(t, oldScript, block, newGates, scripts) {
   if (!block.found) t.diffs.push({ merge: 'gates', field: 'parse', old: 'no-markers', new: '-', intended: null, oldText: oldScript });
   for (const line of block.bad) t.diffs.push({ merge: 'gates', field: 'parse', old: sha8(line), new: '-', intended: null, oldText: line });
   const o = byName(block.gates);
   const n = byName(newGates);
-  for (const name of unionNames(block.gates, newGates)) compareGate(t, name, o.get(name), n.get(name));
+  for (const name of unionNames(block.gates, newGates)) compareGate(t, name, o.get(name), n.get(name), scripts);
 }
 
 // ---- gates: each merge
@@ -331,11 +347,24 @@ async function replayMerges(t, cx, oldText, oldGates, newGates) {
   for (const m of merges) await replayOne(t, cx, sides, m);
 }
 
+/** DEC-91: the block as the old script registers it, run alone (gatesBlock's shape), or null when that fails. */
+async function evaluatedBlock(cx, oldText) {
+  const script = blockScript(oldText);
+  if (script === null) return null;
+  const file = path.join(cx.tmp, 'gates-block.sh');
+  fs.writeFileSync(file, script);
+  const r = await runCaptured('bash', [file], { cwd: cx.tmp, env: cx.env, timeoutMs: EVAL_TIMEOUT_MS });
+  if (r.code !== 0 || r.timedOut) return null;
+  const ev = evaluatedGates(r.out);
+  return ev && !ev.bad.length ? { found: true, gates: ev.gates, bad: [] } : null;
+}
+
 async function compareGates(t, cx, oldScript) {
   const oldText = fs.readFileSync(oldScript, 'utf8');
-  const block = gatesBlock(oldText);
+  const read = gatesBlock(oldText);
+  const block = read.found && read.bad.length ? ((await evaluatedBlock(cx, oldText)) ?? read) : read;
   const newGates = boundGates(cx.data);
-  compareGateList(t, oldScript, block, newGates);
+  compareGateList(t, oldScript, block, newGates, cx.scripts);
   // the merges: only with an old list that read whole (a stub of part of it would compare the wrong gates)
   if (block.found && !block.bad.length) await replayMerges(t, cx, oldText, block.gates, newGates);
 }
@@ -489,11 +518,25 @@ async function oldFacts(oldDir, oldCore, releaseFlag, accept) {
   return { oldClosure, closure, manifest, verdict };
 }
 
+// a merge's own diff key (12 hex) and the fields of a merge diff that are not a gate's
+const MERGE_ID = /^[0-9a-f]{12}$/;
+const MERGE_FIELDS = new Set(['mode', 'run', 'checkout']);
+
 /** An --accept file's effect after the comparisons: each listed DIFF with no INTENDED gains accepted, or the SKIP accept entry goes last. */
 function applyAccept(verdict, diffs, skipped) {
   if (verdict && verdict.accept) {
     const listed = new Set(verdict.accept.diffs);
     for (const d of diffs) if (!d.intended && listed.has(diffLine(d))) d.accepted = true;
+    const lacks = { old: new Set(), new: new Set() };
+    for (const d of diffs) {
+      if (!d.accepted || d.merge !== 'gates') continue;
+      if (d.old === ABSENT) lacks.old.add(d.field);
+      else if (d.new === ABSENT) lacks.new.add(d.field);
+    }
+    for (const d of diffs) {
+      if (d.intended || d.accepted || !MERGE_ID.test(d.merge) || MERGE_FIELDS.has(d.field)) continue;
+      if ((d.old === ABSENT && lacks.old.has(d.field)) || (d.new === ABSENT && lacks.new.has(d.field))) d.accepted = true;
+    }
   } else if (verdict) skipped.push({ half: 'accept', why: verdict.why });
 }
 
@@ -535,6 +578,7 @@ export async function replay({ top, oldDir, last = 20, runtimeDir, release: rele
       oldClosure,
       accepted: verdict && verdict.accept ? { version: verdict.accept.version, core: verdict.accept.core } : null,
       newScript: path.join(runtimeDir, 'templates', 'run-gates.sh'),
+      scripts: shippedScripts(runtimeDir),
       git: (cwd, ...args) => runCaptured('git', args, { cwd, env, timeoutMs: RUN_TIMEOUT_MS }),
     };
     if (fs.existsSync(oldScript)) await compareGates(gatesT, cx, oldScript);

@@ -9,6 +9,12 @@
  *     the gate and gate_counted lines between `# >>> harness:gates` and `# <<< harness:gates` that are
  *     not comments; a line that does not read as one (or a name registered twice) is in `bad`.
  *   stubGates(text, gates) -> text with the block's lines replaced by `gate <name> <mode> 'true'` each
+ *   blockScript(text) -> bash text that runs the block's lines as they stand (DEC-91), its own stdout to
+ *     /dev/null, with gate and gate_counted defined to print each call's arguments to fd 3, each NUL-ended;
+ *     null without the markers
+ *   evaluatedGates(out) -> { gates, bad } from blockScript's fd 3, or null when it does not read: a call with
+ *     another argument count, an empty name, cmd or counted regex, a mode outside always|full|paths, or a
+ *     name registered twice is in `bad`
  *   assignedValue(text, NAME) -> the value of the first `NAME='...'` line, or null
  */
 const MODES = new Set(['always', 'full', 'paths']);
@@ -90,6 +96,48 @@ export function gatesBlock(text) {
     gates.push(g);
   }
   return { found: true, gates, bad };
+}
+
+// the defs blockScript puts before the block: fd 3 is the record stream, the block's own output goes nowhere
+const EVAL_DEFS = [
+  'exec 3>&1 >/dev/null',
+  'gate() { if [ "$#" -eq 3 ]; then printf \'gate\\0%s\\0%s\\0%s\\0\' "$1" "$2" "$3" >&3; else printf \'bad\\0gate with %s arguments\\0\' "$#" >&3; fi; }',
+  'gate_counted() { if [ "$#" -eq 4 ]; then printf \'gate_counted\\0%s\\0%s\\0%s\\0%s\\0\' "$1" "$2" "$3" "$4" >&3; else printf \'bad\\0gate_counted with %s arguments\\0\' "$#" >&3; fi; }',
+];
+
+export function blockScript(text) {
+  const lines = blockLines(String(text));
+  return lines ? `${EVAL_DEFS.join('\n')}\n${lines.join('\n')}\nexit 0\n` : null;
+}
+
+export function evaluatedGates(out) {
+  const f = String(out).split('\0');
+  if (f.pop() !== '') return null;
+  const gates = [];
+  const bad = [];
+  const seen = new Set();
+  let i = 0;
+  while (i < f.length) {
+    let g;
+    if (f[i] === 'gate' && i + 3 < f.length) {
+      g = { name: f[i + 1], mode: f[i + 2], cmd: f[i + 3], counted: null };
+      i += 4;
+    } else if (f[i] === 'gate_counted' && i + 4 < f.length) {
+      g = { name: f[i + 1], mode: f[i + 2], cmd: f[i + 4], counted: f[i + 3] };
+      i += 5;
+    } else if (f[i] === 'bad' && i + 1 < f.length) {
+      bad.push(f[i + 1]);
+      i += 2;
+      continue;
+    } else return null;
+    if (!g.name || !MODES.has(g.mode) || !g.cmd || g.counted === '' || seen.has(g.name)) {
+      bad.push(`gate ${g.name} ${g.mode}`);
+      continue;
+    }
+    seen.add(g.name);
+    gates.push(g);
+  }
+  return { gates, bad };
 }
 
 export function stubGates(text, gates) {

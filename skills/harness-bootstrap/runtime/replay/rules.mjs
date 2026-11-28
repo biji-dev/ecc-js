@@ -5,7 +5,7 @@
  *
  *   lightPathsHold(paths, rx)        light-run's own path check: the merge's paths (minus .review-work/)
  *                                    are not none and each matches a light pattern
- *   gateRewrite(oldCmd, newCmd)      gate-rewrite (DEC-33)
+ *   gateRewrite(oldCmd, newCmd, scripts) gate-rewrite (DEC-33, DEC-89)
  *   t7SelfTest(oldCmd)               t7-self-test (DEC-37): the cmd has the self-test shape only
  *   bindingsRule(field, oldList, newList, table)
  *                                    guard-additions (guardAdditions), else template-default (templateDefault),
@@ -329,10 +329,18 @@ export function lightPathsHold(paths, rx) {
   return list.every((p) => clauses.some((holds) => holds(p)));
 }
 
-/** DEC-33: the old cmd, its run-counted and run-gates calls written as the harness command, is the new one. */
-export function gateRewrite(oldCmd, newCmd) {
+const SCRIPT_NAME = /^[a-z0-9][a-z0-9-]*$/;
+
+/**
+ * DEC-33: the old cmd, its run-counted and run-gates calls written as the harness command, is the new one.
+ * DEC-89: so is each `node scripts/<x>.mjs` call of a script the runtime ships, written `harness run <x>`
+ * as migrate's planGates writes it; `scripts` holds those names (<runtimeDir>/templates/scripts/*.mjs).
+ */
+export function gateRewrite(oldCmd, newCmd, scripts = []) {
   if (typeof oldCmd !== 'string' || typeof newCmd !== 'string' || oldCmd === newCmd) return false;
-  return oldCmd.replaceAll('node scripts/run-counted.mjs', 'harness run run-counted').replaceAll('bash scripts/run-gates.sh', 'harness gates') === newCmd;
+  let cmd = oldCmd.replaceAll('node scripts/run-counted.mjs', 'harness run run-counted').replaceAll('bash scripts/run-gates.sh', 'harness gates');
+  for (const x of Array.isArray(scripts) ? scripts : []) if (typeof x === 'string' && SCRIPT_NAME.test(x)) cmd = cmd.replaceAll(`node scripts/${x}.mjs`, `harness run ${x}`);
+  return cmd === newCmd;
 }
 
 const SELF_TEST = /^scripts\/lib\/[^/ ]*\.test\.mjs$/;

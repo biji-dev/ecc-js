@@ -356,6 +356,39 @@ async function main() {
     assert.ok(lines(bad).includes(`REPLAY DIFF ${M.records} selftest old=RUN new=ABSENT`), bad.out);
   });
 
+  await test('DEC-89 gate-rewrite: `node scripts/<x>.mjs` of a script the runtime ships, written `harness run <x>` as migrate writes it, is INTENDED; an own script or another change is a plain DIFF', async () => {
+    const DOCS_OLD = "gate docs always 'node scripts/check-agent-docs.mjs'";
+    bind([...FAITHFUL, { name: 'docs', mode: 'always', cmd: 'harness run check-agent-docs' }]);
+    const ok = await replay(['--old', oldCopy({ gates: [LINT, TEST_OLD, DOCS_OLD] }), '--last', '1'], top);
+    assert.strictEqual(ok.status, 0, `${ok.out}${ok.err}`);
+    assert.ok(lines(ok).includes(`REPLAY DIFF gates docs:cmd old=${sha8('node scripts/check-agent-docs.mjs')} new=${sha8('harness run check-agent-docs')} INTENDED gate-rewrite`), ok.out);
+    bind([...FAITHFUL, { name: 'docs', mode: 'always', cmd: 'harness run check-agent-docs --strict' }]);
+    const bad = await replay(['--old', oldCopy({ gates: [LINT, TEST_OLD, DOCS_OLD] }), '--last', '1'], top);
+    assert.strictEqual(bad.status, 1, `${bad.out}${bad.err}`);
+    assert.ok(lines(bad).includes(`REPLAY DIFF gates docs:cmd old=${sha8('node scripts/check-agent-docs.mjs')} new=${sha8('harness run check-agent-docs --strict')}`), bad.out);
+    const rules = await import(pathToFileURL(RULES).href);
+    const shipped = fs.readdirSync(path.join(SKILL, 'templates', 'scripts')).filter((n) => n.endsWith('.mjs')).map((n) => n.slice(0, -4));
+    assert.strictEqual(rules.gateRewrite('node scripts/check-agent-docs.mjs && node scripts/run-counted.mjs --kind node -- x', 'harness run check-agent-docs && harness run run-counted --kind node -- x', shipped), true);
+    assert.strictEqual(rules.gateRewrite('node scripts/check-agent-docs.mjs', 'harness run check-agent-docs'), false, 'no shipped list: run-counted and run-gates only');
+    assert.strictEqual(rules.gateRewrite('node scripts/own-tool.mjs', 'harness run own-tool', shipped), false, 'a script the runtime does not ship');
+    bind(FAITHFUL);
+  });
+
+  await test('DEC-91: a gates block with an assignment and an expansion is read as the old script registers it, the merges replayed as for plain lines; a call that expands to an empty cmd stays gates parse', async () => {
+    bind(FAITHFUL);
+    const plain = await replay(['--old', oldCopy({ gates: [LINT, TEST_OLD] }), '--last', '2'], top);
+    assert.strictEqual(plain.status, 0, `${plain.out}${plain.err}`);
+    const shaped = ["LINT_CMD='npm run -s lint'", 'echo noise on stdout', 'gate lint always "$LINT_CMD"', TEST_OLD];
+    const ev = await replay(['--old', oldCopy({ gates: shaped }), '--last', '2'], top);
+    assert.strictEqual(ev.status, 0, `${ev.out}${ev.err}`);
+    const noSkip = (r) => lines(r).filter((l) => !l.startsWith('REPLAY SKIP cells '));
+    assert.deepStrictEqual(noSkip(ev), noSkip(plain), 'the same comparison, merges included');
+    assert.ok(!lines(ev).some((l) => l.startsWith('REPLAY DIFF gates parse')), ev.out);
+    const empty = await replay(['--old', oldCopy({ gates: ['gate lint always "$NOT_SET_HERE"', TEST_OLD] }), '--last', '2'], top);
+    assert.strictEqual(empty.status, 1, `${empty.out}${empty.err}`);
+    assert.ok(lines(empty).includes(`REPLAY DIFF gates parse old=${sha8('gate lint always "$NOT_SET_HERE"')} new=-`), empty.out);
+  });
+
   await test('an old core with another FIX_LINES baked in: plain DIFFs on the cells that depend on it and on bindings FIX_LINES, exit 1', async () => {
     bind(FAITHFUL);
     const r = await replay(['--old', oldCopy({ core: true, fixLines: 5 })], top);
@@ -1402,6 +1435,31 @@ async function main() {
         assert.deepStrictEqual(data.release, { version: 12, source: 'accepted', core: stringDigest });
         assert.deepStrictEqual(data.diffs.filter((d) => !d.intended).map((d) => [`${d.merge} ${d.field}`, d.accepted]), [['bindings CRITICAL', true], ['bindings NON_PRODUCTION', true]]);
         assert.ok(data.diffs.filter((d) => d.intended).every((d) => !Object.hasOwn(d, 'accepted')), 'an INTENDED diff has no accepted key');
+      } finally {
+        bind(FAITHFUL);
+      }
+    });
+
+    await test('DEC-92: a gate only harness.json has, its gates line accepted: each merge\'s line for it is ACCEPTED too, exit 0; not listed, the list line and every merge line are plain, exit 1; a merge line listed alone covers no other', async () => {
+      const old = tmp('replay-accept-gate-');
+      fs.cpSync(stringOld, old, { recursive: true });
+      write(old, 'scripts/run-gates.sh', oldScript([LINT, TEST_OLD]));
+      assert.strictEqual((await closureOf(old)).digest, stringDigest, 'the same old core');
+      bind([...FAITHFUL, { name: 'extra', mode: 'always', cmd: 'true' }]);
+      try {
+        const listLine = 'REPLAY DIFF gates extra old=ABSENT new=always';
+        const none = await replay(['--old', old, '--last', '2', '--accept', stringFile()], top);
+        assert.strictEqual(none.status, 1, none.out);
+        const mergeLines = lines(none).filter((l) => / extra old=ABSENT new=/.test(l) && !l.startsWith('REPLAY DIFF gates '));
+        assert.strictEqual(mergeLines.length, 2, none.out);
+        assert.ok(lines(none).includes(listLine), none.out);
+        const ok = await replay(['--old', old, '--last', '2', '--accept', acceptFile({ schema: 1, release: 'v12', core: stringDigest, diffs: [listLine], why: 'a gate the split adds' })], top);
+        assert.deepStrictEqual([ok.status, ok.err], [0, ''], ok.out);
+        assert.ok(lines(ok).includes(`${listLine} ACCEPTED`), ok.out);
+        for (const l of mergeLines) assert.ok(lines(ok).includes(`${l} ACCEPTED`), `${l}\n${ok.out}`);
+        const alone = await replay(['--old', old, '--last', '2', '--accept', acceptFile({ schema: 1, release: 'v12', core: stringDigest, diffs: [mergeLines[0]], why: 'one merge line' })], top);
+        assert.strictEqual(alone.status, 1, alone.out);
+        assert.ok(lines(alone).includes(`${mergeLines[0]} ACCEPTED`) && lines(alone).includes(mergeLines[1]) && lines(alone).includes(listLine), alone.out);
       } finally {
         bind(FAITHFUL);
       }

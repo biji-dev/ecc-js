@@ -473,7 +473,8 @@ v14 an upgrade is a host update plus one migration per repository, with no owner
    <module>.<NAME> by hand in .agents/harness.json: …`, until `.agents/harness.json` binds it; one
    v14 does not read, and a line in a region with no name, is a `MIGRATE bindings LOCALFIX` line.
 3. **`harness migrate --apply`,** the script half, between units on a clean tree: it snapshots
-   outside the repository, writes the bindings, runs the golden replay and the guard matrix
+   outside the repository (the old review-gate core with every file it imports among it), writes
+   the bindings, runs the golden replay and the guard matrix
    against the old copy before deleting anything, deletes the copies and the manifest, writes the
    stubs and times the tests, then registers the repository. Under husky it keeps
    `core.hooksPath`, and each `.husky/<name>` calls its stub first; otherwise it writes
@@ -1840,9 +1841,11 @@ run from the git hook gets no caller `NODE_*`.
 
 **The golden replay.** `harness replay --old <dir> [--last 20] [--release <k>] [--accept <file>]
 [--json]` compares an old copy with the runtime: the gates half runs both `run-gates.sh` copies with
-the gates stubbed, and the cells half runs both review-gate cores over the golden matrix and compares
+the gates stubbed (an old `harness:gates` block with assignments or expansions is read by running it
+alone, `gate` printing each call), and the cells half runs both review-gate cores over the golden matrix and compares
 each side's bound values. A DIFF a rule names prints `INTENDED <rule>` and does not fail; a DIFF an
-`--accept` file lists for that old core ends `ACCEPTED`. `release-v<k>` is in force only when the
+`--accept` file lists for that old core ends `ACCEPTED` (a listed gate one side lacks covers its line at
+each merge too). `release-v<k>` is in force only when the
 old core's code, with its `[B]` blocks masked, is what release k shipped, and only for k below the
 previous release. Exit 0 when every DIFF is INTENDED or ACCEPTED, 1 when one is neither, 2 for a usage
 error. `harness migrate --apply` runs it before anything is deleted. The lines, the rules and the

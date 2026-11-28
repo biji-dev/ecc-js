@@ -20,11 +20,13 @@ import {
   MANIFEST_PATH, STUB_HOOKS, UPSTREAM_NOTES, UPSTREAM_NOTES_TEXT, dropLine, forwarderText, hooksPathKind, planGates,
 } from './files-plan.mjs';
 import { recordCreated, restoreSnapshot, takeSnapshot } from './snapshot.mjs';
+import { walkImports } from '../replay/closure.mjs';
 
 export const HARNESS_JSON = '.agents/harness.json';
 // DEC-60: the --accept file replay held in force, copied into the repository for review
 export const ACCEPT_COPY = '.agents/harness/migrate-accept.json';
 const HOOKS_DIR = '.githooks';
+const OLD_CORE = 'scripts/lib/review-gate-core.mjs';
 const KEEP_DIRS = new Set([HOOKS_DIR, '.agents']);
 const KIND = { '.claude/settings.json': 'claude', '.codex/hooks.json': 'codex', '.zcode/config.json': 'zcode' };
 
@@ -196,6 +198,16 @@ function refusedRecord(bindings) {
 }
 
 /** Runs one check; a throw is a FAIL. Lines not in C6 form are prefixed with `MIGRATE <name> <status>`. */
+/** DEC-90: the old review-gate core and every file its relative imports name, in top (none when it is absent). */
+async function oldCoreClosure(top) {
+  const read = (p) => {
+    const st = lstatOf(abs(top, p));
+    return st && st.isFile() ? readFileSync(abs(top, p)) : null;
+  };
+  const files = await walkImports(OLD_CORE, read);
+  return files ? [...files.keys()] : [];
+}
+
 async function runCheck(c, ctx) {
   let r;
   try {
@@ -306,8 +318,9 @@ async function applyLines({
     }
   }
 
-  // 2. snapshot
-  const snapPaths = [...repoPaths, ...(acceptFile !== null ? [ACCEPT_COPY] : [])];
+  // 2. snapshot. DEC-90: the replay loads the old core from the snapshot, so it holds every file the core
+  // imports (an install's own helper among them), each only read and written back on a restore
+  const snapPaths = [...repoPaths, ...(await oldCoreClosure(top)), ...(acceptFile !== null ? [ACCEPT_COPY] : [])];
   let snap;
   try {
     snap = takeSnapshot({ top, harnessHome, project, paths: snapPaths, now });

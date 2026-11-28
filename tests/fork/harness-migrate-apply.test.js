@@ -315,6 +315,32 @@ test('apply: a check that returns DIFF restores the tree and blocks', async () =
   assert.strictEqual(spawnSync('git', ['-C', top, 'config', '--get', 'core.hooksPath']).status, 1, 'core.hooksPath still unset');
 });
 
+test('apply DEC-90: the snapshot holds the old review-gate core and every module it imports, an own helper too, so the replay loads it', async () => {
+  const { applyMigration } = await load('apply.mjs');
+  const { top, home, plan } = await buildRepo('closure', {
+    extra: {
+      'scripts/lib/review-gate-core.mjs': [lines("import { a } from './own-args.mjs';", 'export const decide = () => a;'), 0o644],
+      'scripts/lib/own-args.mjs': [lines("export { b as a } from './own-deep.mjs';"), 0o644],
+      'scripts/lib/own-deep.mjs': [lines('export const b = 1;'), 0o644],
+      'scripts/lib/not-imported.mjs': [lines('export const c = 1;'), 0o644],
+    },
+  });
+  const before = walk(top);
+  let held = null;
+  const checks = [{
+    name: 'replay',
+    run: async (ctx) => {
+      held = Object.keys(walk(ctx.oldDir)).filter(p => p.startsWith('scripts/lib/')).sort();
+      return { status: 'DIFF', lines: ['MIGRATE replay DIFF cells'] };
+    },
+  }];
+  const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: fakeStubs, checks });
+  assert.strictEqual(r.lines[r.lines.length - 1], 'MIGRATE BLOCKED replay', r.lines.join('\n'));
+  assert.deepStrictEqual(held, ['scripts/lib/own-args.mjs', 'scripts/lib/own-deep.mjs', 'scripts/lib/review-gate-core.mjs', 'scripts/lib/run-counted-core.mjs']);
+  assert.ok(r.lines.includes('MIGRATE restore OK 11 files'), r.lines.join('\n'));
+  assert.deepStrictEqual(walk(top), before);
+});
+
 test('apply: a dirty tracked file blocks with nothing written, not even a snapshot', async () => {
   const { applyMigration } = await load('apply.mjs');
   const { top, home, plan } = await buildRepo('dirty');

@@ -1015,7 +1015,8 @@ worktree takes the migration when it merges <mainline>`.
   migrate writes below it and never through a link`, and a restore leaves such a path
   as it is, `MIGRATE restore FAIL <file> <path> is not a directory: not restored
   through a link`. It snapshots every file it
-  touches outside the repository. Then it writes `.agents/harness.json` with the values
+  touches outside the repository, and the old review-gate core with every file it
+  imports, so the replay loads it from there. Then it writes `.agents/harness.json` with the values
   that differ from the defaults; runs the golden replay and the guard matrix against
   the old copy, before anything is deleted; deletes the copies the runtime provides and
   the manifest; writes the four stubs (`MIGRATE stubs OK <name>
@@ -1065,7 +1066,11 @@ worktree takes the migration when it merges <mainline>`.
   twice or with no value.
 - **Two halves.** Gates: the old copy's `run-gates.sh` and the runtime's, each run with
   the gates stubbed, compared per gate; a run is ok only when it exits 0 and prints a
-  SUMMARY, else a `run` DIFF that carries what each side printed. Cells: the old
+  SUMMARY, else a `run` DIFF that carries what each side printed. The old gate list is
+  its `harness:gates` block read as plain words; a block with an assignment or an
+  expansion is run alone in bash, `gate` and `gate_counted` printing each call, and read
+  as the old script registers it; when that fails too, each line that does not read is
+  `REPLAY DIFF gates parse`. Cells: the old
   review-gate core and the runtime's over the golden matrix, plus each side's own bound
   values compared per name: the lists as sets, and the scalars `FIX_LINES` and `NOTES`
   as values (`REPLAY DIFF bindings <name> old=<sha8> new=<sha8>`, `ABSENT` for a name
@@ -1077,7 +1082,9 @@ worktree takes the migration when it merges <mainline>`.
   from every shipped release: read migrate's localfix line)`, or with no readable
   release table `…; core unchecked: no release table)`.
 - **A DIFF that a rule names** prints `INTENDED <rule>` and does not fail the replay.
-  Rules: `fix-round-cap`, `trivial-tier`, `guard-bindings`, `gate-rewrite`,
+  Rules: `fix-round-cap`, `trivial-tier`, `guard-bindings`, `gate-rewrite` (each
+  `node scripts/<x>.mjs` of a script the runtime ships written `harness run <x>`, and
+  `bash scripts/run-gates.sh` written `harness gates`),
   `light-run`, `t7-self-test` (the closed self-test command shape only),
   `guard-additions` (`GUARDS` gaining v14's two entries), `template-default` (an old
   list that was a shipped template default, and a new one that is the current default,
@@ -1124,7 +1131,9 @@ worktree takes the migration when it merges <mainline>`.
   skillVersion) and its core is the old closure's digest: then `release-v<k>` is in
   force per cell (`REPLAY RELEASE v<k> accepted <first 12 hex>`; the rule's other
   bounds stand, so a v13 or v6 claim gets no RELEASE line) and each listed DIFF that no
-  rule names ends with `ACCEPTED` and does not fail. Otherwise `REPLAY SKIP accept
+  rule names ends with `ACCEPTED` and does not fail; a listed gate one side lacks
+  (`gates <name> old=ABSENT new=<mode>`, or the reverse) also accepts each merge's line
+  for that gate with `ABSENT` on the same side. Otherwise `REPLAY SKIP accept
   (unreadable | release v<k> does not match the manifest/flag | core differs from the
   accepted one)` after the other SKIP lines, and the run is the run without it. Any
   edit to the core's code after the file was written changes the digest, so the file

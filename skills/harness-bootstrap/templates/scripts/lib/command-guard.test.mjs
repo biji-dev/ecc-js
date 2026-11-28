@@ -143,6 +143,15 @@ test('hooks-path-override: in a linked worktree only the main checkout\'s hooks 
   assert.equal(rule(`git config core.hooksPath ${S}/${h}`, { cwd: S, top: S }), null, 'separate git dir: the top passes');
   assert.deepEqual(check(`git config core.hooksPath "${common}/${h}"`, { cwd: S, top: S }), { rule: 'hooks-path-override',
     reason: `core.hooksPath may be set only to the main checkout's hooks directory, absolute and in the repository's own config: git config core.hooksPath "${realpathSync(S)}/${h}". Leave it alone otherwise.` });
+  // R2-1: a linked worktree of that repository cannot name the main checkout, so its own top forms are refused there
+  const W2 = join(TMP, `sep-wt-${repos}`);
+  assert.equal(run('git', ['-C', S, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init']).status, 0, 'commit');
+  assert.equal(run('git', ['-C', S, 'worktree', 'add', '-q', W2]).status, 0, 'worktree add');
+  for (const v of [`${W2}/${h}`, `"$(git rev-parse --show-toplevel)/${h}"`, `"${common}/${h}"`]) {
+    assert.deepEqual(check(`git config core.hooksPath ${v}`, { cwd: W2, top: W2 }), { rule: 'hooks-path-override',
+      reason: `core.hooksPath may be set only to the main checkout's hooks directory, and git cannot name the main checkout from this linked worktree (its git directory is kept outside the main checkout): run git config core.hooksPath "<main checkout>/${h}" in the main checkout. Leave it alone otherwise.` }, v);
+  }
+  assert.equal(rule(`git config core.hooksPath ${S}/${h}`, { cwd: S, top: S }), null, 'the main checkout still passes');
 });
 
 test('landing-override: the owner form is an owner hit, also in a chain or a pipe', () => {

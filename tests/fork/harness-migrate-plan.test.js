@@ -1960,10 +1960,10 @@ test('planBindings N (DEC-85 review A-2): a runner gate line outside the harness
   const RUNNER = 'tools/verify/run-gates.sh';
   const { planBindings } = await load('bindings-plan.mjs');
   const { loadHistory } = await load('history.mjs');
-  const run = (body) => {
+  const run = (body, existing = null) => {
     const top = tmpTop('n-out');
     putIn(top, RUNNER, body);
-    return planBindings({ top, manifest: { schema: 1, entries: [{ path: RUNNER, kind: 'reviewed' }] }, history: loadHistory(), runtimeDir: SKILL, aliasOf, host: 'mac', project: 'shop' });
+    return planBindings({ top, manifest: { schema: 1, entries: [{ path: RUNNER, kind: 'reviewed' }] }, history: loadHistory(), runtimeDir: SKILL, aliasOf, host: 'mac', project: 'shop', existing });
   };
   const outside = (lines) => `bind gates by hand in .agents/harness.json: ${RUNNER} registers gates outside the harness:gates block migrate reads (line ${lines})`;
   // no block at all: the [B] value is carried, the gates are not, and the plan blocks once
@@ -1981,6 +1981,11 @@ test('planBindings N (DEC-85 review A-2): a runner gate line outside the harness
   assert.deepStrictEqual(mixed.gatesRegistered, [{ path: RUNNER, count: 2 }]);
   // the template itself registers no gate outside its block
   assert.deepStrictEqual(run(inBlock).blocked, []);
+  // A2-1: gates bound by hand in harness.json replace the runner's, so the block is gone; an empty list binds none
+  const hand = [{ name: 'unit', mode: 'fast', cmd: 'npm test' }];
+  const bound = run(mixedText, { gates: hand });
+  assert.deepStrictEqual([bound.blocked, bound.harnessJson.gates], [[], hand]);
+  assert.deepStrictEqual(run(mixedText, { gates: [] }).blocked, [outside(String(at))]);
 });
 
 test('planGates J (DEC-85 review B-1): a self-test named against a directory the gate moves to, or a literal path that is no file, still blocks; a product path does not', async () => {

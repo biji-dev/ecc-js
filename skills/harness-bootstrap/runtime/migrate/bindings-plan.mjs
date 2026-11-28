@@ -417,6 +417,9 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
   const runnerNames = existsSync(join(runtimeDir, RUNNER_TEMPLATE)) ? Object.keys(runtimeOf(RUNNER_TEMPLATE, 'sh', 'run-gates')?.values ?? {}) : [];
   const runners = entriesRead.some((e) => e.template === RUNNER_TEMPLATE) ? [] : keptRunners(m, top, runnerNames);
   out.gatesRegistered = [];
+  // A2-1: the runner's "bind gates by hand" blockers, dropped once `existing` binds gates (they replace the runner's)
+  const gateBlocks = new Set();
+  const gateBlock = (line) => { gateBlocks.add(line); out.blocked.push(line); };
   for (const entry of [...entriesRead, ...runners]) {
     const { path, template } = entry;
     const kind = kindOf(template);
@@ -468,7 +471,7 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
       if (n.inside + n.outside.length > 0) out.gatesRegistered.push({ path, count: n.inside + n.outside.length });
       if (n.outside.length) {
         const shown = n.outside.slice(0, 5).join(', ') + (n.outside.length > 5 ? ` (+${n.outside.length - 5} more)` : '');
-        out.blocked.push(`bind gates by hand in .agents/harness.json: ${path} registers gates outside the harness:gates block migrate reads (line ${shown})`);
+        gateBlock(`bind gates by hand in .agents/harness.json: ${path} registers gates outside the harness:gates block migrate reads (line ${shown})`);
       }
     }
     // R (DEC-85): the NAMEs v14 reads here, so a [B] comment above helper code is read at its binding
@@ -480,12 +483,12 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     try {
       ext = extractBindings(text, { kind, module, known, keep });
     } catch (error) {
-      if (entry.keptRunner) out.blocked.push(`bind gates by hand in .agents/harness.json: ${path}, the runner the manifest keeps, holds run-gates [B] migrate cannot read: ${firstLineOf(error)}`);
+      if (entry.keptRunner) gateBlock(`bind gates by hand in .agents/harness.json: ${path}, the runner the manifest keeps, holds run-gates [B] migrate cannot read: ${firstLineOf(error)}`);
       else out.unparsed.push({ module, path, line: null, name: null, error: String(error && error.message) });
       continue;
     }
     if (entry.keptRunner && ext.gates === null && registeredGates(text).inside > 0) {
-      out.blocked.push(`bind gates by hand in .agents/harness.json: ${path}, the runner the manifest keeps, registers gates outside a block migrate reads`);
+      gateBlock(`bind gates by hand in .agents/harness.json: ${path}, the runner the manifest keeps, registers gates outside a block migrate reads`);
     }
     const lines = text.split('\n');
 
@@ -781,6 +784,8 @@ export function planBindings({ top, manifest, history, runtimeDir, aliasOf, host
     ordered.bindings = b;
   }
   out.harnessJson = ordered;
+  const handGates = Boolean(existing && typeof existing === 'object' && Array.isArray(existing.gates) && existing.gates.length);
+  if (handGates && gateBlocks.size) out.blocked = out.blocked.filter((b) => !gateBlocks.has(b));
   // N (DEC-84): an install whose runner registered gates is never READY with none carried
   const registered = out.gatesRegistered.reduce((n, r) => n + r.count, 0);
   const named = out.blocked.some((b) => b.startsWith('bind gates by hand') || b.startsWith('bind run-gates.gates by hand'));

@@ -50,7 +50,7 @@ const WHY = {
   huskyEnv: 'HUSKY set on a command turns husky\'s hooks off, so the commit guard never runs. Run it without HUSKY.', husky: 'the husky CLI rewrites core.hooksPath (`husky <arg>` sets it to `<arg>/_`, which turns every hook off); `pnpm install` runs the project\'s own prepare script.',
   hooksC: 'git\'s -c or --config-env core.hooksPath replaces the repository\'s hooks for that command, so no guard runs. Run it without the override.',
   hooksEnv: 'GIT_CONFIG_PARAMETERS or GIT_CONFIG_KEY_<n> can set core.hooksPath, which turns the repository\'s hooks off. Run git without it.',
-  hooksWrite: (at) => `core.hooksPath may be set only to the main checkout's hooks directory, absolute and in the repository's own config: git config core.hooksPath "${at && at.common !== at.main ? at.main : COMMON}/${HOOKS}". Leave it alone otherwise.`,
+  hooksWrite: (at) => at && at.main === null ? `core.hooksPath may be set only to the main checkout's hooks directory, and git cannot name the main checkout from this linked worktree (its git directory is kept outside the main checkout): run git config core.hooksPath "<main checkout>/${HOOKS}" in the main checkout. Leave it alone otherwise.` : `core.hooksPath may be set only to the main checkout's hooks directory, absolute and in the repository's own config: git config core.hooksPath "${at && at.common !== at.main ? at.main : COMMON}/${HOOKS}". Leave it alone otherwise.`,
   relative: () => `a relative core.hooksPath is read from the directory each git command runs in, so git run inside .git runs no hook. Set it absolute: git config core.hooksPath "${COMMON}/${HOOKS}"`,
   section: 'removing or renaming git\'s core section drops core.hooksPath, which turns the repository\'s hooks off. Leave it alone.',
   landing: 'HARNESS_LANDING is the owner\'s key past the landing check: an agent never sets, reads into or clears it. Fix what the landing check reports, or ask the owner.',
@@ -237,13 +237,15 @@ function configOp(rest) { // a `git config` write: { key, value (null for an uns
   return mode || pos.length >= 2 ? { key: pos[0] ?? '', value: pos[1] ?? null, scoped } : null;
 }
 // The real top, main checkout and common directory's parent of the directory git runs in (opts.top, or its -C): one rev-parse spawn (2000 ms).
-// The main checkout is the common directory's parent when that directory is named .git, else the top (a separate git dir, a submodule).
+// The main checkout is the common directory's parent when that directory is named .git, else the top (a separate git dir, a submodule),
+// and null in a linked worktree of such a repository (its git dir is not the common dir): git cannot name it there (R2-1).
 function checkouts(g, opts) {
   const dir = g.C.reduce((d, x) => resolve(d, x), g.C.length ? opts.cwd : opts.top ?? opts.cwd);
-  const r = spawnSync('git', ['-C', dir, 'rev-parse', '--show-toplevel', '--git-common-dir'], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'], detached: true });
+  const r = spawnSync('git', ['-C', dir, 'rev-parse', '--show-toplevel', '--git-common-dir', '--git-dir'], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'], detached: true });
   try { if (r.pid > 0) process.kill(-r.pid, 'SIGKILL'); } catch { /* the process group is gone */ }
-  const [top, common] = r.status === 0 ? r.stdout.split('\n') : []; if (!top || !common) return null;
-  const c = resolve(dir, common); return { top: real(top), main: real(basename(c) === '.git' ? dirname(c) : top), common: real(dirname(c)) };
+  const [top, common, gd] = r.status === 0 ? r.stdout.split('\n') : []; if (!top || !common) return null;
+  const c = resolve(dir, common), beside = basename(c) === '.git', linked = Boolean(gd) && real(resolve(dir, gd)) !== real(c);
+  return { top: real(top), main: beside ? real(dirname(c)) : linked ? null : real(top), common: real(dirname(c)) };
 }
 function skipsHooks(args) {
   for (const t of args) {
@@ -286,7 +288,7 @@ function hooksPath(c, g, op, opts) {
     const dir = isAbsolute(v) && v.endsWith(`/${h}`) ? real(v.slice(0, -h.length - 1)) : null, st = v === `$(git rev-parse --show-toplevel)/${h}`, cm = v === `${COMMON}/${h}`;
     if (dir || st || cm) at = checkouts(g, opts);
     if (cm && (!at || at.common === at.main)) return null; // the common form names the main checkout only beside a .git
-    if (at && (dir === at.main || (st && at.top === at.main))) return null; // real: macOS /var
+    if (at && at.main !== null && (dir === at.main || (st && at.top === at.main))) return null; // real: macOS /var
   }
   if (!husky && (v === h || v === `./${h}`)) return hit('hooks-path-override', WHY.relative());
   return hit('hooks-path-override', WHY.hooksWrite(local ? (at === undefined ? checkouts(g, opts) : at) : null)); // one spawn at most

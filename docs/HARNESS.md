@@ -1886,10 +1886,9 @@ owner names it. The v13 rollout re-measures this table.
 On 2026-11-17, the v12 study's check (*measured*): 5 installs at v12, 8 at v11 and one at v6, whose
 machine's plugin was at js.12.
 
-Since 2026-11-29 one remote machine runs js.19: Claude Code's and Codex's plugins at `2.2.3-js.19`,
-equal to main, and the runtime `14-2f0a8489` (`harness doctor` OK). The Mac (Claude Code, Codex and
-the ZCode copies) and the other remote machine stay at `2.2.3-js.18` with the runtime `14-5f3ab778`
-until their update, run from the Mac. The owner trusted Codex's new user hooks on each machine;
+Since 2026-11-30 all three machines run js.19: Claude Code's and Codex's plugins at `2.2.3-js.19`,
+equal to main (on the Mac the ZCode copies too), and the runtime `14-2f0a8489` (`harness doctor` OK
+on each). The Mac's `host.json` names both remote machines as peers. The owner trusted Codex's new user hooks on each machine;
 doctor does not check that trust, and since js.19 it says so in an OK line. The daily review is
 scheduled at 06:00 on each machine and the weekly one on the Mac. Since js.19 a migration records the
 repository's home, so the daily review reads it, and the weekly review reads each machine the Mac's

@@ -1,6 +1,6 @@
 # The gated agent harness
 
-**Describes:** skills `version: 14`, plugin `2.2.3-js.19`, built 2026-11-28 on top of js.18 (`632659da`).
+**Describes:** skills `version: 14`, plugin `2.2.3-js.19`, on main since 2026-11-29 (`eb2d669a`).
 `tests/fork/harness-doc.test.js` fails when the skills' version moves on without this file. A
 plugin build that changes other things needs no edit here, so the build above can trail the
 plugin's current one.
@@ -1880,12 +1880,14 @@ owner names it. The v13 rollout re-measures this table.
 On 2026-11-17, the v12 study's check (*measured*): 5 installs at v12, 8 at v11 and one at v6, whose
 machine's plugin was at js.12.
 
-Claude Code's plugin, Codex's plugin and the ZCode copies have been at `2.2.3-js.18`, equal to main, since
-2026-11-28, and so are both remote machines' plugins. All three machines run the runtime `14-5f3ab778`
-(`harness doctor` OK; the owner trusted Codex's new user hooks on each, though doctor still reports
-that trust as unknown), with the daily review scheduled at 06:00 on each and the weekly one on the Mac.
-Until two gaps are fixed (§19), the daily review skips a repository with no home recorded, and the
-weekly one reads only the Mac. The weekly job ran for weeks W44 to W46 with
+Since 2026-11-29 one remote machine runs js.19: Claude Code's and Codex's plugins at `2.2.3-js.19`,
+equal to main, and the runtime `14-2f0a8489` (`harness doctor` OK). The Mac (Claude Code, Codex and
+the ZCode copies) and the other remote machine stay at `2.2.3-js.18` with the runtime `14-5f3ab778`
+until their update, run from the Mac. The owner trusted Codex's new user hooks on each machine;
+doctor does not check that trust, and since js.19 it says so in an OK line. The daily review is
+scheduled at 06:00 on each machine and the weekly one on the Mac. Since js.19 a migration records the
+repository's home, so the daily review reads it, and the weekly review reads each machine the Mac's
+`host.json` names as a peer. The weekly job ran for weeks W44 to W46 with
 no failed exports (W46 exported all 12 installs); v14 retires it. No install has migrated yet: each
 runs `harness migrate` from its own prompt, between units.
 
@@ -1933,7 +1935,7 @@ Fourteen versions in 48 days. To v8, 103 commits, and the skill's tree grew from
 | v12 | 2.2.3-js.15 | 2026-11-14 | `fd630910` | A 10-day study of 14 installs priced each step by what it found: fix re-reviews hit in 5% of 281 runs; the Sonnet reviewer, the database reviewer and the Opus blast-radius auditor found 0, 0 and 2 P0 or P1 in 67 runs; the claim audit 1 P1 in 170 runs and 23.5 hours; 28 of 179 FULL reds were pre-existing or flaky; 9 of 362 adversarial passes ended on the provider's safety filter (*classified*); three controller sessions built by hand (*measured*) | `defer` for a fix round that closed only P2s (cold code, and critical code from round 3), the Opus code-reviewer for what the second family wrote, the claim checklist in Small's lane A, lane B's Opus auditor only with a reader outside the diff, known reds in code (`KNOWN`, the `MAINLINE` binding, run-counted's `FAILED` lines), codex-run's `refused` (exit 5) and verdict copies, the retro's yield by step, `HELD ELSEWHERE` in the session-resume hook, exit 99 for an executor's run promoted to FULL, the guard's trust of a fetch into the mainline on git before 2.50, the own skill `coordinate-sessions`. **Removed:** the Sonnet code-reviewer outside the fallback, and the re-review of a P2-only fix |
 | v13 | 2.2.3-js.16, js.17 | 2026-11-17 | `796e7ff3`, `931c8e3e` | A 54-hour study of v12 in five installs: about 60 owner-key dialogs froze controllers for about 1,800 minutes, 2–3 FULL runs per landed unit and about 30 re-runs on an unchanged tree, up to 16 sessions on one 16 GB machine, silent worker stalls up to 353 minutes, 12–28 harness commits per unit, about 50 product units merged and none deployed (*measured*); about 90 of 169 controller stops needed no owner (*classified*) | Never-auto product code merges when green with a `Never-auto:` trailer and reaches the owner on the deploy list (`deploy-list.mjs`); the owner key for `GUARDS` and upgrades only, asked in chat first; `RE-REVIEW` where a critical path was never read; reversible kinds decided, a card asked at most twice then `OWED`; state lines that name who waits; one FULL per unit, last (8a docs, 8b record, 8c claims on Sonnet, 8d verify), `RECORDS` out of the gate cache key; the `paths` gate mode, `GATE_JOBS`, `RETRY_FLAKY`, a host-wide FULL lease; `SCOPE=checkout` by default, failing closed; per-slice review on critical slices only, fix rounds counted from the ledger and capped at the cut in round 4; `credential-read`; state committed at three points; `coordinate-sessions` v2 with a host-wide worker cap, a transcript watchdog and `worktree-add.mjs`; from the upgrade dry run, a Codex refusal sent as an item error is refused, not a verdict, a failing test a workspace runner prints from inside a package is named by its repo path (known reds did nothing for 22 of one install's 29 package gates), and `harness-status` names a core template no manifest entry records. **Removed:** the owner's merge of never-auto product code, per-step state commits, the claim audit on Opus and on Full units without critical code |
 | v14 | 2.2.3-js.18 | 2026-11-26 | `632659da` | The v13 week: 4.8 product units a day against v12's 14.1, about half the spend ($2.0k of $4.1k) on the harness working on itself, 50–80% of a median unit's wall time spent waiting, test waits of about 2.5 hours per landed unit, about 476k lines of copies in 11 installs (*measured*, 2026-11-25) | One runtime per host (`harness install`, `doctor`, `rollback`, `migrate`); `.agents/harness.json`, four git stubs, an 80-line project page and a pointer block per repository; the hooks in user settings; five own agents in the plugin; the daily iteration review and `harness check`; one FULL per landing, no full suite in a git hook, a time budget per project; the generic guard and `guard-audit`; product first, park any wait over 15 minutes. **Removed:** the repository copies, harness units in projects, approval cards, the self-test in repositories, the 829-line parser, `credential-read`, the fail-closed machinery, full runs in docs, records and harness units, the weekly retro review and committed digests, per-repository upgrade units |
-| v14 | 2.2.3-js.19 | 2026-11-28 | | The v14 crosscheck of plan against build, and the owner's DEC-103 to DEC-105 | No merge guard: the landing check, the owner key, the home-host check, `push-mainline` and `push-deploys` go, and the flow (sync main, FULL, fix, merge) is the guard; six command-guard rules; the hooks fail open; the daily and weekly reviews read every host (`home` on register, `host.json` peers, `readyRows`); doctor's trust and load lines; two migrate false alarms |
+| v14 | 2.2.3-js.19 | 2026-11-28 | `eb2d669a` | The v14 crosscheck of plan against build, and the owner's DEC-103 to DEC-105 | No merge guard: the landing check, the owner key, the home-host check, `push-mainline` and `push-deploys` go, and the flow (sync main, FULL, fix, merge) is the guard; six command-guard rules; the hooks fail open; the daily and weekly reviews read every host (`home` on register, `host.json` peers, `readyRows`); doctor's trust and load lines; two migrate false alarms |
 
 Per-version detail is in [`reference/upgrade.md`](../skills/harness-bootstrap/reference/upgrade.md).
 

@@ -2194,12 +2194,12 @@ test("template-never-installed (v13): a core template the install's own version 
   assert.match(at12.hazards.find(h => h.id === 'template-not-installed').detail, /^the skill ships 4 core templates no manifest entry names: templates\/scripts\/deploy-list\.mjs, [^;]*$/);
   assert.strictEqual(at12.hazards.find(h => h.id === 'template-never-installed').detail, `the install never took 3 core templates its skillVersion 12 already shipped: ${INTAKE.join(', ')}`);
   assert.ok(run(repo, ['--text']).stdout.includes(`not installed: 4 core (${NEW_IN_V13.join(', ')}), 3 core the install never took (${INTAKE.join(', ')})`));
-  // at v13 every core template is one the install never took, but for what the kept guard runs (the
-  // review gate and its imports) and what v14 ships (the bindings loader and its tests); with no
-  // integer skillVersion, each is new
+  // at v13 every core template is one the install never took, but for what v14 ships (the bindings
+  // loader and its tests): the kept guard runs no template since js.19 (DEC-105, no landing check);
+  // with no integer skillVersion, each is new
   const at13 = report(installNaming(['templates/harness-guard.sh'], 13));
-  assert.deepStrictEqual(at13.notInstalled.core, ['bindings', 'bindings.test', 'harness-host-core', 'review-gate-core', 'run-sources', 'unit-cost-core', 'unit-step-core']
-    .map(f => `templates/scripts/lib/${f}.mjs`).concat('templates/scripts/review-gate.mjs'));
+  assert.deepStrictEqual(at13.notInstalled.core, ['bindings', 'bindings.test'].map(f => `templates/scripts/lib/${f}.mjs`));
+  assert.ok(at13.notInstalled.gaps.includes('templates/scripts/review-gate.mjs'), at13.notInstalled.gaps.join());
   assert.ok(NEW_IN_V13.every(t => at13.notInstalled.gaps.includes(t)), at13.notInstalled.gaps.join());
   for (const v of [null, '12', 12.5]) {
     const unknown = report(installNaming(['templates/harness-guard.sh'], v));
@@ -2213,13 +2213,14 @@ test("template-never-installed (v13): a core template the install's own version 
 });
 
 test('template-never-installed (v13): a template a kept or new file imports or runs is the upgrade\'s, not a gap', () => {
-  // deploy-list.mjs (new) imports retro-core and run-sources; the guard (kept) runs review-gate.mjs
+  // deploy-list.mjs (new) imports retro-core and run-sources; the guard (kept) runs no template (DEC-105)
   const at12 = report(installNaming(['templates/harness-guard.sh'], 12)).notInstalled;
   for (const t of [...NEW_IN_V13, 'templates/scripts/lib/retro-core.mjs', 'templates/scripts/lib/retro-gather.mjs', 'templates/scripts/lib/run-sources.mjs',
-    'templates/scripts/lib/review-gate-core.mjs', 'templates/scripts/lib/unit-record-core.mjs', 'templates/scripts/review-gate.mjs', 'templates/scripts/lib/harness-due-core.mjs']) {
+    'templates/scripts/lib/review-gate-core.mjs', 'templates/scripts/lib/unit-record-core.mjs', 'templates/scripts/lib/harness-due-core.mjs']) {
     assert.ok(at12.core.includes(t) && !at12.gaps.includes(t), t);
   }
   assert.ok(at12.gaps.includes('templates/scripts/intake.mjs'), 'nothing kept or new imports the intake script');
+  assert.ok(at12.gaps.includes('templates/scripts/review-gate.mjs'), 'nothing kept or new runs the review gate');
   // an optional template a kept file needs: the v13 runner runs admission (v11), codex-run imports snapshot-tree (v10)
   const runner = report(installNaming(['templates/harness-guard.sh', 'templates/run-gates.sh', 'templates/scripts/run-counted.mjs'], 10)).notInstalled;
   for (const t of ['templates/scripts/lib/admission.mjs', 'templates/scripts/lib/admission-core.mjs']) assert.ok(runner.core.includes(t) && !runner.optional.includes(t), t);
@@ -2300,7 +2301,7 @@ test("template-unrecorded (v13): an entry with no template where the template is
     editManifest(guard, m => m.entries.push({ path: hook, kind: 'generated' }));
     const held = report(guard).notInstalled;
     assert.ok(held.unrecorded.includes(`${hook} (templates/harness-guard.sh)`), hook);
-    assert.ok(held.core.includes('templates/scripts/review-gate.mjs'), `${hook}: the guard it holds runs the review gate`);
+    assert.ok(!held.core.includes('templates/scripts/review-gate.mjs'), `${hook}: the guard it holds runs no review gate (DEC-105)`);
   }
 });
 

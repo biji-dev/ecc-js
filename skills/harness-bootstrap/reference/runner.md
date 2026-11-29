@@ -38,16 +38,13 @@ owner message (`machine.md`); a second family past 90% of its meter is switched 
 > Origin, the v13 week: "product first" was an instruction, and harness units still
 > held three installs' product slot for 154 h, about 90 h and 26.5 h.
 
-`[M]` **Asks are the run's last action.** A unit whose landing needs the owner key (a
-`GUARDS` diff, `commit-guard.md`) parks with its merge ready and the run goes on.
-Before asking, the session runs everything the merge hook will run — the landing
-check and any merge-time suite — on a branch that already holds the mainline's tip.
-The asks go out in the day's owner window (`gate-design.md` › Owner stops), one chat
-line ("2 guard merges ready: … — merge?") with the open cards. **An owner-key merge
-is one prompt:** on the yes the session runs each `HARNESS_LANDING=owner git merge
---no-ff <branch>` itself, one at a time, and never prints a command for the owner to
-type. The end message adds one `Later (harness): …` line, the digest, the week's
-visible result and, with the product queue dry, `cleanup available:` (`hygiene.md`).
+`[M]` **Asks are the run's last action.** A unit that waits on the owner parks and
+the run goes on. The asks go out in the day's owner window (`gate-design.md` › Owner
+stops), with the open cards. A merge that the merge block's `Owner merges:` names
+and a push under `Push deploys: yes` are among them, one chat line ("3 merges ready
+to push: … — push?"); on the yes the session runs each itself. The end message adds
+one `Later (harness): …` line, the digest, the week's visible result and, with the
+product queue dry, `cleanup available:` (`hygiene.md`).
 
 `[M]` **Never silent.** A long step prints a heartbeat line every 5 minutes (`<unit>
 s<step> · <what runs> · <elapsed>`) and a done notice. Silence over 20 minutes with
@@ -150,7 +147,7 @@ merge policy sends every tier to the owner, a docs change waits for the owner to
 8c claims      lane C — the claim auditor (behaviour claims, Full with critical code)
 8d verify      the FULL verify, once, over the tree that lands
                                                           ══ GATE 2 ══  merge when green
-9  land        guard → landing check → land commit (records only) → release the lock → merge → push by the grant
+9  land        guard → sync (mainline in, FULL or REUSED, fix) → land commit (records only) → release the lock → merge → push by the grant
 10 teardown    stop what was started; close the state file; start the next ready unit
 ```
 
@@ -267,7 +264,7 @@ next check.
 | 8b record | ledger line | `unit-record.mjs` | `unit-record.mjs` + the deviations |
 | 8c claims | — | **skipped; the record is generated**, lane A carries the checklist | with critical code: blocking, the "Done when" **behaviour claims**, Sonnet, one round; without, skipped as Small |
 | 8d verify | scoped | FULL once before merge | FULL once before merge |
-| Gate 2 | merge when green | merge when green | merge when green, the landing check passed |
+| Gate 2 | merge when green | merge when green | merge when green |
 
 `[M]` **At `production: none`** critical code runs Small's column plus the adversarial
 pass (`gate-design.md` › Stakes). **A P0 or P1 from review promotes Small to Full**
@@ -284,11 +281,12 @@ tier's review) runs Small's column with these changes: step 1 is an impact note;
 and 8c do not run; 5–7 are `harness bindings --check` and the agent-docs lint, never
 FULL; step 8 is `--tier harness`: one cross-family review, the adversarial pass on
 round 2, and round 3 drops the change. Gate 1 is the claim line and Gate 2 merge
-when green, except that the owner takes both for a diff to a guard (the commit
-guard, its hooks, the command guard) or a gate (the `gates` block), a reviewed block
-or the rules block — the landing check says `NONE` on those paths (`GUARDS`). A
-diff Trivial fits stays Trivial unless it edits one.
+when green, for a diff to a guard (the commit guard, its hooks, the command guard), a
+gate (the `gates` block), a reviewed block or the rules block (`GUARDS`) too. A diff
+Trivial fits stays Trivial unless it edits one.
 > Origin: seven of one install's first eight units were its own harness, each Full.
+> Origin, js.19 (owner, 2026-11-28, DEC-105): the landing check and the owner key
+> refused or parked merges that the flow (sync, FULL, fix) already made safe.
 
 `[M]` **The harness freeze: no harness unit inside a project**, not even an
 upgrade: an upgrade is a host update plus `harness migrate` (`upgrade.md`). The one
@@ -544,8 +542,8 @@ listening one at 6 hours or once its directory is gone.
   product unit gets 2 fix rounds;** round 3 is the cut, the unfixed part the next
   ready row, plus one landing-fix loop (`gate-design.md` › Fix rounds); none asks.
   P2s go in one batch round: a round that closed only P2s is `defer`, no
-  re-review of its own, on cold code and on critical code from round 3 (the landing
-  check reads it). **A new P2 a re-review finds is a follow-up, never a round.**
+  re-review of its own, on cold code and on critical code from round 3. **A new P2 a
+  re-review finds is a follow-up, never a round.**
 - `[M]` **The P3 batch**, at `production: live` only, runs once per slice set after
   the fix rounds: one Sonnet fixer (or the second family's `fix-cold`) over every P3
   still IN scope, its targeted tests, no re-review (`review-gate.mjs` says
@@ -598,7 +596,7 @@ what lands.
 - `[M]` The **FULL verify** (`context.md`), after the sweep's edits, the record, the
   claim fixes and every test a step added: every gate, one line each, each red
   attributed against the merge base, working tree included. Only the session runs it,
-  here and in step 9's re-verify. Admission holds it until the machine has room
+  here and in step 9's sync. Admission holds it until the machine has room
   (`machine.md`), and a refusal requeues inside run-gates (97 is not used), so the
   session never re-queues it by hand, with no owner message; a gate past `GATE_TIMEOUT`
   (3600 s) is `FAIL <name> … (timeout after <n>s)`. A FULL red is diagnosed from its
@@ -658,29 +656,29 @@ review round is outstanding. Decided by merge when green (`gate-design.md`): the
 brief goes to the digest; one that waits on the owner parks the unit.
 
 **Step 9 — land.**
-- `[M]` **Order:** run the guard → `harness run review-gate --landing <branch>
-  --base <mainline>`, its `PASS` line copied into the state file's `Landing:` line →
-  land commit **on the unit branch**: the closed state file and the FULL's SUMMARY
-  line, `RECORDS` paths only, its message holding the `Landing:` line and the
-  trailers `harness run unit-record --state <state file> --trailer` prints
-  (`Unit:`, and `Never-auto:` for a never-auto product category; a state file with no
-  `Never-auto:` line, or one that names no category, exits 2, so a claim that skipped it
-  cannot land silently; the deploy
-  list reads them, `gate-design.md` › The deploy list) → release the row → merge with `--no-ff`
-  → push by the grant. Releasing after the
+- `[M]` **Order:** run the guard → sync (below) → land commit **on the unit
+  branch**: the closed state file and the FULL's SUMMARY line, `RECORDS` paths only,
+  its message holding the trailers `harness run unit-record --state <state file>
+  --trailer` prints (`Unit:`, and `Never-auto:` for a never-auto product category; a
+  state file with no `Never-auto:` line, or one that names no category, exits 2, so a
+  claim that skipped it cannot land silently; the deploy list reads them,
+  `gate-design.md` › The deploy list) → release the row → merge with `--no-ff` → push
+  by the grant (with `Push deploys: yes`, asked first: › Shape). Releasing after the
   merge cannot work under `SCOPE=repo`: the guard refuses a mainline commit while
-  any row is held. The merge hook re-runs the landing check on the merge's result
-  (`commit-guard.md`).
-- `[M]` **Re-verify if the mainline moved** since step 8d's verify, before an
-  auto-merge, on the merged tree: when the mainline's delta touches none of the
-  unit's changed paths, `harness gates --since <the unit's verified
-  commit>`, which runs every `always` gate and promotes itself to FULL when a delta
-  path lies outside `SCOPED_PATHS` (the lockfile, the manifests, the build and test
-  config); otherwise FULL. `run-gates.sh` reuses the step 8d result when the tree is
-  unchanged but for `RECORDS`, so an unmoved mainline costs nothing. Never re-run
-  after a merge whose tree equals the verified tip. A merge-time suite in the merge
-  hook calls `run-gates.sh`, which prints `REUSED`; **CI never blocks the next local
-  merge**, and a CI red becomes a fix unit.
+  any row is held.
+- `[M]` **Sync, then merge: the flow is the guard.** No hook checks what lands. If
+  the mainline moved since step 8d's verify, merge it into the unit branch and resolve
+  any conflict there, run the FULL verify on that synced tree, and fix any red on the
+  branch (the landing-fix loop, `gate-design.md` › Fix rounds). `run-gates.sh` reuses
+  the step 8d result when the tree is unchanged but for `RECORDS`, so an unmoved
+  mainline costs nothing. The branch then holds the mainline's tip, so its merge has
+  the tree the FULL verified and the gates print `REUSED`; if the mainline moves
+  again before the merge, claim the row again and sync again. Never re-run after a merge whose tree equals
+  the verified tip. A merge-time suite in the merge hook calls `run-gates.sh`, which
+  prints `REUSED`; **CI never blocks the next local merge**, and a CI red becomes a
+  fix unit.
+  > Origin, js.19 (owner, 2026-11-28, DEC-105): the landing check and the owner key
+  > refused or parked merges that the flow (sync, FULL, fix) already made safe.
 - `[M]` **A Missed that comes after the land** — the merge policy merged, and the
   owner spoke later — goes in a commit of its own that edits that row: on the
   mainline where the guard allows it, else on the branch of the unit in flight
@@ -690,12 +688,6 @@ brief goes to the digest; one that waits on the owner parks the unit.
 - `[M]` **Every action idempotent.** A resumed run reaches land twice.
 - `[M]` Write the merge message to a file, its subject `Merge <branch>: <title>`;
   `git merge` does not read stdin.
-- `[M]` **A `NONE` landing parks the unit** (a `GUARDS` diff, an unknown host, or a
-  path the check cannot look up),
-  its merge asked in chat at the end of the run (› Shape: asks are the run's last
-  action); the close announces the next unit in the runner's order. A guard's `NONE`
-  that names critical paths no review read runs the second family's adversarial pass
-  over them first, with the `--base` the line names, so the owner's merge follows a read.
 
 **Step 10 — teardown.** `[M]` Long commands ran in the background, awaited by
 their completion notice, never a sleep loop, each recorded at its start — also with

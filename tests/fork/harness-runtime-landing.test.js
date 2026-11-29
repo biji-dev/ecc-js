@@ -1,12 +1,11 @@
 /**
- * The landing path through the host runtime against the REAL review gate (harness v14): the runtime
- * installed from this worktree into a temp HARNESS_HOME (templates/scripts/review-gate.mjs as shipped),
- * a temp repository with the four stubs under core.hooksPath, and `git merge --no-ff` of a task branch
- * onto main through the pre-merge-commit and reference-transaction stubs. The gate runs
- * `--landing <tree> --base <main before>` and judges with the base's .agents/harness.json: a
- * HARNESS_BINDINGS or HARNESS_BINDINGS_REF on the git line never reaches it. The review rows are
- * ledger lines as codex-run writes them. HOME, HARNESS_HOME and every repository are temp dirs; git
- * reads no user or system config; every spawn runs in its own process group, killed when it returns.
+ * The landing path through the host runtime (harness v14, DEC-105): the runtime installed from this worktree
+ * into a temp HARNESS_HOME (templates/scripts/review-gate.mjs as shipped), a temp repository with the four
+ * stubs under core.hooksPath, and `git merge --no-ff` of a task branch onto main through the pre-merge-commit
+ * and reference-transaction stubs. No hook runs the review gate: the flow (sync main in, a green full run,
+ * then merge) is what guards a landing, so a critical edit no review read lands, and only a rewind or a
+ * deletion of main is refused. HOME, HARNESS_HOME and every repository are temp dirs; git reads no user or
+ * system config; every spawn runs in its own process group, killed when it returns.
  */
 
 const { test } = require('node:test');
@@ -90,14 +89,8 @@ const RUNTIME = node(`
   process.stdout.write(rt.dir);
 `);
 
-const OWNER = { HARNESS_LANDING: 'owner' };
 const ENGINE = 'src/core/engine.js';
 const BASE_JSON = { schema: 1, paths: { critical: ['^src/core/'] } };
-// what a branch would like the gate to judge with: nothing is critical
-const LOOSE_JSON = { schema: 1, paths: { critical: ['^nothing/'] } };
-const LOOSE_FILE = path.join(tmpDir('loose'), 'harness.json');
-fs.writeFileSync(LOOSE_FILE, `${JSON.stringify(LOOSE_JSON)}\n`);
-const REFUSED = 'harness guard: REFUSE - the landing check refused this merge: Landing: ';
 
 function write(dir, rel, text) {
   fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -123,7 +116,7 @@ function repo() {
   node(`import { writeStubs } from ${JSON.stringify(rtUrl('stubs/index.mjs'))}; await writeStubs({ top: ${JSON.stringify(dir)} });`);
   ok(dir, ['config', 'core.hooksPath', path.join(dir, '.githooks')]);
   ok(dir, ['add', '-A']);
-  ok(dir, ['commit', '-qm', 'base'], OWNER);
+  ok(dir, ['commit', '-qm', 'base']);
   return dir;
 }
 
@@ -139,15 +132,6 @@ function commitOn(dir, branch, files) {
   return sha;
 }
 
-const tree = (dir, rev) => ok(dir, ['rev-parse', `${rev}^{tree}`]);
-
-/** A Codex review row (the second family on Claude Code) that read `from` -> `to`, in the main checkout's ledger. */
-function reviewed(dir, from, to) {
-  const row = { at: '2026-11-27T10:00:00.000Z', kind: 'review', outcome: 'ok', branch: 'task', baseTree: tree(dir, from), tree: tree(dir, to), treeAfter: tree(dir, to) };
-  fs.mkdirSync(path.join(dir, '.codex-runs'), { recursive: true });
-  fs.appendFileSync(path.join(dir, '.codex-runs', 'ledger.jsonl'), `${JSON.stringify(row)}\n`);
-}
-
 /** The guard-log deny lines of HH for the repository at top. */
 function denies(top) {
   const dir = path.join(HH, 'guard-log');
@@ -157,67 +141,29 @@ function denies(top) {
     .filter((e) => e.top === top && e.decision === 'deny');
 }
 
-/** A refused merge: the guard's line, main unchanged, the merge aborted. -> the landing line. */
-function refusedMerge(dir, branch, extra) {
-  const before = ok(dir, ['rev-parse', 'main']);
-  const r = git(dir, ['merge', '--no-ff', '-m', `land ${branch}`, branch], extra);
-  assert.notStrictEqual(r.status, 0, `the merge of ${branch} landed: ${r.stdout}${r.stderr}`);
-  const line = r.stderr.split('\n').find((l) => l.startsWith(REFUSED));
-  assert.ok(line, `the landing refusal: ${r.stderr}`);
-  assert.strictEqual(ok(dir, ['rev-parse', 'main']), before, 'main did not move');
-  ok(dir, ['merge', '--abort']);
-  return line.slice('harness guard: REFUSE - the landing check refused this merge: '.length);
-}
-
 test('the installed runtime carries the shipped review gate, byte for byte', () => {
   const rel = path.join('templates', 'scripts', 'review-gate.mjs');
   assert.ok(fs.readFileSync(path.join(RUNTIME, rel)).equals(fs.readFileSync(path.join(SKILL, rel))), rel);
 });
 
-test('PASS: a critical edit the other family reviewed lands through pre-merge-commit and reference-transaction', () => {
+test('DEC-105: a critical edit no review read lands through pre-merge-commit and reference-transaction, a bindings file on the git line changing nothing; a rewind of main is still refused', () => {
   const dir = repo();
   const before = ok(dir, ['rev-parse', 'main']);
   const tip = commitOn(dir, 'task/a', { [ENGINE]: 'A\nb\nc\n' });
-  reviewed(dir, 'main', 'task/a');
-  const r = git(dir, ['merge', '--no-ff', '-m', 'land task/a', 'task/a']);
+  assert.ok(!fs.existsSync(path.join(dir, '.codex-runs')) && !fs.existsSync(path.join(dir, '.claude-runs')), 'no review ledger');
+  const loose = path.join(tmpDir('loose'), 'harness.json');
+  fs.writeFileSync(loose, `${JSON.stringify({ schema: 1, mainline: 'trunk' })}\n`);
+  const r = git(dir, ['merge', '--no-ff', '-m', 'land task/a', 'task/a'], { HARNESS_BINDINGS: loose, HARNESS_BINDINGS_REF: 'task/a' });
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(ok(dir, ['rev-parse', 'main^1']), before, 'main before is the first parent');
   assert.strictEqual(ok(dir, ['rev-parse', 'main^2']), tip, 'the task tip is the second parent');
   assert.deepStrictEqual(denies(dir), []);
-});
-
-test('refused: a critical edit after the last review is RE-REVIEW from the reviewed tree, even with a bindings file on the git line; it lands once read', () => {
-  const dir = repo();
-  const base = ok(dir, ['rev-parse', 'main']);
-  commitOn(dir, 'task/b', { [ENGINE]: 'A\nb\nc\n' });
-  reviewed(dir, 'main', 'task/b');
-  commitOn(dir, 'task/b', { [ENGINE]: 'A\nB\nc\n' });
-  const reviewedTree = tree(dir, 'task/b~1');
-  const result = tree(dir, 'task/b');
-  const line = refusedMerge(dir, 'task/b', { HARNESS_BINDINGS: LOOSE_FILE, HARNESS_BINDINGS_REF: 'task/b' });
-  assert.strictEqual(line, `Landing: ${result.slice(0, 12)} RE-REVIEW — critical paths changed beyond the reviewed content: ${ENGINE} → second-family-adversarial --base ${reviewedTree} over git diff ${reviewedTree} ${result} -- ${ENGINE}, on the branch with the mainline merged in. Re-review the delta it names on the branch, or ask the owner to merge it.`);
-  assert.deepStrictEqual(denies(dir).map((e) => e.rule), ['landing-check']);
-  // the delta read, the same merge lands
-  reviewed(dir, 'task/b~1', 'task/b');
-  const r = git(dir, ['merge', '--no-ff', '-m', 'land task/b', 'task/b']);
-  assert.strictEqual(r.status, 0, r.stderr);
-  assert.strictEqual(ok(dir, ['rev-parse', 'main^1']), base);
-});
-
-test("refused: a branch that loosens its own CRITICAL in .agents/harness.json is judged by the base's bindings, its edit to the critical file named as unread", () => {
-  const dir = repo();
-  const base = ok(dir, ['rev-parse', 'main']);
-  // the loosening alone, reviewed; then the critical edit, which the branch's own bindings call non-critical
-  commitOn(dir, 'task/c', { '.agents/harness.json': `${JSON.stringify(LOOSE_JSON, null, 2)}\n` });
-  reviewed(dir, 'main', 'task/c');
-  commitOn(dir, 'task/c', { [ENGINE]: 'A\nb\nc\n' });
-  const result = tree(dir, 'task/c');
-  const line = refusedMerge(dir, 'task/c', { HARNESS_BINDINGS: LOOSE_FILE, HARNESS_BINDINGS_REF: 'task/c' });
-  assert.strictEqual(line, `Landing: ${result.slice(0, 12)} NONE — a guard, a gate or a reviewed block changed (.agents/harness.json): the owner merges, after a second-family-adversarial --base ${base} over the critical paths no review read: ${ENGINE}. Re-review the delta it names on the branch, or ask the owner to merge it.`);
-  assert.deepStrictEqual(denies(dir).map((e) => e.rule), ['landing-check']);
-  // the owner's merge is the way in
-  const r = git(dir, ['merge', '--no-ff', '-m', 'land task/c', 'task/c'], OWNER);
-  assert.strictEqual(r.status, 0, r.stderr);
+  const landed = ok(dir, ['rev-parse', 'main']);
+  const back = git(dir, ['reset', '-q', '--hard', 'HEAD~1']);
+  assert.notStrictEqual(back.status, 0, 'main was rewound');
+  assert.match(back.stderr, /harness guard: REFUSE - mainline-rewind: .* Only the owner rewinds or deletes main: ask the owner\.\n/);
+  assert.strictEqual(ok(dir, ['rev-parse', 'main']), landed, 'main did not move');
+  assert.deepStrictEqual(denies(dir).map((e) => e.rule), ['mainline-rewind']);
 });
 
 // ---- G: a guard that fails with no REFUSE line is guard-error; the find_registry exit is marked ----

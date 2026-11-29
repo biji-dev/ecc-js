@@ -980,6 +980,30 @@ test('planFiles K (DEC-84): a kept file that runs or reads a deleted copy by pat
   assert.deepStrictEqual([none.blocked, none.mentions], [[], []]);
 });
 
+test('planFiles K (js.19): a kept file naming a stub path (.githooks/pre-commit) is no block, since the apply writes the v14 stub there', async () => {
+  const { planFiles } = await load('files-plan.mjs');
+  const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');
+  const top = tmpDir('stub-mention');
+  git(top, ['init', '-q', '-b', 'main']);
+  const manifest = {
+    schema: 1,
+    skillVersion: 13,
+    entries: [
+      { path: '.githooks/pre-commit', kind: 'generated', template: 'templates/harness-guard.sh' },
+      { path: 'scripts/run-gates.sh', kind: 'generated', template: 'templates/run-gates.sh' },
+    ],
+  };
+  put(top, '.agents/harness-manifest.json', manifest);
+  put(top, '.githooks/pre-commit', lines('#!/bin/sh', '# harness-bootstrap commit guard (generated 2026-11-08).', 'exit 0'), 0o755);
+  put(top, 'scripts/run-gates.sh', lines('#!/bin/sh', 'exit 0'), 0o755);
+  put(top, 'Makefile', lines('hooks:', '\tsh .githooks/pre-commit', 'gates:', '\tbash scripts/run-gates.sh'));
+  git(top, ['add', '-A']);
+  const plan = planFiles({ top, manifest, history: null, runtimeDir: SKILL });
+  assert.deepStrictEqual(plan.blocked.filter((b) => b.includes(' runs or reads ')), [
+    `kept Makefile:4 runs or reads scripts/run-gates.sh, a harness file migrate deletes: ${MENTION_FIX}`,
+  ]);
+});
+
 test('planFiles O (DEC-84): a self-test is a listed test with a template the runtime holds; a reviewed test stays a product gate', async () => {
   const { planFiles, planGates } = await load('files-plan.mjs');
   const SKILL = path.join(ROOT, 'skills', 'harness-bootstrap');

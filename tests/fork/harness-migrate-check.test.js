@@ -393,7 +393,7 @@ test('check (DEC-39, DEC-41): under husky each hook husky wraps runs its stub fi
 test('check: a script with the harness-bootstrap header is a copy left, tracked or untracked', async () => {
   const top = await v14Repo('copy');
   put(top, 'scripts/unit-step.mjs', lines('#!/usr/bin/env node', '// harness-bootstrap unit-step (generated 2026-11-08).', 'process.exit(0);'));
-  put(top, 'scripts/lib/run-gates.sh', lines('#!/bin/sh', '# harness-bootstrap run-gates', 'exit 0'));
+  put(top, 'scripts/lib/run-gates.sh', lines('#!/bin/sh', '# harness-bootstrap run-gates (generated 2026-11-08).', 'exit 0'));
   git(top, ['add', 'scripts/lib/run-gates.sh']);
   const r = await check(top);
   blockedOn(r, 'copy left scripts/lib/run-gates.sh');
@@ -401,6 +401,10 @@ test('check: a script with the harness-bootstrap header is a copy left, tracked 
   // the header past line 3 is not a copy
   put(top, 'scripts/unit-step.mjs', lines('#!/usr/bin/env node', '// the shop step', '// more', '// harness-bootstrap was here'));
   fs.rmSync(path.join(top, 'scripts/lib/run-gates.sh'));
+  ready(await check(top));
+  // js.19: a product file that names the skill with no generated stamp is no copy
+  put(top, 'scripts/shop-gate.mjs', lines('#!/usr/bin/env node', '// the shop gate: not a harness-bootstrap template', 'process.exit(0);'));
+  put(top, 'scripts/lib/rg.sh', lines('#!/bin/sh', '# a product copy of a harness-bootstrap core, kept by the project', 'exit 0'));
   ready(await check(top));
 });
 
@@ -412,7 +416,7 @@ test('check: a header-less named copy (.agents/harness-models.json) is a copy le
 
 test('check: a .md file, a docs/ file, a .local hook and an ignored file with the header are not copies', async () => {
   const top = await v14Repo('exempt');
-  const header = lines('#!/bin/sh', '# harness-bootstrap own words', 'exit 0');
+  const header = lines('#!/bin/sh', '# harness-bootstrap own words (generated 2026-11-08).', 'exit 0');
   put(top, 'scripts/notes.md', header);
   put(top, 'docs/old/run-gates.sh', header);
   put(top, '.githooks/pre-commit.local', header, 0o755);

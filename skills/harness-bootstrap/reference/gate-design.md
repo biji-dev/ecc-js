@@ -116,9 +116,9 @@ tripped again with a never-auto way forward:
 > Origin, the v13 week: a median product unit spent 50–80% of its wall time waiting
 > in place.
 
-A landing the check sends to the owner parks with its merge line ready for the
-owner window (› Owner stops); a push the grant does not cover waits in the state
-line (`WAITING ON OWNER — push <mainline>, <n> commits`).
+A push the grant does not cover, or one under `Push deploys: yes`, waits in the state
+line (`WAITING ON OWNER — push <mainline>, <n> commits`) for the owner window (›
+Owner stops).
 
 ```markdown
 <!-- harness:parked -->
@@ -303,7 +303,7 @@ bounded model). Each dispatch passes `model` and `effort: "high"`. Its decisions
 agent whose description says "MUST BE USED" (a language reviewer, a code reviewer)
 never adds a reviewer; the blind second plan (`plan-blind`) runs on Full only, never
 on Small; lanes A and C never run on a test-only diff; and bookkeeping never triggers
-a landing re-review: a change to a `RECORDS` path (the state and steps files) leaves
+a re-review: a change to a `RECORDS` path (the state and steps files) leaves
 every review row standing (`run-gates.sh`, `codex-run-core.mjs`).
 > Origin, the v12 study: the reviewer fan-out beyond the gate's lineup, `plan-blind`
 > on small units, lanes A and C and the landing re-reviews found about 0 P0/P1; one
@@ -369,8 +369,8 @@ Never impose a column the project does not have.
 | Condition | Gate 1 | Gate 2 |
 |---|---|---|
 | Never by the grant (› The standing grant: production, credentials, unrestorable data, spend, a public name, a contradiction) | ask | ask, **never auto** |
-| Never-auto product category (money, a stored-data format, a dependency, a shared contract, a migration) | ask only with an open P, C or `owner-fact` card; with none, the grant, its plan to the digest | merge when green, the landing check passed; its `Never-auto:` trailer puts it on the deploy list (› The deploy list) |
-| Critical code (risk map) | the grant — the claim line, the sheet to the digest | merge when green, the landing check passed |
+| Never-auto product category (money, a stored-data format, a dependency, a shared contract, a migration) | ask only with an open P, C or `owner-fact` card; with none, the grant, its plan to the digest | merge when green; its `Never-auto:` trailer puts it on the deploy list (› The deploy list) |
+| Critical code (risk map) | the grant — the claim line, the sheet to the digest | merge when green |
 | Small, nothing else hit | auto — the Scope block, stated in the claim line | by the merge policy |
 | Conformance reports a blocking gap | — | never auto |
 | An unresolved P0 or P1 | — | never auto |
@@ -380,8 +380,7 @@ Never impose a column the project does not have.
 | **Owner taste** — identity, copy, naming | a `taste` card, by the grant unless `ASK` lists `taste` | the demo goes to the digest |
 | A re-tier during the run | a T row; into a never-auto category, as its row | at the new tier |
 | The foundation stage (`foundation.md`) — the skeleton, then the flip | the grant | ask, **never auto**: no gate counts a product test yet |
-| Harness lane: a diff to a guard, a gate, a reviewed block or the rules block | ask | ask, **never auto**: the landing check says `NONE` (`GUARDS`) |
-| Harness lane, nothing else hit | auto — the claim line | by the merge policy |
+| Harness lane, a diff to `GUARDS` too, nothing else hit | auto — the claim line | by the merge policy |
 | `grant-without-machine-gates` (`harness-status.js`) | the grant | Small only; the first unit recommended adds the gate |
 | A batch of rows (`runner.md` › Batched rows) | auto — the claim line and every row's Done when | by the merge policy, one `Demo:` per row |
 | **Unit 1 of an approved intake**, `intake.mjs --gate1` saying `auto` | auto — its sheet asked ahead of time: its `Never-auto:` and `Risk map:` lines and its cards answer the Gate 1 ask of every row above they cover | by the merge policy; every row above still applies |
@@ -407,44 +406,24 @@ generated default is one rule for every tier, **merge when green**: a unit merge
 locally on its own when
 
 - this round's FULL verify shows every gate PASS or `KNOWN` (`runner.md` › Step 8d),
-  every step the tier requires is `ran` in the ledger, and the run re-verified if the
-  mainline moved since;
+  every step the tier requires is `ran` in the ledger, and the branch holds the
+  mainline's tip, synced and verified again if the mainline moved (`runner.md` › Step 9);
 - no P0 or P1 is open, conformance has no blocking gap, and every behaviour claim
   the audit failed is fixed or deleted, its re-run pasted (`claim-auditor.md`);
-- **the landing check passed** (`review-gate.mjs --landing`, `runner.md` › Step 9):
-  on `RE-REVIEW` the delta it names gets the second family's adversarial pass, with
-  the `--base <from>` the line names so its row records what it read from, and the
-  check runs again; on `NONE` the owner merges, with the owner key. The merge hook
-  re-runs it on the merge's result (`commit-guard.md`);
 - at `production: live`, nothing is `degraded` and the diff touches no path the
   coverage map leaves uncovered.
 
-**The owner merges** a diff to a guard, a gate, a reviewed block or the rules block:
-`GUARDS` (review-gate-core's binding in `.agents/harness.json`) names their paths, and
-the landing check says `NONE` on them, so no agent judges its own edit.
-`review-gate.mjs --landing` judges with every binding as the base commit binds it
-(`CRITICAL`, `GUARDS`, `NON_PRODUCTION`, `TESTS`, `INSTRUCTIONS` and the rest), never
-the branch's or the caller's (`HARNESS_BINDINGS` and `HARNESS_BINDINGS_REF` are ignored
-for a landing); it reads the base's `.agents/harness.json` through its own git, with
-replace refs and grafts off, and `.agents/harness.json` itself is always a guard, so a
-branch never loosens its own gate. A base with no bindings file (a v13 install) takes
-every template default; a file at the base it cannot read (a symlink, a directory, a
-submodule, a git failure, bindings that do not parse) is exit 2, never the defaults. **A critical path no review read
-is `RE-REVIEW`, never `NONE`:** the second family's adversarial pass reads it where
-the owner's click used to stand in, from the latest review row's tree that holds
-reviewed content for it, else from the base. `NONE` is left for a guard path, an
-unknown host (it counts no review rows) and a path the check cannot look up. A
-guard's `NONE` beside critical paths no review read names them, and the owner merges
-after the second family's adversarial pass over them. The merge is asked in chat first
-(`commit-guard.md` › The owner key). **A never-auto product category merges by this
-policy on PASS:** its land commit carries a `Never-auto: <category>` trailer
-(`unit-record.mjs --trailer`), and the owner reads it at the deploy (› The deploy
-list). **Push** follows the grant; where `Push deploys: yes`, the push is the
-owner's Ops step, one owner key.
+**A diff to `GUARDS`** (a guard, a gate, a reviewed block or the rules block, named by
+review-gate-core's binding in `.agents/harness.json`) runs the review its tier or the
+harness lane names, and merges when green like any other unit. **A never-auto product
+category merges by this policy:** its land commit carries a `Never-auto: <category>`
+trailer (`unit-record.mjs --trailer`), and the owner reads it at the deploy (› The
+deploy list). **Push** follows the grant; where `Push deploys: yes`, the session asks
+one chat line first, with the run's last asks, and pushes itself on the yes. No hook
+enforces either.
 
-> Origin, the v10 study: the one real gap the harness reported in itself was an edit
-> to critical code after its last review reaching the mainline unread; guards had
-> been bypassed in five installs where the rule lived only in prose.
+> Origin, js.19 (owner, 2026-11-28, DEC-105): the landing check and the owner key
+> refused or parked merges that the flow (sync, FULL, fix) already made safe.
 > Origin, the v12 study: about 60 owner-key dialogs froze controllers for about 1,800
 > minutes; about 1 in 6 protected a harness file, and every Gate 1 answer in the
 > window took the recommendation.
@@ -479,21 +458,22 @@ both in front of them.
 ```
 Grant: merge when green · push after merge · recommendation on reversible cards · Gate 1 on its recommendation
 Push deploys: no
-Owner merges: GUARDS
+Owner merges: none
 Owner at deploy: <the never-auto product categories>
 ```
 
 `Push deploys:` comes from the workflows: `yes` when a push to the mainline runs a
-deploy. `Owner merges:` names what only the owner key merges (`GUARDS`, landing
-`NONE`); `Owner at deploy:` lists the policy's never-auto product categories, which
+deploy. `Owner merges:` names what the session asks the owner about before it merges,
+`none` by default: a diff to `GUARDS` merges when green (› The merge policy).
+`Owner at deploy:` lists the policy's never-auto product categories, which
 merge by the grant and reach the owner on the deploy list. A kickoff may only narrow the grant (`Grant: none`, or a `Stop:` line
 such as `until 18:00` or `3 units`), copied into the state file (`scope-guard.md`)
 and quoted in the ledger's Gate 2 row. The session-resume hook reads the block, so
 the grant survives a compaction.
 
 - **merge when green** — › The merge policy.
-- **push after merge** — behind the pre-push gates; with `Push deploys: yes`, the
-  push is the owner's Ops step, one owner key.
+- **push after merge** — with `Push deploys: yes`, one chat line asks first, with
+  the run's last asks, and the session pushes on the yes.
 - **recommendation on reversible cards** — a P or C card whose reversal is a revert
   or a forward fix takes its recommendation, logged `By: grant`, unless its kind
   asks (below).
@@ -504,14 +484,13 @@ the grant survives a compaction.
 `[M]` **What the grant never covers, at any step:** a production write, deploy or
 Ops step; credentials; production data that cannot be restored; spend past the
 estimate's upper bound; a durable public name or a store build; a specification
-contradiction that changes a deliverable; an edit to `GUARDS` (a guard, a gate, a
-reviewed block or the rules block). Each parks its unit, and the run goes on with
-the next ready unit.
+contradiction that changes a deliverable. Each parks its unit, and the run goes on
+with the next ready unit.
 
 `[M]` **What the grant merges and the owner reads at deploy — the never-auto product
 categories:** money, stored-data formats, dependency changes, shared contracts and
 schemas, and migrations (a migration runs at deploy, an Ops step). Every review the
-tier runs still runs, and the landing check passes first; the land commit's
+tier runs still runs; the land commit's
 `Never-auto:` trailer puts the unit on the deploy list (› The deploy list). Gate 1 of
 such a unit asks only when it carries an open P, C or `owner-fact` card; with none
 open it goes by the grant, and its plan is listed in the digest and on the deploy
@@ -554,15 +533,15 @@ writing; outside it, an unanswered question parks.
    standing grant), or of a kind the `ASK` line lists;
 2. a divergence from the approved plan that changes a deliverable or its `Demo:`
    (a divergence inside one deliverable's technique is T: decide, log, list it);
-3. a gate the grant does not cover — the table says ask, the kickoff narrowed it,
-   or the landing check said `NONE`;
-4. an Ops step, a push that deploys included — the runbook is approved once, for
-   the SHA and the rollback it names.
+3. a gate the grant does not cover — the table says ask, the kickoff narrowed it, or
+   `Owner merges:` names it;
+4. an Ops step — the runbook is approved once, for the SHA and the rollback it
+   names — and a push that deploys, one chat line.
 
 Each stop parks its unit (› Parking a unit) and the run goes on with what else is
 ready. **One owner window a day** carries the open cards, the digest and the
-owner-key merges in one message; an owner-key merge is one prompt (`runner.md` ›
-Shape); a deploying push runs last.
+deploying push's ask in one message (`runner.md` › Shape); on the yes the push runs
+last.
 
 `[M]` **Not a stop:** finishing a step, a full context (persist and keep working;
 auto-compaction is the reset, `context.md`), the second family being unavailable (degraded, recorded),
@@ -623,7 +602,7 @@ line in the ledger. Its rules:
 | Round fixed | Cold code | Critical code |
 |---|---|---|
 | P3 only | **no fix round** — `p3-batch` | **no fix round** — `p3-batch`; a batch not written by Opus gets the Opus `code-reviewer` |
-| P2 only | **`defer`** — no re-review of its own: the unit review reads it when one is still to come, its regression tests otherwise | rounds 1 and 2: the second family re-reviews; from round 3 **`defer`** — no ladder, the landing check re-reads what it changed (`RE-REVIEW`) |
+| P2 only | **`defer`** — no re-review of its own: the unit review reads it when one is still to come, its regression tests otherwise | rounds 1 and 2: the second family re-reviews; from round 3 **`defer`** — no ladder, its regression tests and the FULL verify prove it |
 | P1 or P0 | round 1: the second family re-reviews; later rounds: the regression tests prove it | the second family; **plus Opus** when the fix is larger than the gate's `FIX_LINES` (never at `production: none`) |
 | round 3 or later | `cut`: the open area goes behind a flag or out of the diff, the unit lands what is green, and the unfixed part becomes the next ready row | the same `cut` |
 | **written by the second family** | round 1 of a P1 or P0: an Opus `code-reviewer`; later rounds: the regression tests | an Opus `code-reviewer` instead of the second family's re-review (at `none` too: it is the cross-family reviewer) |
@@ -631,10 +610,8 @@ line in the ledger. Its rules:
 
 `[M]` **P2s go in one batch round,** the round that fixes the P1s or one of their
 own, and never open a re-review loop: a round that closed only P2s is `defer` on
-cold code, and on critical code from round 3 — the landing check
-(`review-gate.mjs --landing`) re-reads every critical path it changed beyond
-reviewed content, so nothing critical lands unread. A specialist whose trigger the
-fix hits still re-reads it.
+cold code, and on critical code from round 3. A specialist whose trigger the fix
+hits still re-reads it.
 > Origin, the v12 study: fix re-reviews found a defect in 5% of 281 runs, while fix
 > rounds averaged 1.8 a unit on task-runner installs and 3.1 on change-workflow
 > installs, up to 14.
@@ -660,8 +637,8 @@ dropped.
 `[M]` **A re-review reads the fix diff, by the reviewer whose finding was fixed** —
 never the whole lineup again over the whole unit. The specialist whose trigger the
 fix hits joins it. **A product unit gets 2 fix rounds,** then the cut, never asked,
-plus one landing-fix loop: a red landing check or FULL verify gets one fix and one
-re-run, and a second red cuts that part too.
+plus one landing-fix loop: a red FULL verify, at 8d or after the sync, gets one fix
+and one re-run, and a second red cuts that part too.
 **Rounds are counted from the ledger** (`--state`): a `--round` below the highest
 the state file records exits 2, so a ladder cannot restart at 1. The `8 fix rN` row
 is written when round N opens, so the live round equals the recorded one and passes;

@@ -17,9 +17,9 @@ const TEMPLATES = path.join(ROOT, 'skills', 'harness-bootstrap', 'templates');
 
 // The number of tests in each shipped suite. Adding or removing a test changes this on purpose.
 const SUITES = {
-  'command-guard': 26,
+  'command-guard': 23,
   'edit-guard': 14,
-  'harness-guard': 65,
+  'harness-guard': 28,
   'context-budget': 8,
   'session-resume': 20,
   'run-gates': 49,
@@ -38,7 +38,7 @@ const LAYOUT = [
   ['run-gates.sh', 'scripts/run-gates.sh'],
   ['scripts/run-counted.mjs', 'scripts/run-counted.mjs'],
   ['scripts/lib/run-counted-core.mjs', 'scripts/lib/run-counted-core.mjs'],
-  // what the guard's landing check runs (scripts/review-gate.mjs --landing) and every file it imports
+  // the review gate (scripts/review-gate.mjs, its --landing included) and every file it imports
   ...['review-gate.mjs', 'lib/review-gate-core.mjs', 'lib/bindings.mjs', 'lib/harness-host-core.mjs', 'lib/run-sources.mjs', 'lib/unit-cost-core.mjs', 'lib/unit-step-core.mjs'].map(f => [`scripts/${f}`, `scripts/${f}`]),
   ...Object.keys(SUITES).map(name => [`scripts/lib/${name}.test.mjs`, `scripts/lib/${name}.test.mjs`]),
 ];

@@ -2279,8 +2279,10 @@ export function planFiles({
   // DEC-85: a file the manifest lists with no block (a reviewed test or runner) is the project's, and read
   const records = new Set([...entries.filter((e) => e && typeof e.path === 'string' && (e.block !== undefined || e.kind === 'scaffold')).map((e) => safeRel(e.path)), ...SETTINGS_FILES, ...ownHooks.map((h) => h.path), regRel]);
   const record = (f) => records.has(f) || f.startsWith('.agents/harness/') || f.startsWith('docs/harness/') || f.endsWith('.state.md') || dead.blockedFiles.has(f);
+  // js.19: the apply writes a v14 stub at each .githooks/<hook>, so a kept file naming that path still finds a hook there
+  const stubAt = new Set(STUB_HOOKS.map((n) => `.githooks/${n}`));
   const named = deadMentions({
-    top, kept, dead: new Set([...provided, ...dead.deletedTests.map((d) => d.path)]), skip: record, listed, limit: moduleLimit,
+    top, kept, dead: new Set([...provided, ...dead.deletedTests.map((d) => d.path)].filter((p) => !stubAt.has(p))), skip: record, listed, limit: moduleLimit,
   });
   blocked.push(...named.blocks);
 

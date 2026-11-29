@@ -2,12 +2,10 @@
 /**
  *   repoOf(cwd)                      the repository top, or null
  *   guardValues(runtimeDir, top, env) the commit guard's values: its [B] defaults, rebound by .agents/harness.json
- *   boundScript(text, values, dir)   templates/harness-guard.sh with its five binding lines set
+ *   boundScript(text, values)        templates/harness-guard.sh with its four binding lines set
  *   runGuard({...})                  runs that script as the named hook -> {code, stderr, signal}
  *   ruleOf(stderr)                   the rule word and message of the guard's REFUSE line
- *   homeBlocked({home, host, env})   is this host barred from moving the mainline (G5)
  *   runLocal({...})                  <top>/.githooks/<name>.local, when it is an executable file
- *   currentBranch(cwd)               the branch HEAD names, '' when detached
  *   refuse(rule, message)            the stderr line of a refusal written in node
  *   isZero(sha)                      an all-zero object name
  *
@@ -22,6 +20,8 @@
  * the next commit on. HARNESS_STUB_MAINLINE is one name; one that is no branch name or starts with - is
  * ignored (no ref is read with it), and HEAD is next. When the file read names no mainline, MAINLINE is the
  * stub's baked name (a valid HARNESS_STUB_MAINLINE), else the template's.
+ * DEC-105: no hook checks a merge onto the mainline or the host it runs on (harness.json home is not read
+ * here); the git layer refuses only a rewind, a deletion and a force-push of the mainline.
  */
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -31,7 +31,6 @@ import { callerNodeEnv } from '../lib/spawn.mjs';
 
 const HARNESS_JSON = path.join('.agents', 'harness.json');
 const DEFAULT_NAMES = ['REGISTRY', 'ID_PATTERN', 'SCOPE', 'MAINLINE'];
-const BOUND_NAMES = [...DEFAULT_NAMES, 'RUNTIME_DIR'];
 const MAINLINE_NAME = /^[A-Za-z0-9._/-]+$/;
 const DEFAULT_RECORDS = /(^|\/)[^/]+\.(state\.md|steps\.jsonl)$/;
 const REFUSE_MARK = 'harness guard: REFUSE - ';
@@ -98,7 +97,7 @@ function stubMainline(env) {
 
 /**
  * The guard's values for the repository at top (null: none). -> {harness, source, text, values: {REGISTRY,
- * ID_PATTERN, SCOPE, MAINLINE}, records, home, project, loaded}. source is where harness.json was read:
+ * ID_PATTERN, SCOPE, MAINLINE}, records, project, loaded}. source is where harness.json was read:
  * 'mainline' (refs/heads/<env.HARNESS_STUB_MAINLINE>), 'head', 'worktree' (no commit holds it), or null (no
  * harness). Throws when MAINLINE is no branch name or a value holds a newline or NUL.
  */
@@ -146,7 +145,6 @@ export function guardValues(runtimeDir, top, env = {}) {
     text,
     values,
     records,
-    home: data ? str(data.home) : null,
     project: data ? str(data.project) : null,
     loaded,
   };
@@ -154,15 +152,13 @@ export function guardValues(runtimeDir, top, env = {}) {
 
 const shQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
-/** The guard text with REGISTRY, ID_PATTERN, SCOPE, MAINLINE and RUNTIME_DIR each set to NAME='<value>'. */
-export function boundScript(text, values, runtimeDir) {
-  if (/[\n\0]/.test(String(runtimeDir))) throw new Error('harness-guard RUNTIME_DIR: the runtime path holds a newline or NUL');
-  const all = { ...values, RUNTIME_DIR: runtimeDir };
+/** The guard text with REGISTRY, ID_PATTERN, SCOPE and MAINLINE each set to NAME='<value>'. */
+export function boundScript(text, values) {
   let out = text;
-  for (const name of BOUND_NAMES) {
+  for (const name of DEFAULT_NAMES) {
     const re = new RegExp(`^${name}=.*$`, 'gm');
     if ((out.match(re) || []).length !== 1) throw bindError(name);
-    const line = `${name}=${shQuote(all[name])}`;
+    const line = `${name}=${shQuote(values[name])}`;
     out = out.replace(re, () => line);
   }
   return out;
@@ -223,23 +219,7 @@ export function ruleOf(stderr) {
   if (reason.startsWith('mainline-rewind: ')) rule = 'mainline-rewind';
   else if (reason.startsWith('delete-mainline: ')) rule = 'delete-mainline';
   else if (reason.includes('outside the working tree')) rule = 'outside-worktree';
-  else if (reason.includes('landing check')) rule = 'landing-check';
   return { rule, reason };
-}
-
-let unnamedTold = false;
-
-/** True when this host may not move the mainline: harness.json names a home and this host is another (G5). */
-export function homeBlocked({ home, host, env = process.env }) {
-  if (env.HARNESS_LANDING === 'owner' || !home || home === host) return false;
-  if (!host) {
-    if (!unnamedTold) {
-      unnamedTold = true;
-      process.stderr.write(`harness: this host has no name in host.json, so the home-host check (home ${home}) is off: harness install --host <name>\n`);
-    }
-    return false;
-  }
-  return true;
 }
 
 /**
@@ -267,10 +247,4 @@ export function runLocal({ top, name, args = [], stdin = Buffer.alloc(0), env = 
     child.once('close', (code, signal) => resolve(signal || code === null ? 1 : code));
     child.stdin.end(stdin);
   });
-}
-
-/** The branch HEAD names, or '' when it is detached. */
-export function currentBranch(cwd) {
-  const out = gitOut(cwd, ['symbolic-ref', '--short', '-q', 'HEAD']);
-  return out === null ? '' : out.trim();
 }

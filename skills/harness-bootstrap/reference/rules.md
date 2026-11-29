@@ -191,14 +191,14 @@ decided by the grant unless `ASK` lists `taste`, and never a reason for Full.
 > Origin: a task raised its own gate for exactly this reason, by judgment. The
 > rule exists so it is not judgment next time.
 
-**Never-auto product code merges when green; the owner reads it at deploy, and the
-owner key is for `GUARDS` only.** Money, stored-data formats, dependencies, shared
-contracts and migrations run every review their tier names and the landing check,
-merge by the policy, and reach the owner on the deploy list (`gate-design.md` › The
-deploy list). A merge that needs the owner key is asked in chat first, and the
-session raises the dialog itself while the owner is there.
+**Never-auto product code merges when green; the owner reads it at deploy.** Money,
+stored-data formats, dependencies, shared contracts and migrations run every review
+their tier names, merge by the policy, and reach the owner on the deploy list
+(`gate-design.md` › The deploy list). A diff to `GUARDS` merges when green too.
 > Origin, the v12 study (5 installs, 54 h): about 60 owner-key dialogs froze
 > controllers for about 1,800 minutes; about 1 in 6 protected a harness file.
+> Origin, js.19 (owner, 2026-11-28, DEC-105): the landing check and the owner key
+> refused or parked merges that the flow (sync, FULL, fix) already made safe.
 
 **Decide the reversible; ask a card at most twice.** Copy within the glossary, UI
 inside the design system, ordering, internal names, demo data, a merged branch's

@@ -142,6 +142,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.deepStrictEqual(W.hostsOf(two, 'mac'), ['mac', 'server-a', 'server-b']);
     assert.deepStrictEqual(W.hostsOf(two.repos, 'server-a'), ['server-a', 'mac', 'server-b']);
     assert.deepStrictEqual(W.hostsOf(one, 'mac'), ['mac'], 'a schema-1 repo is this host');
+    // js.19: a schema 2 home an upgrade left null is this host's; peers add hosts repos.json never names
+    const nulled = W.readRepos(JSON.stringify({ schema: 2, repos: [{ path: '/work/shop', project: 'shop', home: null }] }));
+    assert.deepStrictEqual(nulled.repos, [{ path: '/work/shop', project: 'shop', home: null }]);
+    assert.deepStrictEqual(W.hostsOf(nulled, 'mac'), ['mac']);
+    assert.deepStrictEqual(W.hostsOf(nulled, 'mac', { 'server-b': 'agent@server-b', 'server-a': 'server-a', mac: 'x' }), ['mac', 'server-a', 'server-b']);
+    assert.deepStrictEqual(W.hostsOf(two, 'mac', { 'server-c': 'root@server-c', 'Bad Name': 'x' }), ['mac', 'server-a', 'server-b', 'server-c']);
   });
 
   await test('weekSlot: a local Monday is mon, a Wednesday mid; the week id is isoWeek', async () => {
@@ -200,6 +206,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.strictEqual(calls[0].opts.timeoutMs, 120_000);
     assert.strictEqual(r.error, null);
     assert.deepStrictEqual(r.notes, [n1, n2]);
+
+    // a peers target (user@host) is what ssh dials; the notes still belong to the host name; an option is never a target
+    const r2 = await W.remoteNotes('server-a', { exec: ok, days: 7, target: 'agent@server-a' });
+    assert.strictEqual(calls[1].args[4], 'agent@server-a');
+    assert.strictEqual(r2.error, null);
+    await W.remoteNotes('server-a', { exec: ok, days: 7, target: '-oProxyCommand=x' });
+    assert.strictEqual(calls[2].args[4], 'server-a');
 
     const refused = async () => ({ status: 255, stdout: '', stderr: '\nssh: connect to host server-a port 22: Connection refused\nmore\n', timedOut: false });
     assert.deepStrictEqual(await W.remoteNotes('server-a', { exec: refused }), { notes: [], error: 'server-a: ssh: connect to host server-a port 22: Connection refused' });
@@ -490,6 +503,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const d = await W.runWeek({ harnessHome: empty, now: MONDAY, exec: recorder().exec, claude: '/fake/bin/claude', dryRun: true });
     assert.ok(d.lines.includes('synthesis skipped: no host analysis') && !d.lines.some((l) => l.startsWith('FAIL ')), d.lines.join('\n'));
     assert.deepStrictEqual(fs.readdirSync(empty), [], 'a dry run takes no lock');
+  });
+
+  await test('runWeek (js.19): host.json peers are read when repos.json lists only this host, each at its ssh target; a null home is this host', async () => {
+    const home = tmp('review-week-peers-');
+    fs.writeFileSync(path.join(home, 'host.json'), JSON.stringify({ schema: 1, host: 'mac', models: {}, peers: { 'server-a': 'agent@server-a', 'server-b': 'root@server-b' } }));
+    fs.writeFileSync(path.join(home, 'repos.json'), JSON.stringify({ schema: 2, repos: [{ path: '/work/shop', project: 'shop', home: null }] }));
+    writeNoteFile(home, note('shop', 'mac', nov(22), { 'product.landed': 1 }));
+    const rec = recorder({ remote: { 'agent@server-a': remoteLedger, 'root@server-b': [] } });
+    const r = await W.runWeek({ harnessHome: home, now: MONDAY, exec: rec.exec, claude: '/fake/bin/claude', dryRun: true });
+    assert.deepStrictEqual(rec.calls.filter((c) => c.cmd === 'ssh').map((c) => c.args[4]), ['agent@server-a', 'root@server-b']);
+    assert.ok(r.lines.includes(`read ${remoteLedger.length} notes from server-a (ssh)`), r.lines.join('\n'));
+    assert.ok(!r.lines.some((l) => l.startsWith('repos.json unreadable')), r.lines.join('\n'));
   });
 
   await test('runWeek without claude: the week file is the digest with the skip line', async () => {

@@ -68,7 +68,7 @@ async function main() {
 
   await test('every rule has a cite with cmd, date, source, where and expect, and check() answers it as recorded', () => {
     const cites = JSON.parse(fs.readFileSync(CITES, 'utf8'));
-    assert.ok(Array.isArray(guard.RULES) && guard.RULES.length === 8, String(guard.RULES));
+    assert.ok(Array.isArray(guard.RULES) && guard.RULES.length === 6, String(guard.RULES));
     for (const name of guard.RULES) {
       const c = cites[name];
       assert.ok(c && typeof c === 'object', `no cite for ${name}`);

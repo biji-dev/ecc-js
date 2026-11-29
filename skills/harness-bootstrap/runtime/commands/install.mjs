@@ -1,11 +1,13 @@
 // harness install (harness v14, slice S2). [M] mechanism (ships as-is).
 /**
- *   harness install [--host <name>] [--hosts <list>] [--from <skillDir>] [--dry-run]
+ *   harness install [--host <name>] [--hosts <list>] [--peers <name>=<ssh target>,...] [--from <skillDir>] [--dry-run]
  *
  * installs the skill copy at --from (default this runtime's root) as a runtime version under
  * $HARNESS_HOME and points `current` at it (runtime/install/index.mjs install()). Prints install()'s
  * lines, one per line on stdout, ending `INSTALLED <v> current`, and resolves to its code.
- * --hosts is a comma list of claude, codex, zcode (default: the hosts whose config dir exists).
+ * --hosts is a comma list of claude, codex, zcode (default: the hosts whose config dir exists). --peers names
+ * the other hosts the weekly review reads over ssh, each with its ssh target (user@host or an ssh alias); they
+ * are added to host.json's peers.
  * exit: 0 installed; 1 a step failed (`INSTALL FAIL <step> <why>`); 2 usage.
  */
 import { spawnSync } from 'node:child_process';
@@ -14,10 +16,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseCommandArgs, parseHosts, usageExit } from '../install/args.mjs';
 import { OWN_AGENTS } from '../install/copy.mjs';
+import { parsePeers } from '../install/hostfile.mjs';
 import { install } from '../install/index.mjs';
 
-const USAGE = 'usage: harness install [--host <name>] [--hosts claude,codex,zcode] [--from <skillDir>] [--dry-run]';
-const FLAGS = { host: 'string', hosts: 'string', from: 'string', 'dry-run': 'boolean' };
+const USAGE = 'usage: harness install [--host <name>] [--hosts claude,codex,zcode] [--peers <name>=<ssh target>,...] [--from <skillDir>] [--dry-run]';
+const FLAGS = { host: 'string', hosts: 'string', peers: 'string', from: 'string', 'dry-run': 'boolean' };
 
 /** <skillDir>/../../agents when it holds the own agents, else null. */
 function agentsDirOf(skillDir) {
@@ -58,6 +61,8 @@ export async function run(argv, ctx) {
   const { values } = parsed;
   const hosts = parseHosts(values.hosts);
   if (hosts.error) return usageExit('install', USAGE, { error: hosts.error });
+  const peers = parsePeers(values.peers);
+  if (peers.error) return usageExit('install', USAGE, { error: peers.error });
   const home = process.env.HOME || os.homedir();
   const skillDir = values.from ? path.resolve(values.from) : ctx.runtimeDir;
   const res = await install({
@@ -66,6 +71,7 @@ export async function run(argv, ctx) {
     skillDir,
     agentsDir: agentsDirOf(skillDir),
     hostFlag: values.host,
+    peers: peers.peers,
     pluginVersion: pluginVersionOf(skillDir),
     sha: shaOf(skillDir),
     from: skillDir,

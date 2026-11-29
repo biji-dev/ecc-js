@@ -147,7 +147,7 @@ const localDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.ge
         for (const m of fs.readFileSync(path.join(RUNTIME, dir, f), 'utf8').matchAll(NAME)) logged.add(m.slice(1).find(Boolean));
       }
     }
-    for (const n of ['home-host', 'precommit', 'scope', 'landing-check', 'outside-worktree', 'mainline-rewind', 'delete-mainline', 'push-mainline', 'force-push-mainline', 'protected-path', 'guard-error']) {
+    for (const n of ['precommit', 'scope', 'outside-worktree', 'mainline-rewind', 'delete-mainline', 'force-push-mainline', 'protected-path', 'guard-error']) {
       assert.ok(logged.has(n), `the source scan finds ${n}`);
     }
     const commandGuard = await import(pathToFileURL(path.join(ROOT, 'skills', 'harness-bootstrap', 'templates', 'command-guard.mjs')).href);

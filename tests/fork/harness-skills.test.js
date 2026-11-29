@@ -761,16 +761,17 @@ test("upgrade.md has a version row 14 for 2.2.3-js.18, and both skills, the mani
   assert.ok(flat.includes('a v13 install the v14 row, a v12 install the v13 and v14 rows, a v11 install the v12 to v14 rows, a v3 install the v4 to v14 rows, a v2 install the v3 row as well'), 'Skipping versions does not route a v13, v12, v11 or v3 install to v14');
 });
 
-test('v11: the owner key asks on Claude Code, a claim hears only what blocks it, and FULL is the session\'s, its known reds no fix round', () => {
+test('js.19: a remote change is the one ask, and no merge needs the owner; v11: a claim hears only what blocks it, and FULL is the session\'s, its known reds no fix round', () => {
   const guard = squashed('reference/commit-guard.md');
   for (const part of [
-    '`[M]` **The owner key.**',
-    '**Ask in chat first, then raise the dialog while the owner is there:**',
-    "3. On the owner's yes it runs `HARNESS_LANDING=owner git merge --no-ff <branch>` itself, alone, as one line, one merge at a time. The command guard turns the line into a permission prompt (`ask`) that shows the landing verdict, so each dialog appears while the owner is looking, and the owner approves with one key.",
-    'It never prints a command for the owner to type.',
-    "and on Codex, ZCode and Kimi, there is no dialog: the guard refuses both, and the owner's yes is the owner typing `! <the command>`, the one line the session then gives.",
+    '`[M]` **The command guard asks once.** A remote URL change (`remote-change`) is the one built-in hit that asks',
+    "and on Codex, ZCode and Kimi, there is no dialog: the guard refuses it, and the owner's yes is the owner typing `! <the command>`, the one line the session then gives.",
+    'It never prints any other command for the owner to type.',
+    '`[M]` **The mainline refusal.**',
+    '**The flow is the guard:** no hook checks what lands',
   ]) assert.ok(guard.includes(part), `commit-guard.md lacks: ${part}`);
-  assert.ok(squashed('reference/harness-targets.md').includes('it refuses, ending `` The owner runs it: `! <the command>` ``'), "harness-targets.md does not give the owner key's refusal");
+  assert.ok(!/HARNESS_LANDING|landing-override|host-override|push-deploys/.test(guard), 'commit-guard.md still describes the owner key or a removed rule');
+  assert.ok(squashed('reference/harness-targets.md').includes('it refuses, ending `` The owner runs it: `! <the command>` ``'), "harness-targets.md does not give the ask's refusal");
   const runner = squashed('reference/runner.md');
   for (const part of [
     'prints only what blocks the claim: `DUE preflight`, `WAIT` and `BUDGET`.',
@@ -791,7 +792,7 @@ test('v12: P2-only fix rounds defer, Small carries the claim checklist, Opus rea
   const lineup = squashed('reference/gate-design.md');
   for (const part of [
     '| P2 only | **`defer`** — no re-review of its own',
-    'from round 3 **`defer`** — no ladder, the landing check re-reads what it changed (`RE-REVIEW`)',
+    'from round 3 **`defer`** — no ladder, its regression tests and the FULL verify prove it',
     '`[M]` **P2s go in one batch round,**',
     'A Small unit the second family wrote gets the Opus `code-reviewer` instead',
     'cold code and an Opus one on critical code, the one place a Sonnet reviewer runs;',
@@ -816,7 +817,7 @@ test('v12: P2-only fix rounds defer, Small carries the claim checklist, Opus rea
   const up = squashed('reference/upgrade.md');
   for (const part of [
     '### Upgrading to v12',
-    "so the landing check says `NONE` and the merge is the owner's, asked in chat first and run by the session on the yes: one owner key on Claude Code (`commit-guard.md` › The owner key).",
+    'Every v12 row is a replace, a keep or a clean merge, so there is no owner card. It lands with the v14 migration (› Upgrading to v14).',
     '**New binding:** `MAINLINE` in `run-gates.sh`',
   ]) assert.ok(up.includes(part), `upgrade.md lacks: ${part}`);
   const delegate = fs.readFileSync(path.join(DELEGATE, 'SKILL.md'), 'utf8').replace(/\s+/g, ' ');

@@ -124,7 +124,8 @@ export function repoConfig(top, warnings = new Set()) {
 
 /**
  * readyRows of `harness due --json` run in `top` with this runtime: an integer >= 0, or null when the
- * command is a stub (exit 3), fails, times out or prints no readyRows.
+ * command is a stub (exit 3), fails, times out or prints no readyRows. `harness due` prints readyRows as
+ * `{ ready, ids }` (readyProductRows); a bare integer is read too.
  */
 export function readyRowsOf(runtimeDir, top) {
   const r = spawnSync(process.execPath, [path.join(runtimeDir, 'runtime', 'harness.mjs'), 'due', '--json'], {
@@ -132,7 +133,8 @@ export function readyRowsOf(runtimeDir, top) {
   });
   if (r.error || r.status !== 0) return null;
   try {
-    const v = JSON.parse(r.stdout)?.readyRows;
+    const raw = JSON.parse(r.stdout)?.readyRows;
+    const v = raw !== null && typeof raw === 'object' ? raw.ready : raw;
     return Number.isInteger(v) && v >= 0 ? v : null;
   } catch {
     return null;

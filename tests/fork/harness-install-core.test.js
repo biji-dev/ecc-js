@@ -635,6 +635,24 @@ test('linkOnPath: created, ok on repeat, an old shim link replaced, kept-foreign
   assert.strictEqual(shim.onPath(home, ''), false);
 });
 
+test('hostfile (js.19): parsePeers and the peers check; writeHost replaces peers only when given', () => {
+  assert.deepStrictEqual(hostfile.parsePeers('server-a=agent@server-a, server-b=server-b'), { peers: { 'server-a': 'agent@server-a', 'server-b': 'server-b' } });
+  assert.deepStrictEqual(hostfile.parsePeers(undefined), { peers: {} });
+  for (const bad of ['server-a', '=x', 'Server=x', 'server-a=-oProxyCommand=x', 'server-a=a b', 'server-a=a@b@c']) {
+    assert.ok(hostfile.parsePeers(bad).error, bad);
+  }
+  const base = { schema: 1, host: 'mac', models: {} };
+  assert.deepStrictEqual(hostfile.validateHost({ ...base, peers: { 'server-a': 'agent@server-a' } }), []);
+  assert.deepStrictEqual(hostfile.validateHost({ ...base, peers: [] }), ['peers must be an object']);
+  assert.strictEqual(hostfile.validateHost({ ...base, peers: { 'server-a': '-x' } }).length, 1);
+  const hh = tmp('install-core-peers-');
+  hostfile.writeHost(hh, { host: 'mac', models: {}, peers: { 'server-a': 'agent@server-a' } });
+  hostfile.writeHost(hh, { host: 'mac', models: {} });
+  assert.deepStrictEqual(hostfile.readHost(hh).peers, { 'server-a': 'agent@server-a' });
+  hostfile.writeHost(hh, { host: 'mac', models: {}, peers: {} });
+  assert.deepStrictEqual(hostfile.readHost(hh).peers, {});
+});
+
 test('hostfile: names, resolveHost, writeHost keeps unknown keys, defaultModels, invalid JSON', () => {
   for (const ok of ['mac', 'server', 'a', 'build-2', 'a'.repeat(32)]) assert.ok(hostfile.HOST_NAME.test(ok), ok);
   for (const bad of ['Mac', '1host', 'a'.repeat(33), '', 'my_host', '-x']) {
@@ -788,6 +806,24 @@ test('registerRepo (DEC-36): ADD writes only with write; then OK by realpath; ot
   assert.ok(bad.why.startsWith(`${file}: invalid JSON`), bad.why);
 });
 
+test('registerRepo (js.19): an entry an upgrade left with no home gets this one (SET), written only with write; others kept', () => {
+  const hh = path.join(tmp('install-core-register-set-'), 'harness');
+  const top = path.join(tmp('install-core-register-set-repo-'), 'shop');
+  fs.mkdirSync(top);
+  fs.mkdirSync(hh, { recursive: true });
+  const file = path.join(hh, 'repos.json');
+  const other = { path: '/srv/ledger', project: 'ledger', home: null };
+  fs.writeFileSync(file, `${JSON.stringify({ schema: 2, repos: [{ path: top, project: 'shop', home: null, mode: 'plan' }, other] }, null, 2)}\n`);
+  const reg = { harnessHome: hh, top, project: 'shop', home: 'host-a', host: 'host-a' };
+  const before = fs.readFileSync(file, 'utf8');
+  const want = { status: 'SET', entry: { path: top, project: 'shop', home: 'host-a', mode: 'plan' } };
+  assert.deepStrictEqual(registry.registerRepo(reg), want);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'a plan wrote repos.json');
+  assert.deepStrictEqual(registry.registerRepo({ ...reg, write: true }), want);
+  assert.deepStrictEqual(registry.readRegistry(hh).repos, [want.entry, other]);
+  assert.deepStrictEqual(registry.registerRepo({ ...reg, write: true }), { status: 'OK' });
+});
+
 // A writer that registers one repository; with `hold` it stops inside its repos.json write until <dir>/release exists.
 const RACE_WRITER = `import fs from 'node:fs';
 const [url, hh, top, project, dir, hold] = process.argv.slice(2);
@@ -856,6 +892,8 @@ test('registerRepo, upgradeRegistry (F-20): a lock held past the wait is a FAIL 
   const old = new Date(Date.now() - 10 * 60 * 1000);
   fs.utimesSync(lock, old, old);
   assert.deepStrictEqual(registry.upgradeRegistry({ harnessHome: hh, host: 'host-a', now: T1, lockWaitMs: 50 }).changed, true);
+  // the upgrade found no harness.json, so no home: registering fills it (js.19), then OK
+  assert.strictEqual(registry.registerRepo({ ...reg, write: true }).status, 'SET');
   assert.strictEqual(registry.registerRepo({ ...reg, write: true }).status, 'OK');
   assert.ok(!fs.existsSync(lock), 'the lock was left behind');
 });

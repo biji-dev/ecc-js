@@ -269,10 +269,11 @@ function checkCodexAgents(home, harnessHome) {
 // 8. codex-hook-trust. Codex 0.169 keeps a per-hook review status (new, trusted, modified since last
 // trusted) and its trusted hashes in its own state; neither the key of a hook nor what the hash covers is
 // documented, so doctor cannot tell from files whether <home>/.codex/hooks.json at its current content is
-// trusted. It reads nothing of Codex's trust state and says so, with the one approval step.
+// trusted. It reads nothing of Codex's trust state and says so in an OK line with the one approval step
+// (js.19: a WARN on every run, trusted or not, taught nothing).
 function checkCodexTrust(home) {
   const file = codexHooksPath(home);
-  return [warn('codex-hook-trust', `unknown: doctor cannot read whether ${file} is trusted; ${CODEX_TRUST_STEP}`)];
+  return [`${ok('codex-hook-trust')} not checked: Codex keeps the trust of ${file} in its own state; if a Codex session shows "Hooks need review", ${CODEX_TRUST_STEP}`];
 }
 
 // 9. hook-noop
@@ -309,21 +310,41 @@ function runHookOnce(shim, cwd, timeoutMs = 5000) {
   });
 }
 
+/**
+ * The hook-noop line for a median over the budget or not (js.19): over HOOK_NOOP_FAIL_MS on a host whose
+ * 1-minute load is above its cpu count is a WARN that names the load, since a busy server at nice 19 is
+ * slow for every process, not for the hook alone.
+ */
+export function noopVerdict({ median, load = os.loadavg()[0], cpus = os.cpus().length || 1 }) {
+  const m = `median ${median.toFixed(1)} ms`;
+  if (median > HOOK_NOOP_FAIL_MS) {
+    if (load > cpus) return warn('hook-noop', `${m}, over ${HOOK_NOOP_FAIL_MS} ms on a busy host (load ${load.toFixed(1)} on ${cpus} cpus)`);
+    return fail('hook-noop', `${m}, over ${HOOK_NOOP_FAIL_MS} ms`);
+  }
+  if (median > HOOK_NOOP_WARN_MS) return warn('hook-noop', `${m}, over ${HOOK_NOOP_WARN_MS} ms`);
+  return `${ok('hook-noop')} ${m}`;
+}
+
 async function checkHookNoop(shim) {
   try { fs.accessSync(shim, fs.constants.X_OK); } catch { return [fail('hook-noop', `no executable shim at ${shim}`)]; }
   const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'harness-doctor-probe-'));
   try {
     const above = harnessJsonAbove(dir);
     if (above) return [warn('hook-noop', `skipped: ${above} lies above the temp dir ${dir}`)];
-    const runs = [];
-    for (let i = 0; i < HOOK_NOOP_RUNS; i += 1) runs.push(await runHookOnce(shim, dir));
-    const bad = runs.find(r => r.code !== 0);
-    const median = runs.map(r => r.ms).sort((a, b) => a - b)[Math.floor(HOOK_NOOP_RUNS / 2)];
-    const m = `median ${median.toFixed(1)} ms`;
-    if (bad) return [fail('hook-noop', `exit ${bad.code}${bad.error ? ` (${bad.error})` : ''}; ${m}`)];
-    if (median > HOOK_NOOP_FAIL_MS) return [fail('hook-noop', `${m}, over ${HOOK_NOOP_FAIL_MS} ms`)];
-    if (median > HOOK_NOOP_WARN_MS) return [warn('hook-noop', `${m}, over ${HOOK_NOOP_WARN_MS} ms`)];
-    return [`${ok('hook-noop')} ${m}`];
+    const probe = async () => {
+      const runs = [];
+      for (let i = 0; i < HOOK_NOOP_RUNS; i += 1) runs.push(await runHookOnce(shim, dir));
+      return { bad: runs.find(r => r.code !== 0), median: runs.map(r => r.ms).sort((a, b) => a - b)[Math.floor(HOOK_NOOP_RUNS / 2)] };
+    };
+    let { bad, median } = await probe();
+    if (bad) return [fail('hook-noop', `exit ${bad.code}${bad.error ? ` (${bad.error})` : ''}; median ${median.toFixed(1)} ms`)];
+    // over the budget: one more round before a verdict, the faster round counts (a burst of load passes)
+    if (median > HOOK_NOOP_FAIL_MS) {
+      const again = await probe();
+      if (again.bad) return [fail('hook-noop', `exit ${again.bad.code}${again.bad.error ? ` (${again.bad.error})` : ''}; median ${again.median.toFixed(1)} ms`)];
+      median = Math.min(median, again.median);
+    }
+    return [noopVerdict({ median })];
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

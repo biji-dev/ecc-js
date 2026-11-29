@@ -123,7 +123,7 @@ async function main() {
     assert.strictEqual(r.status, 0, r.err);
     const out = JSON.parse(r.out);
     assert.strictEqual(out.hookSpecificOutput.permissionDecision, 'ask');
-    assert.match(out.hookSpecificOutput.permissionDecisionReason, /^Owner key: /);
+    assert.match(out.hookSpecificOutput.permissionDecisionReason, /^Owner: /);
     const lines = await logLines(home);
     assert.deepStrictEqual(lines.map((l) => [l.decision, l.rule]), [['ask', 'remote-change']]);
   });
@@ -212,12 +212,11 @@ async function main() {
   const WANT = {
     g1: 'no-verify', g2: 'no-verify', g5: 'no-verify', p4: 'no-verify', p5: 'no-verify',
     g3: 'hooks-path-override', g4: 'hooks-path-override', q2: 'hooks-path-override',
-    o1: 'landing-override', o2: 'owner landing-override', o3: 'host-override', f1: 'full-verify-executor',
-    b1: 'unbounded-wait', b2: 'unbounded-wait', d2: 'owner remote-change',
+    f1: 'full-verify-executor', b1: 'unbounded-wait', b2: 'unbounded-wait', d2: 'owner remote-change',
   };
   const answer = (h) => (h ? `${h.owner ? 'owner ' : ''}${h.rule}` : null);
 
-  await test('the matrix: 44 commands, each the rule the command guard alone gives (null where the git hooks or the sandbox decide)', () => {
+  await test('the matrix: 44 commands, each the rule the command guard alone gives (null where the git hooks decide or nothing guards: o1-o3 since DEC-105, credential reads since DEC-103)', () => {
     assert.strictEqual(Object.keys(M).length, 44);
     const got = Object.fromEntries(Object.keys(M).map((id) => [id, answer(at(M[id], OPTS[id]))]));
     const want = Object.fromEntries(Object.keys(M).map((id) => [id, WANT[id] ?? null]));

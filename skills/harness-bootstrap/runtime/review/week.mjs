@@ -132,7 +132,8 @@ async function call(exec, cmd, args, opts) {
 
 /**
  * The repos.json text -> { schema, repos: [{ path, project, home }] }. Schema 1 entries are all on this
- * host (home null); schema 2 entries name their host in `home`. Anything else throws.
+ * host (home null); schema 2 entries name their host in `home`, or null when an upgrade found none (this
+ * host's, as hostsOf reads it). Anything else throws.
  */
 export function readRepos(text) {
   let r;
@@ -149,6 +150,7 @@ export function readRepos(text) {
     if (typeof x.path !== 'string' || x.path === '') throw new Error(`repos[${i}] has no path`);
     if (typeof x.project !== 'string' || !PROJECT_NAME.test(x.project)) throw new Error(`repos[${i}] has no project`);
     if (r.schema === 1) return { path: x.path, project: x.project, home: null };
+    if (x.home === null) return { path: x.path, project: x.project, home: null };
     if (typeof x.home !== 'string' || !HOST_NAME.test(x.home)) throw new Error(`repos[${i}] has no home`);
     return { path: x.path, project: x.project, home: x.home };
   });
@@ -161,24 +163,32 @@ export function weekSlot(now) {
   return { week: isoWeek(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())), slot: d.getDay() === 1 ? 'mon' : 'mid' };
 }
 
-/** The distinct hosts of `repos` (a list, or readRepos' result), this host first, the others by name. */
-export function hostsOf(repos, thisHost) {
+/**
+ * The distinct hosts of `repos` (a list, or readRepos' result) and of `peers` (host.json's peers, whose
+ * names count even when this host's repos.json lists none of theirs), this host first, the others by name.
+ */
+export function hostsOf(repos, thisHost, peers = {}) {
   const list = Array.isArray(repos) ? repos : Array.isArray(repos?.repos) ? repos.repos : [];
   const others = new Set();
   for (const r of list) {
     const home = isObj(r) && typeof r.home === 'string' && r.home !== '' ? r.home : thisHost;
     if (home !== thisHost) others.add(home);
   }
+  for (const name of Object.keys(isObj(peers) ? peers : {})) if (HOST_NAME.test(name) && name !== thisHost) others.add(name);
   return [thisHost, ...[...others].sort()];
 }
 
 // ---------------------------------------------------------------- the remote notes
 
-/** Another host's notes over ssh, through its own export; never throws. */
-export async function remoteNotes(host, { exec, days = 7, timeoutMs = SSH_TIMEOUT_MS } = {}) {
+// an ssh target host.json's peers may name: a name or user@name, never an option
+const SSH_TARGET = /^[A-Za-z0-9_][A-Za-z0-9._-]*(@[A-Za-z0-9_][A-Za-z0-9._-]*)?$/;
+
+/** Another host's notes over ssh (to `target`, host.json's peers entry, else the host name), through its own export; never throws. */
+export async function remoteNotes(host, { exec, days = 7, timeoutMs = SSH_TIMEOUT_MS, target } = {}) {
   const n = Math.max(1, Math.floor(Number(days)) || 7);
   if (!HOST_NAME.test(String(host))) return { notes: [], error: `${ascii(host)}: not a host name` };
-  const args = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host, `"$HOME/.agents/harness/bin/harness" review export --days ${n} --json`];
+  const to = typeof target === 'string' && SSH_TARGET.test(target) ? target : host;
+  const args = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', to, `"$HOME/.agents/harness/bin/harness" review export --days ${n} --json`];
   const r = await call(exec, 'ssh', args, { timeoutMs });
   if (r.timedOut) return { notes: [], error: `${host}: timeout` };
   if (r.status !== 0) return { notes: [], error: `${host}: ${firstLine(r.stderr) || `exit ${r.status}`}` };
@@ -566,13 +576,28 @@ export function takeLock(workDir) {
   return { ok: false, lock, pid: lockPid(lock) ?? null };
 }
 
-function readHostJson(harnessHome) {
+function readHostFile(harnessHome) {
   try {
     const h = JSON.parse(fs.readFileSync(path.join(harnessHome, 'host.json'), 'utf8'));
-    return isObj(h) && typeof h.host === 'string' && HOST_NAME.test(h.host) ? h.host : null;
+    return isObj(h) ? h : null;
   } catch {
     return null;
   }
+}
+
+function readHostJson(harnessHome) {
+  const h = readHostFile(harnessHome);
+  return h && typeof h.host === 'string' && HOST_NAME.test(h.host) ? h.host : null;
+}
+
+/** host.json's peers: { name: ssh target }, only the well-formed entries; {} when none. */
+function readPeers(harnessHome) {
+  const p = readHostFile(harnessHome)?.peers;
+  const out = {};
+  for (const [name, target] of Object.entries(isObj(p) ? p : {})) {
+    if (HOST_NAME.test(name) && typeof target === 'string' && SSH_TARGET.test(target)) out[name] = target;
+  }
+  return out;
 }
 
 /** The newest week file before (week, slot), or null. Monday's comes before the mid-week one. */
@@ -621,12 +646,15 @@ const isDirectory = (p) => {
   }
 };
 
-/** The hosts to read, this host first, from repos.json; a missing or bad file is a line and an error. */
-function readHosts(harnessHome, me, lines, errors) {
+/**
+ * The hosts to read, this host first, from repos.json and host.json's peers; a missing or bad repos.json is
+ * a line and an error, and the peers are still read.
+ */
+function readHosts(harnessHome, me, lines, errors, peers = {}) {
   const fail = (line) => {
     lines.push(line);
     errors.push(line);
-    return [me];
+    return hostsOf([], me, peers);
   };
   let text;
   try {
@@ -635,14 +663,14 @@ function readHosts(harnessHome, me, lines, errors) {
     return fail(err.code === 'ENOENT' ? 'repos.json missing: only this host\'s notes are read' : `repos.json unreadable: ${err.code ?? err.message}`);
   }
   try {
-    return hostsOf(readRepos(text), me);
+    return hostsOf(readRepos(text), me, peers);
   } catch (err) {
     return fail(`repos.json unreadable: ${err.message}`);
   }
 }
 
 /** Every host's notes: this host's from disk, the others' over ssh. A Map host -> notes. */
-async function gatherNotes({ harnessHome, now, me, hosts, exec, days, lines, errors }) {
+async function gatherNotes({ harnessHome, now, me, hosts, peers = {}, exec, days, lines, errors }) {
   const byHost = new Map();
   const beforeDate = shiftDate(localDate(now), 1);
   const local = [];
@@ -650,7 +678,7 @@ async function gatherNotes({ harnessHome, now, me, hosts, exec, days, lines, err
   byHost.set(me, local);
   lines.push(`read ${local.length} notes from ${me} (local)`);
   for (const host of hosts.slice(1)) {
-    const r = await remoteNotes(host, { exec, days });
+    const r = await remoteNotes(host, { exec, days, target: peers[host] });
     byHost.set(host, r.notes);
     if (r.error) {
       lines.push(`notes from ${r.error}`);
@@ -778,8 +806,9 @@ export async function runWeek({ harnessHome, now = Date.now(), thisHost, exec = 
 
 async function weekRun({ harnessHome, now, me, exec, claude, dryRun, days: n, week, slot, weeklyDir, workDir, lines }) {
   const errors = [];
-  const hosts = readHosts(harnessHome, me, lines, errors);
-  const byHost = await gatherNotes({ harnessHome, now, me, hosts, exec, days: n, lines, errors });
+  const peers = readPeers(harnessHome);
+  const hosts = readHosts(harnessHome, me, lines, errors, peers);
+  const byHost = await gatherNotes({ harnessHome, now, me, hosts, peers, exec, days: n, lines, errors });
   const all = hosts.flatMap((h) => byHost.get(h) ?? []);
   const digest = weekDigest(all, { week, slot, hosts, errors });
 

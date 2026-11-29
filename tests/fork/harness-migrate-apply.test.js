@@ -940,7 +940,7 @@ test('apply (A1): a hook in .git/hooks migrate cannot carry blocks by name, with
   }
 });
 
-test('apply (A1): the .githooks shape, guard copies plus an own pre-push: one CARRY, a feature push runs it, a mainline push is refused first', async () => {
+test('apply (A1): the .githooks shape, guard copies plus an own pre-push: one CARRY, and a feature push and a mainline push (DEC-105) each run it', async () => {
   const { applyMigration } = await load('apply.mjs');
   const mark = tmpDir('gh-mark');
   const marker = path.join(mark, 'ran.log');
@@ -964,16 +964,16 @@ test('apply (A1): the .githooks shape, guard copies plus an own pre-push: one CA
   const push = gitRun(top, ['push', '-q', bare, 'feature'], hh);
   assert.strictEqual(push.status, 0, `${push.stdout}${push.stderr}`);
   assert.strictEqual(readOr(marker), lines(`own-pre-push [${bare}] [${bare}]`, `refs/heads/feature ${sha} refs/heads/feature ${ZERO}`));
-  // the mainline: the harness refuses it before the own hook runs
+  // the mainline (DEC-105): the harness lets a push of main go, and the own hook runs for it as for any push
   fs.rmSync(marker, { force: true });
+  const mainSha = git(top, ['rev-parse', 'main']).trim();
   const main = gitRun(top, ['push', '-q', bare, 'main'], hh);
-  assert.notStrictEqual(main.status, 0, `${main.stdout}${main.stderr}`);
-  assert.match(main.stderr, /harness/, main.stderr);
-  assert.strictEqual(readOr(marker), '', 'the own pre-push did not run');
-  assert.strictEqual(spawnSync('git', ['-C', bare, 'rev-parse', '--verify', '-q', 'refs/heads/main']).status, 1, 'main never reached the remote');
+  assert.strictEqual(main.status, 0, `${main.stdout}${main.stderr}`);
+  assert.strictEqual(readOr(marker), lines(`own-pre-push [${bare}] [${bare}]`, `refs/heads/main ${mainSha} refs/heads/main ${ZERO}`));
+  assert.strictEqual(spawnSync('git', ['-C', bare, 'rev-parse', '--verify', '-q', 'refs/heads/main'], { encoding: 'utf8' }).stdout.trim(), mainSha, 'main reached the remote');
 });
 
-test('apply (A1, DEC-39 c): the husky shape keeps .husky/_, carries nothing, and a mainline commit is refused before lint-staged', async () => {
+test('apply (A1, DEC-39 c): the husky shape keeps .husky/_, carries nothing, and a mainline commit runs the stub, then lint-staged, on a host that is not harness.json home (DEC-105)', async () => {
   const { applyMigration } = await load('apply.mjs');
   const mark = tmpDir('hk-mark');
   const marker = path.join(mark, 'ran.log');
@@ -1001,7 +1001,7 @@ test('apply (A1, DEC-39 c): the husky shape keeps .husky/_, carries nothing, and
   const { top, home, plan, dry } = await buildRepo('hk', { husky: true, extra });
   assert.deepStrictEqual(carries(dry), [], dry.join('\n'));
   const huskyDir = path.join(top, '.husky', '_');
-  // the hooks run on a host that is not harness.json's home: the mainline commits only there (G5)
+  // the hooks run on a host that is not harness.json's home, which no hook checks any more (DEC-105)
   assert.strictEqual(plan.bindings.harnessJson.home, 'mac');
   const hh = await installRuntime('hk', 'bench');
   const r = await applyMigration({ top, harnessHome: home, project: 'fixture', plan, now: NOW, writeStubs: await realStubs() });
@@ -1018,17 +1018,17 @@ test('apply (A1, DEC-39 c): the husky shape keeps .husky/_, carries nothing, and
   const feat = gitRun(top, [...COMMIT_ID, 'feature work'], hh);
   assert.strictEqual(feat.status, 0, `${feat.stdout}${feat.stderr}`);
   assert.strictEqual(readOr(marker), lines('lint-staged ran'));
-  // a mainline commit is refused before the lint-staged line runs
+  // a mainline commit runs the stub, then the lint-staged line, as a feature commit does
   fs.rmSync(marker, { force: true });
   assert.strictEqual(gitRun(top, ['checkout', '-q', 'main'], hh).status, 0);
   put(top, 'src/b.txt', 'b\n');
   git(top, ['add', 'src/b.txt']);
   const head = git(top, ['rev-parse', 'main']).trim();
   const onMain = gitRun(top, [...COMMIT_ID, 'on main'], hh);
-  assert.notStrictEqual(onMain.status, 0, `${onMain.stdout}${onMain.stderr}`);
-  assert.match(onMain.stderr, /main commits only on mac/, onMain.stderr);
-  assert.strictEqual(readOr(marker), '', 'lint-staged never ran');
-  assert.strictEqual(git(top, ['rev-parse', 'main']).trim(), head, 'main did not move');
+  assert.strictEqual(onMain.status, 0, `${onMain.stdout}${onMain.stderr}`);
+  assert.ok(!/home-host|commits only on/.test(onMain.stderr), onMain.stderr);
+  assert.strictEqual(readOr(marker), lines('lint-staged ran'));
+  assert.notStrictEqual(git(top, ['rev-parse', 'main']).trim(), head, 'main took the commit');
 });
 
 test('check (A1 backstop): a carried hook whose forwarder is gone or not executable no longer runs, and --check FAILs', async () => {

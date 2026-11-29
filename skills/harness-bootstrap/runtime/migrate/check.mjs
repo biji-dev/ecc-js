@@ -38,7 +38,9 @@ export const PAGE_HEADINGS = {
 // R4: a harness copy without the header line, found by its path.
 export const COPY_PATHS = [MANIFEST_PATH, '.agents/harness-models.json', 'scripts/lib/review-gate.golden.json'];
 const COPY_EXT = /\.(?:mjs|js|cjs|sh|json)$/;
-const COPY_MARK = 'harness-bootstrap';
+// A copy's header: every template since the first carries `harness-bootstrap <name> (generated YYYY-MM-DD)` in its
+// first lines, the date filled in at install. The bare word is no mark: a product file may name the skill (js.19).
+const COPY_MARK = /harness-bootstrap\b[^\n]*\(generated\b[^)\n]*\)/;
 const BEGIN = /<!--\s*harness:begin\s+(\S+)\s*-->/;
 const END = /<!--\s*harness:end\s+(\S+)\s*-->/;
 const DAILY = new Set(['.agents/harness/daily', '.agents/harness/daily/', '/.agents/harness/daily', '/.agents/harness/daily/']);
@@ -459,7 +461,7 @@ function checkCopies(top, r, stubs) {
     if (hookDir && p.endsWith('.local')) continue;
     if (!hookDir && !COPY_EXT.test(p)) continue;
     if (!isFile(abs(top, p))) continue;
-    if (headLines(abs(top, p), 3).includes(COPY_MARK)) left.add(p);
+    if (COPY_MARK.test(headLines(abs(top, p), 3))) left.add(p);
   }
   for (const p of COPY_PATHS) if (lstatOf(abs(top, p))) left.add(p);
   const sorted = [...left].sort(byteOrder);

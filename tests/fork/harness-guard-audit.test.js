@@ -249,7 +249,7 @@ async function main() {
     assert.ok(none.stdout.includes(`GUARD CHECK FAIL no .agents/harness.json up from ${empty}`), `${none.stdout}${none.stderr}`);
   });
 
-  await test("citeFindings: with the real cites, known-limits.md and the template's check, host-override is known and the other seven cited; a missing accepted line, cite or catch is a FINDING", async () => {
+  await test("citeFindings: with the real cites, known-limits.md and the template's check, all six rules are cited; a matrix-only cite is known only with its accepted line; a missing cite or catch is a FINDING", async () => {
     const { citeFindings } = await load('guard/audit.mjs');
     const { knownLimitIds } = await load('guard/matrix.mjs');
     const guard = await importGuard();
@@ -258,16 +258,17 @@ async function main() {
     const cwd = tmpDir('cites');
     const run = (c, text = limits) => citeFindings({ rules: guard.RULES, cites: c, knownIds: knownLimitIds(text, 'Accepted findings'), check: guard.check, cwd });
     const real = run(cites);
-    assert.strictEqual(guard.RULES.length, 8);
-    assert.deepStrictEqual(real.map((f) => [f.rule, f.status]), guard.RULES.map((r) => [r, r === 'host-override' ? 'known' : 'cited']));
+    assert.strictEqual(guard.RULES.length, 6);
+    assert.deepStrictEqual(real.map((f) => [f.rule, f.status]), guard.RULES.map((r) => [r, 'cited']));
     const by = Object.fromEntries(real.map((f) => [f.rule, f.text]));
-    assert.strictEqual(by['host-override'], 'known (cite-host-override): matrix only');
     assert.strictEqual(by['no-verify'], 'cited 2026-11-19 (state-file)');
     assert.strictEqual(by['remote-change'], 'cited 2026-11-23 (transcript)');
-    const lacking = limits.split('\n').filter((l) => !l.startsWith('- cite-host-override: ')).join('\n');
-    assert.notStrictEqual(lacking, limits, 'known-limits.md has a cite-host-override line');
-    const host = run(cites, lacking).find((f) => f.rule === 'host-override');
-    assert.deepStrictEqual([host.status, host.text], ['finding', 'FINDING matrix only: no real command cites it']);
+    const matrixOnly = { ...cites, 'unbounded-wait': { ...cites['unbounded-wait'], source: 'matrix' } };
+    const wait = (text) => run(matrixOnly, text).find((f) => f.rule === 'unbounded-wait');
+    const known = wait('## Accepted findings\n\n- cite-unbounded-wait: a matrix probe only\n');
+    assert.deepStrictEqual([known.status, known.text], ['known', 'known (cite-unbounded-wait): matrix only']);
+    const lacking = wait(limits);
+    assert.deepStrictEqual([lacking.status, lacking.text], ['finding', 'FINDING matrix only: no real command cites it']);
     const { 'remote-change': _gone, ...noRemote } = cites;
     const remote = run(noRemote).find((f) => f.rule === 'remote-change');
     assert.deepStrictEqual([remote.status, remote.text], ['finding', 'FINDING no cite']);
@@ -376,7 +377,7 @@ async function main() {
     assert.deepStrictEqual(page.filter((l) => l.startsWith('#')), [
       `# Guard audit: alpha ${date}`, '## Matrix', '## Rules and cites', `## Refusals ${window} (guard log)`, '## Installs on alpha',
     ]);
-    assert.ok(page.includes('- host-override: known (cite-host-override): matrix only'), r.text);
+    assert.ok(page.includes('- remote-change: cited 2026-11-23 (transcript)'), r.text);
     assert.ok(page.includes('- no-verify: cited 2026-11-19 (state-file)'), r.text);
     assert.ok(page.includes(`- ledger: SKIP missing ${ledger}`), r.text);
     assert.strictEqual(lastLine(r.text), 'Findings: 1');

@@ -100,12 +100,7 @@ typo cannot disable the guard.
 `[M]` **The hooks path is absolute.** git resolves a relative `core.hooksPath`
 against the directory a command runs in. So `git -C .git update-ref refs/heads/main <x>`,
 or `--git-dir` or `GIT_DIR` from another directory, found no hook and moved the
-mainline. In the `prepared` state the guard also refuses a mainline move it sees
-from outside the working tree, which includes a push into a non-bare clone's
-mainline (receive-pack runs inside `.git`): push to the shared remote instead.
-A bare repository with no working tree passes, told by its own files, never by
-`-c core.bare`; a separate git directory (`--separate-git-dir`) does not.
-The status script says `hooks-path-relative` for a relative path, and
+mainline. The status script says `hooks-path-relative` for a relative path, and
 `hooks-path-missing` when the directory is gone, as in a moved clone, where git
 runs no hook at all.
 
@@ -115,19 +110,19 @@ runs no hook at all.
 commit, so it runs neither**, and nor do `reset`, `update-ref`, `branch -f`, a
 rebase or a pull that fast-forwards. `reference-transaction` runs on every ref
 update (git 2.28 or later). The guard reads its first argument, and in the
-`prepared` state refuses any move of the mainline ref that the landing check
-refuses (The landing refusal, below); for any other ref or state it starts no
-process. The runner still merges with `--no-ff`: the commit hooks refuse before git
-writes anything, so `git merge --abort` works, while a refused fast-forward leaves
-the refused files in the working tree.
+`prepared` state refuses a deletion or a rewind of the mainline (The mainline
+refusal, below); for any other ref or state it starts no process. The runner still
+merges with `--no-ff`: the commit hooks run the lock checks before git writes
+anything, so `git merge --abort` works, and a merge commit lets the gates print
+`REUSED` (`runner.md` › Step 9).
 
 `[M]` If the repository already sets `core.hooksPath`, **chain into it**; never
 overwrite another hook manager's setting.
 
 `[M]` `git commit --no-verify` skips `pre-commit`, and `git merge --no-verify` skips
-`pre-merge-commit`. Neither skips `reference-transaction`, so the landing check
-still reads a mainline move, but the lock checks never run. Say so in the harness
-file, and
+`pre-merge-commit`. Neither skips `reference-transaction`, so a rewind or deletion
+of the mainline is still refused, but the lock checks never run. Say so in the
+harness file, and
 install the project's command guard (`templates/command-guard.mjs`,
 `harness-targets.md`), which refuses that flag — and `HUSKY=0` or a `core.hooksPath`
 override — from an agent by parsing the command. Setting `core.hooksPath` to the
@@ -269,9 +264,12 @@ deleting any guard snippet from the harness file.
 
 ## Land order
 
-`[M]` One order for both scopes: guard → the landing check → land commit **on the
-task branch** (status, evidence, log row) → release the row → merge with `--no-ff` →
-push by the grant. Releasing after the merge cannot work under either scope. Under
+`[M]` One order for both scopes: guard → sync (the mainline merged into the task
+branch, the FULL verify on that tree or its `REUSED`, any red fixed there) → land
+commit **on the task branch** (status, evidence, log row) → release the row → merge
+with `--no-ff` → push by the grant. **The flow is the guard:** no hook checks what
+lands, and a branch that holds the mainline's tip merges the tree the FULL verified
+(`runner.md` › Step 9). Releasing after the merge cannot work under either scope. Under
 `SCOPE=repo` the guard refuses a mainline commit while any row is held. Under
 `SCOPE=checkout` a held row locks only its own checkout, so the merge hook refuses
 instead: a merge, clean or concluded with `git commit`, is refused while the branch
@@ -292,85 +290,36 @@ follow-ups doc or a plan, whose rows get edited. Write sets stay text: the Scope
 block's paths (`runner.md` › Step 0).
 > Origin: 26 of 29 conflicting files in 3 days were record docs.
 
-`[M]` **The landing refusal.** Every commit and merge onto `MAINLINE`, and every
-other move of the mainline ref, runs the landing check on its result: the guard
-takes `git write-tree` of the index being committed (or the tree the ref moves to)
-and runs the mainline's **committed** copy of `scripts/review-gate.mjs` (`git
-archive` of the mainline's tip, never the working tree's, so a branch cannot rebind
-its own `CRITICAL`) with `--landing <result> --base <tip>`. Its node runs with every
-`NODE_*` variable unset, and only a `PASS` line passes: `the landing check refused
-this merge: Landing: … RE-REVIEW — …. Re-review the delta it names on the branch,
-or ask the owner to merge it.` The check is by content: each critical file of the
-result must be reached from the mainline through the `baseTree → tree` changes that
-cross-family review rows recorded, so a squash, an auto-merge, a conflict
-resolution, a SHA, a tag, a pull or a reset is checked the same way, and needs no
-state-file line. A pull trusts what the remote mainline already holds (`--trust`);
-a rewind to a commit the mainline held passes. The hook reads git's objects with
-replacements and grafts off, so `git replace` cannot dress an edit as a rewind. Only
-the other family's rows count: the host comes from its own variables, and
-`HARNESS_HOST` only where none is set. Where neither names a host, no row counts,
-so an environment stripped of them fails closed. A
-machine without `node` is refused. An install without the committed script is not
-checked. The command guard also refuses a git line that sets or clears a host
-variable (`host-override`). Since v14 it has no `merge-ff-mainline` rule: a
-fast-forward onto the mainline meets the landing check in the ref hook, and `pre-push`
-sends the remote mainline only merges and record-only commits. Where the pushed
-commit's merge block says `Push deploys: yes`, `pre-push` refuses any push to a
-protected branch (`push-deploys`), a bare `git push` too: the push ships, so it is
-the owner's, one owner key.
-> Origin, the v10 study: an edit to critical code after its last review reached the
-> mainline unread, and guards had been bypassed in five installs where the rule
-> lived only in prose.
+`[M]` **The mainline refusal.** `reference-transaction` refuses a deletion of the
+mainline (`delete-mainline`) and a move that drops commits it holds
+(`mainline-rewind`): a reset, an amend, a rebase or a move to another line of
+history. A fast-forward and a creation pass. It reads only refs and objects, with
+replacements and grafts off, so it decides the same from the working tree, from
+inside `.git`, with `--git-dir` or `GIT_DIR`, and in a bare repository. `pre-push`
+refuses deleting a protected remote branch (`delete-mainline`) and force-pushing one
+(`force-push-mainline`): `bindings.command-guard.MAINLINE` when bound, else the
+mainline with `main` and `master`. Nothing else is refused, a plain push of the
+mainline from any host included. **Only the owner rewinds or deletes the mainline**,
+in their own terminal, with the hooks off for that one command; an agent asks.
+> Origin, js.19 (owner, 2026-11-28, DEC-105): the landing check and the owner key
+> refused or parked merges that the flow (sync, FULL, fix) already made safe.
 
-`[M]` **The owner key.** `HARNESS_LANDING=owner` is the owner's override of the
-refusal, which never names it. It is for a diff to `GUARDS` and for a harness
-upgrade; never-auto product code merges by the policy (`gate-design.md` › Merge
-policy). **Ask in chat first, then raise the dialog while the owner is there:**
-
-1. The session runs everything the merge hook will run — the landing check and any
-   merge-time suite — on a branch that already holds the mainline tip.
-2. It asks in one chat line (`2 guard merges ready: <branch>, <branch> — merge?`) and
-   ends its turn; a controller keeps serving its workers.
-3. On the owner's yes it runs `HARNESS_LANDING=owner git merge --no-ff <branch>`
-   itself, alone, as one line, one merge at a time. The command guard turns the line
-   into a permission prompt (`ask`) that shows the landing verdict, so each dialog
-   appears while the owner is looking, and the owner approves with one key. Since v14
-   that verdict is step 1's run: the prompt itself reads `Owner key: <reason> Approve
-   to run it as the owner.` and runs no landing check of its own.
-
-It never prints a command for the owner to type. Since v14 two hits ask this way:
-the owner form, `HARNESS_LANDING=owner git [-C <dir>] merge|commit|push …`, also in a
-chain or a pipe, and a remote URL change (`remote-change`). A deploying push
-(`Push deploys: yes`) goes as the owner form, `HARNESS_LANDING=owner git push …`,
-after the owner's yes in chat; `pre-push` refuses it in any other form. In
+`[M]` **The command guard asks once.** A remote URL change (`remote-change`) is the
+one built-in hit that asks: a permission prompt (`ask`) where the mode asks. In
 `bypassPermissions` or `dontAsk` mode, and on Codex, ZCode and Kimi, there is no
-dialog: the guard refuses both, and the owner's yes is the owner typing `! <the
-command>`, the one line the session then gives. Any other line that sets, reads into
-or clears `HARNESS_LANDING` is refused (`landing-override`), ending `Fix what the
-landing check reports, or ask the owner.`: the agent never sets it another way.
-> Origin: 30 owner-typed landing merges in 3 days, 96% approved as proposed, none
-> changed. The v12 study: dialogs raised while the owner was away froze controllers
-> for about 1,800 minutes.
+dialog: the guard refuses it, and the owner's yes is the owner typing `! <the
+command>`, the one line the session then gives. It never prints any other command
+for the owner to type.
 
-`[M]` **Its limits.** A remote-tracking mainline ref moved by hand is trusted, and
-so is a `HARNESS_LANDING` or a host variable set in an earlier call of a shell that
-persists, or by a file or input the line runs (a script, `source`, a heredoc fed to
-a shell, a git alias, a scheduler), which the command guard never reads, and so is
-any node put first on `PATH`: since v14 no rule reads `PATH`, and the shim runs the
-first `node` there. The stubs are working-tree files, so a branch that edits
-`.githooks/` can run its own stub at its own merge: `GUARDS` sends that diff to the
-owner, and nothing in the hook can enforce it. Since v14 the guard behind the stubs is
-the runtime's, bound from the `.agents/harness.json` the mainline commits, so a branch
-that edits the bindings is still checked under the mainline's. A moved clone runs no
-hook until the install line runs again. A review row written before v10 has
-no `baseTree` and does not count. An edit undone before the reviewer exits is not
-seen (`treeMoved` compares the tree before and after the run). A review whose tree
-moved during its run counts for nothing, so the unit review runs with no edit in
-flight in its checkout. Untracked files are never in a reviewed tree: stage them
-(`git add`) before the review. A file whose `assume-unchanged` or `skip-worktree`
-flag hides an edit gives its review no tree, so a sparse checkout earns no landing;
-clear the flags before the review. A critical path that is a symlink is checked as
-its link text: bind its target as critical too. A linked `AGENTS.md` or `CLAUDE.md`
-is read through its link.
+`[M]` **Its limits.** The shim runs the first `node` on `PATH`, and no rule reads
+`PATH`. The stubs are working-tree files, so a branch that edits `.githooks/` can run
+its own stub at its own merge: `GUARDS` gives that diff a reviewer, and nothing in
+the hook can enforce it. The guard behind the stubs is the runtime's, bound from the
+`.agents/harness.json` the mainline commits, so a branch that edits the bindings is
+still checked under the mainline's. A stub fails open: with the runtime missing it
+runs only the project's `<name>.local`, else passes, until `harness install` brings
+the runtime back; a runtime that throws passes too, with one line and a `failopen`
+guard-log entry (`harness doctor` finds the cause). A moved clone runs no hook until
+the install line runs again.
 
 `[M]` Write the merge message to a file. `git merge` does not read stdin.

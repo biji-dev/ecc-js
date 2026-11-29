@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // harness-bootstrap command-guard hook (generated YYYY-MM-DD). PreToolUse(Bash) on Claude Code, Codex and ZCode.
-// [M] mechanism (ship as-is): the splitter and the eight built-in RULES, each earned by a real command (runtime/guard/cites.json); [B] binding:
-// the MAINLINE, HOOKS_DIR and EXTRA_RULES lines. A small text guard against an agent's own mistakes, not a sandbox (the mainline lives in the git hooks,
-// credentials in the host sandbox). A block exits 2 with `BLOCKED (<rule>): <reason>`; an owner hit asks where the host can (askable), else is refused
-// with the `! <command>` the owner types. Any exception allows. Not read: a program named by a variable, aliases, git aliases, the files a command runs, an earlier call's settings.
+// [M] mechanism (ship as-is): the splitter and the six built-in RULES, each earned by a real command (runtime/guard/cites.json); [B] binding:
+// the MAINLINE, HOOKS_DIR and EXTRA_RULES lines. A small text guard against an agent's own mistakes. The git hooks refuse only a rewind, deletion
+// or force-push of the mainline (DEC-105); credential reads are not guarded and there is no sandbox (dev hosts, DEC-103). A block exits 2 with
+// `BLOCKED (<rule>): <reason>`; an owner hit asks where the host can (askable), else is refused with the `! <command>` the owner types. Any exception
+// allows. Not read: a program named by a variable, aliases, git aliases, the files a command runs, an earlier call's settings.
 import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
@@ -25,15 +26,13 @@ export const EXTRA_RULES = b('command-guard', 'EXTRA_RULES', []);
 const OWN = usableEntries('command-guard', 'EXTRA_RULES', EXTRA_RULES);
 export const DROPPED = OWN.dropped;
 const HOOKS = String(b('command-guard', 'HOOKS_DIR', HOOKS_DIR)); // String(): extract reads no [B] value here
-export const RULES = ['no-verify', 'hooks-path-override', 'landing-override', 'host-override', 'unbounded-wait', 'full-verify-executor', 'codex-background', 'remote-change'];
+export const RULES = ['no-verify', 'hooks-path-override', 'unbounded-wait', 'full-verify-executor', 'codex-background', 'remote-change'];
 const MAX_DEPTH = 4, SHELLS = new Set(['bash', 'rbash', 'sh', 'ash', 'dash', 'zsh', 'ksh', 'mksh', 'yash', 'fish', 'csh', 'tcsh']);
 // A command's front words (while and until mark a loop); its wrappers, each with the short options that take a value.
 const FRONT = new Set(['(', ')', '{', '}', '!', 'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'case', 'esac', 'while', 'until']);
 const WRAP = { env: 'uSCPa', command: '', builtin: '', exec: 'a', nohup: '', nice: 'n', time: 'of', timeout: 'sk', gtimeout: 'sk', sudo: 'ugpChDRrtTU', xargs: 'InLPsdEa', setsid: '', stdbuf: 'ioe' };
 const WRAP_LONG = /^--(unset|split-string|chdir|argv0|signal|kill-after|adjustment|output|format|user|group|max-args|max-lines|max-procs|arg-file|delimiter|input|error)$/;
-const LAND_NAMES = new Set(['unset', 'read', 'export', 'declare', 'typeset', 'readonly', 'local', 'for', 'getopts', 'mapfile', 'readarray']);
 const DECLS = new Set(['export', 'declare', 'typeset', 'readonly', 'local']), NAME_EQ = /^([A-Za-z_][A-Za-z0-9_]*)\+?=/;
-const HOST_VAR = /^(HARNESS_HOST|CLAUDECODE|CODEX_THREAD_ID|CODEX_SANDBOX|ZCODE_[A-Za-z0-9_]*)$/;
 const NO_VERIFY_SUBS = new Set(['commit', 'push', 'merge', 'pull', 'rebase', 'am', 'cherry-pick']), COMMIT_LONG = /^--(message|file|reuse-message|reedit-message|fixup|squash|template|author|date|cleanup|trailer)$/;
 const GIT_VALUE = new Set(['--git-dir', '--work-tree', '--namespace', '--super-prefix', '--exec-path']), CFG_READ = /^(--get|--get-all|--get-regexp|--get-urlmatch|--get-color|--get-colorbool|-l|--list|-e|--edit)$/;
 const CFG_VALUE = new Set(['-f', '--file', '--blob', '--type', '--default', '--comment']), CFG_SCOPE = /^(--global|--system|--worktree|-f|--file|--blob)(=|$)/;
@@ -50,8 +49,6 @@ const WHY = {
   hooksWrite: (at) => at && at.main === null ? `core.hooksPath may be set only to the main checkout's hooks directory, and git cannot name the main checkout from this linked worktree (its git directory is kept outside the main checkout): run git config core.hooksPath "<main checkout>/${HOOKS}" in the main checkout. Leave it alone otherwise.` : `core.hooksPath may be set only to the main checkout's hooks directory, absolute and in the repository's own config: git config core.hooksPath "${at && at.common !== at.main ? at.main : COMMON}/${HOOKS}". Leave it alone otherwise.`,
   relative: () => `a relative core.hooksPath is read from the directory each git command runs in, so git run inside .git runs no hook. Set it absolute: git config core.hooksPath "${COMMON}/${HOOKS}"`,
   section: 'removing or renaming git\'s core section drops core.hooksPath, which turns the repository\'s hooks off. Leave it alone.',
-  landing: 'HARNESS_LANDING is the owner\'s key past the landing check: an agent never sets, reads into or clears it. Fix what the landing check reports, or ask the owner.',
-  owner: 'HARNESS_LANDING=owner is the owner\'s key past the landing check: the owner turns it, never an agent.', host: 'the landing check reads the host from HARNESS_HOST, CLAUDECODE, CODEX_THREAD_ID, CODEX_SANDBOX and ZCODE_*: a line that runs git must not set, clear or drop them. Run git in the host\'s own environment.',
   wait: "a background wait with no bound runs until someone kills it. Bound it with timeout <seconds> (timeout 1800 bash -c '...'), or wait for the background task's completion notice.",
   full: "FULL is the session's, once at landing; an executor runs bash scripts/run-gates.sh --since <the slice's base>", codex: "launch it in the background with the host's own option instead (Claude Code: the Bash tool's run_in_background) and the default --timeout-min; only a shell `&` is refused. A `&` launch detaches the run from the session, so the host never reports its exit and a run that died with its shell leaves no verdict. Count the run only once its ledger row or output file exists.",
   remote: 'a change to a remote\'s URL moves where every fetch and push goes: that is the owner\'s to approve.',
@@ -83,9 +80,9 @@ function subsOf(body) { // the $(...) and backtick bodies of an expanding heredo
   for (let j = 0; j < body.length; j++) if (body[j] === '\\') j++; else if (body.startsWith('$(', j)) out.push(body.slice(j + 2, (j = close(body, j + 1)))); else if (body[j] === '`') out.push(body.slice(j + 1, (j = tick(body, j))));
   return out;
 }
-// One level of a line: { cmds, bg (a lone &), landing (${HARNESS_LANDING= or :=) }. A command is { words: [{ v, q }], raw, heredocs: [{ body, expands }], subs (its $(...), backtick and <(...) bodies) }; redirection targets are no words.
+// One level of a line: { cmds, bg (a lone &) }. A command is { words: [{ v, q }], raw, heredocs: [{ body, expands }], subs (its $(...), backtick and <(...) bodies) }; redirection targets are no words.
 function split(text) {
-  const s = String(text), out = { cmds: [], bg: false, landing: false }, pending = [];
+  const s = String(text), out = { cmds: [], bg: false }, pending = [];
   let cmd = null, word = null, drop = false; // drop: the next word is a redirection's target
   const open = (at) => (cmd ??= { words: [], start: at, heredocs: [], subs: [] });
   const add = (t, quoted, at) => { open(at); word ??= { v: '', q: quoted }; word.v += t; };
@@ -96,7 +93,6 @@ function split(text) {
     if (s[j] === '`') return sub(j, tick(s, j), s.slice(j + 1, tick(s, j)), quoted);
     if (s[j + 1] === '(') return sub(j, close(s, j + 1), s.slice(j + 2, close(s, j + 1)), quoted);
     if (s[j + 1] !== '{') { add('$', quoted, j); return j + 1; }
-    if (/^\$\{HARNESS_LANDING:?=/.test(s.slice(j, j + 20))) out.landing = true;
     const e = upTo(s, '}', j); add(s.slice(j, e + 1), quoted, j); return e + 1;
   };
   const dquote = (j) => {
@@ -162,18 +158,13 @@ function shellArgs(a) { // a shell's argv: { script (its -c script, else null), 
   }
   return { script: null, at: -1, syntax };
 }
-// Reads command c's program: its assigns, the wrappers stripped (env's unsets and clear, exec -c, timeout), argv.
+// Reads command c's program: its assigns, the wrappers stripped (env -S read, timeout), argv.
 function program(c, timed) {
   const w = c.words.slice();
-  Object.assign(c, { assigns: [], unsets: [], clear: false, execC: false, timed, loop: false });
+  Object.assign(c, { assigns: [], timed, loop: false });
   // env, sudo and the declaration builtins parse their own NAME=value operands, quoted or not; a leading word needs an unquoted name (`"A=b" cmd` runs a command named A=b).
   const assign = (x, quoted) => { const m = x && (quoted || !x.q) ? NAME_EQ.exec(x.v) : null; if (m) c.assigns.push({ name: m[1], value: x.v.slice(m[0].length) }); return Boolean(m); };
-  const option = (name, o, val) => {
-    if (name === 'env' && (o === 'u' || o === '--unset')) c.unsets.push(val ?? '');
-    else if (name === 'env' && (o === 'i' || o === '-' || o === '--ignore-environment')) c.clear = true;
-    else if (name === 'env' && (o === 'S' || o === '--split-string')) w.unshift(...split(val ?? '').cmds.flatMap((x) => x.words));
-    else if (name === 'exec' && o === 'c') c.execC = true;
-  };
+  const option = (name, o, val) => { if (name === 'env' && (o === 'S' || o === '--split-string')) w.unshift(...split(val ?? '').cmds.flatMap((x) => x.words)); };
   while (w.length && !w[0].q && FRONT.has(w[0].v)) if (['while', 'until'].includes(w.shift().v)) c.loop = true;
   while (w.length && assign(w[0])) w.shift();
   while (w.length && Object.hasOwn(WRAP, base(w[0].v))) { const name = base(w.shift().v);
@@ -195,9 +186,9 @@ function program(c, timed) {
 // Splits `text` into line.cmds at `depth`, and reads every script a command runs at depth + 1: its substitutions, eval's words, a shell's -c script or, with no script operand, its heredoc; any other heredoc's substitutions.
 function collect(text, depth, timed, line) {
   if (depth > MAX_DEPTH) return; const one = split(text);
-  line.bg ||= one.bg; line.landing ||= one.landing;
+  line.bg ||= one.bg;
   for (const c of one.cmds) {
-    c.depth = depth; program(c, timed); line.cmds.push(c);
+    program(c, timed); line.cmds.push(c);
     const inner = (t) => collect(t, depth + 1, c.timed, line), sh = SHELLS.has(base(c.argv[0])) ? shellArgs(c.argv) : null;
     c.subs.forEach(inner);
     if (base(c.argv[0]) === 'eval') inner(c.argv.slice(1).join(' '));
@@ -287,27 +278,6 @@ function hooksPath(c, g, op, opts) {
   if (!husky && (v === h || v === `./${h}`)) return hit('hooks-path-override', WHY.relative());
   return hit('hooks-path-override', WHY.hooksWrite(local ? (at === undefined ? checkouts(g, opts) : at) : null)); // one spawn at most
 }
-function ownerForm(c) { // HARNESS_LANDING=owner git [-C DIR] merge|commit|push ..., no substitution, at depth 0
-  const w = c.words.map((x) => x.v);
-  if (c.depth !== 0 || c.loop || c.words[0]?.q || w[0] !== 'HARNESS_LANDING=owner' || base(w[1]) !== 'git') return false;
-  return ['merge', 'commit', 'push'].includes(w[w[2] === '-C' ? 4 : 2]) && !w.some((v) => /\$\(|`/.test(v));
-}
-// Blocks: (a) an assign of it but the owner form's; (b) an unquoted-first word HARNESS_LANDING= or +=, anywhere but the
-// owner form's first; (c) env -u; (d) it named by a builtin that sets or clears a name, or printf -v. Other mentions pass.
-function landing(c) {
-  const own = ownerForm(c), a = c.argv, p = base(a[0]), named = (t) => /^HARNESS_LANDING(\+?=|$)/.test(t);
-  let pv = false;
-  for (let j = 1; p === 'printf' && j < a.length && a[j].startsWith('-') && a[j] !== '--'; j++) pv ||= a[j] === '-vHARNESS_LANDING' || (a[j] === '-v' && a[j + 1] === 'HARNESS_LANDING');
-  if ((!own && c.assigns.some((x) => x.name === 'HARNESS_LANDING')) || c.words.some((x, k) => !(own && k === 0) && !x.q && /^HARNESS_LANDING\+?=/.test(x.v))
-    || c.unsets.includes('HARNESS_LANDING') || (LAND_NAMES.has(p) && a.slice(1).some(named)) || pv) return hit('landing-override', WHY.landing);
-  return own ? hit('landing-override', WHY.owner, true) : null;
-}
-function hostOverride(c) {
-  const name = base(c.argv[0]);
-  const set = c.words.some((x) => !x.q && HOST_VAR.test(NAME_EQ.exec(x.v)?.[1] ?? '')) || c.assigns.some((x) => HOST_VAR.test(x.name));
-  const dropped = (name === 'unset' || (name === 'export' && c.argv.includes('-n'))) && c.argv.slice(1).some((t) => HOST_VAR.test(t));
-  return set || dropped || c.unsets.some((t) => HOST_VAR.test(t)) || c.clear || c.execC ? hit('host-override', WHY.host) : null;
-}
 function tailFollows(rest) { // -f or -F in a cluster, or --follow[=...]; -n 20 takes a value
   for (let j = 0; j < rest.length && rest[j] !== '--'; j++) {
     const t = rest[j];
@@ -341,14 +311,12 @@ function remoteChange(g, op) {
 // owner: true }. top: the repository top of cwd; background: run_in_background; agentId: the input's agent_id. Never throws.
 export function check(command, { cwd = process.cwd(), top = null, background = false, agentId = null } = {}) {
   try {
-    const line = { cmds: [], bg: false, landing: false };
+    const line = { cmds: [], bg: false };
     collect(typeof command === 'string' ? command : '', 0, false, line);
-    const opts = { cwd, top, background, agentId }, runsGit = line.cmds.some((c) => base(c.argv[0]) === 'git');
-    const found = line.landing ? [hit('landing-override', WHY.landing)] : [];
+    const opts = { cwd, top, background, agentId }, found = [];
     for (const c of line.cmds) {
       const g = gitOf(c), op = g?.sub === 'config' ? configOp(g.rest) : null;
-      found.push(noVerify(c, g), hooksPath(c, g, op, opts), landing(c), runsGit ? hostOverride(c) : null,
-        unboundedWait(c, line, opts), fullVerify(c, opts), codexBackground(c, line), remoteChange(g, op));
+      found.push(noVerify(c, g), hooksPath(c, g, op, opts), unboundedWait(c, line, opts), fullVerify(c, opts), codexBackground(c, line), remoteChange(g, op));
     }
     // the project rules after every built-in one, so a project rule named like a built-in hides none
     for (const c of line.cmds) for (const r of OWN.kept) if (((r.re.lastIndex = 0), r.re.test(c.raw))) found.push(hit(r.name, r.reason, r.owner));
@@ -373,7 +341,7 @@ export function askable(input, env) {
 export function decide(hit, { input = {}, env = {} } = {}) {
   if (!hit) return { exit: 0 };
   if (hit.owner && askable(input, env)) {
-    const text = askLine('Owner key: ', hit.reason, ' Approve to run it as the owner.');
+    const text = askLine('Owner: ', hit.reason, ' Approve to run it as the owner.');
     const answer = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: text } };
     return { exit: 0, stdout: JSON.stringify(answer) };
   }

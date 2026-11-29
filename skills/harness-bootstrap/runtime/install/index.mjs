@@ -98,7 +98,7 @@ function linesOf(res) {
  * INSTALLED.json's record, which `harness version` prints; nothing reads it to choose or judge a node (DEC-75).
  */
 export async function install({
-  home, harnessHome, skillDir, agentsDir, hostFlag, node = process.execPath, pluginVersion = null, sha = null,
+  home, harnessHome, skillDir, agentsDir, hostFlag, peers, node = process.execPath, pluginVersion = null, sha = null,
   from = null, hosts, dryRun = false, now, platform, uid, run,
 } = {}) {
   const lines = [];
@@ -188,11 +188,13 @@ export async function install({
     models = existing?.models ?? defaultModels(skillDir);
     const hostPath = path.join(hh, HOST_FILE);
     const want = { ...(isObject(existing) ? existing : {}), schema: 1, host, models };
+    // --peers adds to (or re-points) the peers host.json already names
+    if (isObject(peers) && Object.keys(peers).length > 0) want.peers = { ...(isObject(want.peers) ? want.peers : {}), ...peers };
     const errors = validateHost(want);
     if (errors.length > 0) return fail('hostfile', `host.json not valid: ${errors.join('; ')}`);
     if (isObject(existing) && isDeepStrictEqual(existing, want)) lines.push(`INSTALL hostfile ${hostPath} unchanged`);
     else if (dryRun) lines.push(`INSTALL hostfile ${hostPath} would write`);
-    else lines.push(`INSTALL hostfile ${writeHost(hh, { host, models }).path} written`);
+    else lines.push(`INSTALL hostfile ${writeHost(hh, { host, models, peers: want.peers }).path} written`);
   } catch (err) {
     return fail('hostfile', err);
   }

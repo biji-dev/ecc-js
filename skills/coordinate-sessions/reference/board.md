@@ -119,7 +119,7 @@ written before the message is sent.
 | `OUTSIDE <path:line>` | a finding outside its write set | the finding, for the follow-ups doc |
 | `NEED <path>` | a change to a hub file or another set | the change, exactly |
 | `READY <sha> · contains <mainline> <sha> · <summary>` | committed, clean, mainline merged, scoped run green | the scoped run's summary line |
-| `LANDABLE <sha> · Landing: <line>` | closing checks and land commit done | the landing check's line |
+| `LANDABLE <sha>` | closing checks and land commit done | the land commit's subject |
 | `NOTE owner said: …` | the owner typed into the worker | what the owner said, and what the worker did |
 
 **Controller → worker**

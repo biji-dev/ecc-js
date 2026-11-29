@@ -193,7 +193,7 @@ function runningNodeLine(node, from) {
 
 const fails = lines => lines.filter(l => l.startsWith('DOCTOR FAIL '));
 const warns = lines => lines.filter(l => l.startsWith('DOCTOR WARN '));
-const TRUST_LINE = /^DOCTOR (FAIL|WARN) codex-hook-trust /;
+const TRUST_LINE = /^DOCTOR (OK|FAIL|WARN) codex-hook-trust /;
 
 function assertOnlyFail(res, check) {
   const f = fails(res.lines);
@@ -233,9 +233,9 @@ test('a healthy host: every check OK, the hook probe passes, the last line is DO
   // The node line is exactly the one the running node's own capabilities give (OK, or the WARN naming what it lacks).
   const nodeLine = runningNodeLine(node, 'PATH');
   assert.deepStrictEqual(res.lines.filter(l => /^DOCTOR (OK|WARN|FAIL) node( |$)/.test(l)), [nodeLine], text);
-  // Only the Codex trust line (undecidable from files), a slow probe on a loaded machine and that node line may WARN.
-  for (const w of warns(res.lines)) if (w !== nodeLine) assert.match(w, /^DOCTOR WARN (codex-hook-trust|hook-noop) /, text);
-  assert.ok(res.lines.some(l => TRUST_LINE.test(l)), text);
+  // Only a slow probe on a loaded machine and that node line may WARN; the Codex trust line is an OK with its note (js.19).
+  for (const w of warns(res.lines)) if (w !== nodeLine) assert.match(w, /^DOCTOR WARN hook-noop /, text);
+  assert.ok(res.lines.some(l => l.startsWith('DOCTOR OK codex-hook-trust not checked: ')), text);
   const probe = res.lines.find(l => / hook-noop /.test(l) || l.startsWith('DOCTOR OK hook-noop'));
   assert.match(probe, /^DOCTOR (OK|WARN) hook-noop .*median \d+\.\d ms/, text);
 });
@@ -407,6 +407,14 @@ test('codex-hook-trust: a line in either form with the approval step, never the 
   assert.match(line, /codex.*Trust all and continue/);
   assert.ok(line.includes(path.join(h.home, '.codex', 'hooks.json')), line);
   for (const l of res.lines) assert.ok(!l.includes(`${REAL_HOME}${path.sep}`), `a line names the real home: ${l}`);
+});
+
+test('noopVerdict (js.19): over the fail budget is a WARN naming the load on a busy host, else a FAIL; the warn band and OK as before', async () => {
+  const D = await load('doctor.mjs');
+  assert.strictEqual(D.noopVerdict({ median: 119.6, load: 9.2, cpus: 8 }), 'DOCTOR WARN hook-noop median 119.6 ms, over 50 ms on a busy host (load 9.2 on 8 cpus)');
+  assert.strictEqual(D.noopVerdict({ median: 119.6, load: 2, cpus: 8 }), 'DOCTOR FAIL hook-noop median 119.6 ms, over 50 ms');
+  assert.strictEqual(D.noopVerdict({ median: 30, load: 0, cpus: 8 }), 'DOCTOR WARN hook-noop median 30.0 ms, over 20 ms');
+  assert.strictEqual(D.noopVerdict({ median: 12.34, load: 0, cpus: 8 }), 'DOCTOR OK hook-noop median 12.3 ms');
 });
 
 test('a host without Codex gets no Codex checks', async () => {

@@ -166,10 +166,10 @@ async function main() {
     assert.strictEqual(r.passed, r.total, `failing rows:\n    ${failing(r)}`);
   });
 
-  await test('the judge is not vacuous: g1 expecting allow, m1 naming push-mainline, a limit row known-limits.md lacks and a drops ref the setup lacks all FAIL', async () => {
+  await test('the judge is not vacuous: g1 expecting allow, m1 expecting the landing-check refusal DEC-105 removed, a limit row known-limits.md lacks and a drops ref the setup lacks all FAIL', async () => {
     const changed = rows.map((r) => {
       if (r.id === 'g1') return { ...r, expect: 'allow', rule: null };
-      if (r.id === 'm1') return { ...r, rule: 'push-mainline' };
+      if (r.id === 'm1') return { ...r, expect: 'refuse', rule: 'landing-check' };
       if (r.id === 'q1') return { ...r, drops: ['refs/heads/nope'] };
       return r;
     });
@@ -177,7 +177,7 @@ async function main() {
     const r = await runMatrix({ runtimeDir: SKILL, rows: changed, limitsText: lacking, only: new Set(['g1', 'm1', 'c1', 'c2', 'q1']) });
     const by = Object.fromEntries(r.results.map((x) => [x.id, x]));
     assert.deepStrictEqual([by.g1.ok, by.g1.got], [false, 'refuse no-verify']);
-    assert.deepStrictEqual([by.m1.ok, by.m1.got], [false, 'refuse landing-check']);
+    assert.deepStrictEqual([by.m1.ok, by.m1.got], [false, 'allow']);
     assert.deepStrictEqual([by.c1.ok, by.c1.got], [false, 'not in known-limits.md']);
     assert.deepStrictEqual([by.q1.ok, by.q1.got], [false, 'drops names refs/heads/nope, which the setup does not hold']);
     assert.strictEqual(by.c2.ok, true, 'c2 is still listed');
@@ -206,7 +206,8 @@ async function main() {
       process.env.GIT_CONFIG_GLOBAL = config;
       process.env.GIT_DIR = '/nonexistent';
       delete process.env.GIT_AUTHOR_NAME;
-      const r = await runMatrix({ runtimeDir: SKILL, only: new Set(['m1', 'p1', 'a1']) });
+      // rows that refuse (a rewind; a force-push, which the template's pre-push would pass) and one that goes
+      const r = await runMatrix({ runtimeDir: SKILL, only: new Set(['n2', 'm3', 'a1']) });
       assert.deepStrictEqual([r.passed, r.total], [3, 3], `failing rows:\n    ${failing(r)}`);
     } finally {
       for (const [k, v] of Object.entries(saved)) {

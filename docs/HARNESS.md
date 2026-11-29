@@ -213,10 +213,13 @@ and keeps the code once per host ([§4](#4-architecture)):
 - **No dependency on ECC's plugin hooks**, so a plugin hook change cannot silently remove a
   guard. *Now:* kept. The hooks are wired into user settings, not shipped as plugin hooks; the
   git stubs need no plugin; and a hooks-intact check runs in `harness doctor`, at session start and
-  in `harness guard check`. It does not run at every landing yet (§19).
+  in `harness guard check`. The plan's check at every landing went with the landing check in js.19
+  (DEC-105).
 
 A release passes this repository's tests, the guard matrix and a golden replay, then reaches the
-hosts one a day; a repository may pin a version in its bindings ([§16](#16-distribution-and-rollout)).
+hosts: js.18 and js.19 reached all three in one window, and the plan sends later ones one host a
+day. The bindings accept a `runtime` pin, but nothing reads it yet: every repository runs its
+host's `current` ([§16](#16-distribution-and-rollout), [§19](#19-open-issues)).
 
 ### The arc of the versions
 
@@ -249,7 +252,10 @@ Each round followed measurement of the last one ([§17](#17-version-history)):
     (measured, 2026-11-25). The code leaves the
     repositories for one runtime per host; the runner claims product first and parks any wait
     over 15 minutes; a daily note replaces the weekly retro; harness fixes need no approval; the
-    guard shrinks to the plain cases.
+    guard shrinks to the plain cases. js.19 (2026-11-29) takes the merge guard out: the flow (sync
+    the mainline into the branch, one green FULL on that tree, fix, merge) is the guard, and the
+    session merges on its own, with no owner key on any host
+    ([§13](#13-guards-merge-and-push)).
 
 ## 4. Architecture
 
@@ -1888,8 +1894,9 @@ doctor does not check that trust, and since js.19 it says so in an OK line. The 
 scheduled at 06:00 on each machine and the weekly one on the Mac. Since js.19 a migration records the
 repository's home, so the daily review reads it, and the weekly review reads each machine the Mac's
 `host.json` names as a peer. The weekly job ran for weeks W44 to W46 with
-no failed exports (W46 exported all 12 installs); v14 retires it. No install has migrated yet: each
-runs `harness migrate` from its own prompt, between units.
+no failed exports (W46 exported all 12 installs); v14 retires it. The installs began migrating on
+2026-11-29, after js.19: each runs `harness migrate` from its own prompt, in its own session,
+between units, and lands by the flow.
 
 **The v8 pilot's checks, none run yet:** auto-compaction is followed by the right next step; zero typed
 clears; parked gates are answered in one message; nothing merges beyond the grant. v9 is piloted
@@ -2282,6 +2289,8 @@ Both versions are shown here rather than one being picked.
     copies' `(generated …)` stamp. A kept file naming a stub path (`.githooks/pre-commit`) no longer blocks the plan.
   - `.agents/harness.json` was always owner-guarded, so a bindings change took the owner key. js.19 removed the key;
     such a change lands like any other harness-lane diff.
+- **Dropped in js.19** (DEC-105, DEC-107): the hooks-intact check at every landing, with the landing check it
+  rode on; `harness doctor`, session start and `harness guard check` still run it.
 - **Still not built** (each to be checked against the owner's "never strict where it slows development" before it is):
   - the quality brake against v12 (no baseline and no stop);
   - honouring the `runtime` pin;
